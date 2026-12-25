@@ -40,7 +40,7 @@ x25519-dalek = { version = "3", features = ["static_secrets"] }
 # Use the Android backend directly so the app and keyring-core share the same
 # process-wide default store instance.
 keyring-core = "1.1"
-android-native-keyring-store = "1.0"
+android-native-keyring-store = "2.0"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.15"

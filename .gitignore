@@ -1,0 +1,101 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Local environment files; keep the documented template tracked
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# PostgreSQL local data and transient files
+postgres_data/
+pgdata/
+/storage/
+
+*.pid
+*.sock
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Production bind-mounted data and backups
+/data/
+/backups/
+
+# Generated private migration bundles
+/migration-out/
+
+# Rust build artifacts
+/target/
+/server/target/
+src-tauri/target/
+
+# Local dependencies and build output
+node_modules/
+dist/
+target/
+**/target/
+**/build/
+.gradle/
+.vscode/
+
+# User data and backups
+/backups/
+/storage/
+/migration-out/
+/migration_backup/
+
+# Local tools and diagnostics
+/tools/
+*.log
+diagnostics.txt
+*.patch
+
+# Local documentation and development notes
+/*.md
+/*.txt
+/docs/
+/deploy/*.md
+/server/*.md
+
+# Local release artifacts
+/opencord-backend-update.tar.gz
+
+# Firebase local configuration
+/src-tauri/gen/android/app/google-services.json
+
+# Diagnostic files and source backups
+/src-tauri/gen/android/TestHttps.*
+*.e2ee-backup
+*.dev-backup
+*.broken-backup
+*.viewport-backup
+*.class
+/src/hooks.tmp
+
+# All local backup variants
+**/*backup*
+**/*.broken-backup
+**/*.pre-*
+
+# Local deployment environment
+/deploy/

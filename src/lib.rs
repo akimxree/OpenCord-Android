@@ -1,0 +1,3245 @@
+use keyring::Entry;
+use serde::{Deserialize, Serialize};
+use futures_util::{SinkExt, StreamExt};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_fs::FsExt;
+#[cfg(not(target_os = "android"))]
+use tokio::io::AsyncWriteExt;
+use tokio::sync::watch;
+mod storage;
+mod e2ee;
+mod updates;
+mod remote_control;
+use tokio_tungstenite::tungstenite::{
+    client::IntoClientRequest,
+    http::header::{AUTHORIZATION, HeaderValue},
+};
+
+const DEFAULT_API_BASE: &str = "https://akimx.duckdns.org";
+
+/// Reads the API endpoint from the process environment so one build can target
+/// local development or a remote installation.
+fn validate_api_base(raw: &str, require_https: bool) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/').to_string();
+    let parsed = reqwest::Url::parse(&trimmed)
+        .map_err(|_| "OPENCORD_API_BASE must be a valid absolute URL.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "" && parsed.path() != "/")
+    {
+        return Err("OPENCORD_API_BASE must be an http:// or https:// origin without credentials, path, query, or fragment.".to_string());
+    }
+    if require_https
+        && parsed.scheme() != "https"
+        && parsed.host_str() != Some("127.0.0.1")
+        && parsed.host_str() != Some("localhost")
+    {
+        return Err("Release builds require HTTPS for non-local OpenCord servers.".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn api_base() -> Result<String, String> {
+    let raw = std::env::var("OPENCORD_API_BASE")
+        .unwrap_or_else(|_| DEFAULT_API_BASE.to_string());
+    validate_api_base(&raw, !cfg!(debug_assertions))
+}
+
+/// Shared HTTP client with a bounded TCP/TLS connect timeout. Individual
+/// requests (large uploads/downloads) keep their own streaming duration.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+const KEYRING_SERVICE: &str = "com.opencord.desktop";
+const KEYRING_USER: &str = "session-token";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserDto {
+    id: String,
+    username: String,
+    #[serde(alias = "display_name")]
+    display_name: String,
+    status: String,
+    #[serde(default)]
+    bio: String,
+    #[serde(default)]
+    show_bio: bool,
+    #[serde(default)]
+    show_avatar: bool,
+    #[serde(default)]
+    show_banner: bool,
+    #[serde(default)]
+    show_last_seen: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerProfileDto {
+    id: String,
+    username: String,
+    display_name: String,
+    status: String,
+    #[serde(default)]
+    bio: String,
+}
+
+#[derive(Deserialize)]
+struct LoginResponse {
+    token: String,
+    user: UserDto,
+}
+
+fn token_entry() -> Result<Entry, String> {
+    Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|error| format!("Защищённое хранилище учётных данных недоступно: {error}"))
+}
+
+#[tauri::command]
+async fn auth_login(app: tauri::AppHandle, username: String, password: String) -> Result<UserDto, String> {
+    let api_base = api_base()?;
+    let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
+    let client = http_client();
+    let response = client
+        .post(format!("{api_base}/auth/login"))
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
+        .header("x-opencord-device-name", &identity.name)
+        .json(&serde_json::json!({ "username": username, "password": password }))
+        .send()
+        .await
+        .map_err(|_| "Не удалось подключиться к серверу OpenCord.".to_string())?;
+
+    if !response.status().is_success() {
+        return Err(if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            "Неверный логин или пароль.".to_string()
+        } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            "Слишком много попыток входа. Попробуйте через минуту.".to_string()
+        } else {
+            format!("Сервер вернул ошибку: HTTP {}", response.status())
+        });
+    }
+
+    let login: LoginResponse = response
+        .json()
+        .await
+        .map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
+
+    token_entry()?
+        .set_password(&login.token)
+        .map_err(|error| format!("Не удалось сохранить сессию в защищённом хранилище: {error}"))?;
+
+    let _ = storage::save_json(&app, "user-cache.json", &login.user).await;
+    let _ = prekeys_publish_inner(&app).await;
+    Ok(login.user)
+}
+
+#[tauri::command]
+async fn auth_register(app: tauri::AppHandle, username: String, password: String, display_name: String) -> Result<UserDto, String> {
+    let api_base = api_base()?;
+    let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
+    let url = format!("{api_base}/auth/register");
+    let body = serde_json::json!({ "username": username, "password": password, "displayName": display_name });
+    let mut response = None;
+    let mut last_error: Option<reqwest::Error> = None;
+    for attempt in 0..3u64 {
+        let attempt_response = http_client().post(&url)
+            .header("x-opencord-device-id", &identity.id)
+            .header("x-opencord-device-public-key", &public_key)
+            .header("x-opencord-device-name", &identity.name)
+            .json(&body)
+            .send().await;
+        match attempt_response {
+            Ok(value) => { response = Some(value); break; }
+            Err(error) => {
+                let retryable = error.is_connect() || error.is_timeout() || error.is_request();
+                last_error = Some(error);
+                if !retryable || attempt == 2 { break; }
+                tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
+            }
+        }
+    }
+    let response = match response {
+        Some(value) => value,
+        None => return Err(format!("Не удалось подключиться к серверу OpenCord ({url}): {}.", last_error.map(|error| error.to_string()).unwrap_or_else(|| "нет ответа".to_string()))),
+    };
+    if !response.status().is_success() {
+        return Err(if response.status() == reqwest::StatusCode::BAD_REQUEST {
+            "Не удалось зарегистрироваться: имя пользователя занято или данные не соответствуют требованиям.".to_string()
+        } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            "Слишком много попыток регистрации. Попробуйте позже.".to_string()
+        } else {
+            format!("Сервер вернул ошибку: HTTP {}", response.status())
+        });
+    }
+    let login: LoginResponse = response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
+    token_entry()?
+        .set_password(&login.token)
+        .map_err(|error| format!("Не удалось сохранить сессию в защищённом хранилище: {error}"))?;
+    let _ = storage::save_json(&app, "user-cache.json", &login.user).await;
+    let _ = prekeys_publish_inner(&app).await;
+    Ok(login.user)
+}
+
+#[tauri::command]
+async fn recovery_codes_generate() -> Result<Vec<String>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().post(format!("{api_base}/auth/recovery-codes")).bearer_auth(token).send().await
+        .map_err(|_| "Не удалось создать коды восстановления.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let value: serde_json::Value = response.json().await.map_err(|_| "Сервер вернул некорректные коды восстановления.".to_string())?;
+    Ok(value.get("codes").and_then(|codes| codes.as_array()).map(|codes| codes.iter().filter_map(|code| code.as_str().map(ToString::to_string)).collect()).unwrap_or_default())
+}
+
+#[tauri::command]
+async fn auth_recover(username: String, code: String, new_password: String) -> Result<(), String> {
+    let api_base = api_base()?;
+    let response = http_client().post(format!("{api_base}/auth/recover"))
+        .json(&serde_json::json!({ "username": username, "code": code, "newPassword": new_password }))
+        .send().await
+        .map_err(|_| "Не удалось выполнить восстановление доступа.".to_string())?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS { return Err("Слишком много попыток восстановления. Попробуйте позже.".to_string()); }
+    if !response.status().is_success() { return Err("Неверный логин или код восстановления.".to_string()); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> {
+    let api_base = api_base()?;
+    let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
+    let entry = token_entry()?;
+    let token = match entry.get_password() {
+        Ok(token) => token,
+        Err(keyring::Error::NoEntry) => return Ok(None),
+        Err(error) => return Err(format!("Не удалось прочитать сохранённую сессию: {error}")),
+    };
+
+    let response = http_client()
+        .get(format!("{api_base}/auth/me"))
+        .bearer_auth(&token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
+        .header("x-opencord-device-name", &identity.name)
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(_) => {
+            // Offline start: the session token exists in Windows Credential
+            // Manager, so fall back to the last cached profile. Server-side
+            // data (history/outbox) comes from the local caches separately.
+            return match storage::load_json::<UserDto>(&app, "user-cache.json").await {
+                Ok(Some(cached)) => Ok(Some(cached)),
+                _ => Err("Сервер OpenCord недоступен. Проверь, запущен ли сервер.".to_string()),
+            };
+        }
+    };
+
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let _ = entry.delete_credential();
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(format!("Сервер вернул ошибку: HTTP {}", response.status()));
+    }
+
+    let user = response
+        .json::<UserDto>()
+        .await
+        .map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
+    let _ = storage::save_json(&app, "user-cache.json", &user).await;
+    let _ = prekeys_publish_inner(&app).await;
+    Ok(Some(user))
+}
+
+#[tauri::command]
+async fn profile_update(app: tauri::AppHandle, display_name: String, bio: Option<String>, show_bio: Option<bool>, show_avatar: Option<bool>, show_banner: Option<bool>, show_last_seen: Option<bool>) -> Result<UserDto, String> {
+    let name = display_name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(|ch| ch.is_control()) {
+        return Err("Имя должно содержать от 1 до 64 символов.".to_string());
+    }
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().patch(format!("{api_base}/auth/profile"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "displayName": name, "bio": bio, "showBio": show_bio, "showAvatar": show_avatar, "showBanner": show_banner, "showLastSeen": show_last_seen }))
+        .send().await
+        .map_err(|_| "Не удалось обновить профиль. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let user: UserDto = response.json().await.map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
+    let _ = storage::save_json(&app, "user-cache.json", &user).await;
+    Ok(user)
+}
+
+#[tauri::command]
+async fn profile_get(user_id: String) -> Result<PeerProfileDto, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().get(format!("{api_base}/users/{user_id}/profile"))
+        .bearer_auth(token).send().await
+        .map_err(|_| "Не удалось загрузить профиль собеседника.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный профиль.".to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn profile_avatar_upload(app: tauri::AppHandle) -> Result<bool, String> {
+    let Some(path) = rfd::FileDialog::new().set_title("Выберите аватар").add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return Ok(false); };
+    let metadata = tokio::fs::metadata(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    if metadata.len() == 0 || metadata.len() > 2 * 1024 * 1024 { return Err("Аватар должен быть файлом до 2 MiB.".to_string()); }
+    let bytes = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    let mime = mime_guess::from_path(&path).first_or_octet_stream().to_string();
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().post(format!("{api_base}/auth/avatar"))
+        .bearer_auth(token).header(reqwest::header::CONTENT_TYPE, mime).body(bytes).send().await
+        .map_err(|_| "Не удалось загрузить аватар. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(true)
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn profile_avatar_upload(_app: tauri::AppHandle) -> Result<bool, String> {
+    Err("Android использует системный выбор изображения и команду profile_avatar_upload_bytes.".to_string())
+}
+
+/// Uploads profile image bytes selected through Android's system document picker.
+/// The frontend reads the selected content:// URI through the WebView file input,
+/// so Rust never attempts to treat a content URI as a filesystem path.
+async fn profile_image_upload_bytes(
+    bytes: Vec<u8>,
+    mime_type: String,
+    max_bytes: usize,
+    endpoint: &str,
+    kind: &str,
+) -> Result<bool, String> {
+    if bytes.is_empty() || bytes.len() > max_bytes {
+        return Err(format!("{kind} должен быть файлом допустимого размера."));
+    }
+    let allowed = ["image/png", "image/jpeg", "image/webp"];
+    if !allowed.contains(&mime_type.as_str()) {
+        return Err("Поддерживаются только PNG, JPEG и WebP.".to_string());
+    }
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client()
+        .post(format!("{api_base}{endpoint}"))
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, mime_type)
+        .body(bytes)
+        .send().await
+        .map_err(|_| format!("Не удалось загрузить {kind}. Проверьте соединение."))?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(true)
+}
+
+#[tauri::command]
+async fn profile_avatar_upload_bytes(bytes: Vec<u8>, mime_type: String) -> Result<bool, String> {
+    profile_image_upload_bytes(bytes, mime_type, 2 * 1024 * 1024, "/auth/avatar", "Аватар").await
+}
+
+#[tauri::command]
+async fn profile_banner_upload_bytes(bytes: Vec<u8>, mime_type: String) -> Result<bool, String> {
+    profile_image_upload_bytes(bytes, mime_type, 4 * 1024 * 1024, "/auth/banner", "Баннер").await
+}
+
+#[tauri::command]
+async fn profile_avatar_get(user_id: String) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().get(format!("{api_base}/users/{user_id}/avatar")).bearer_auth(token).send().await
+        .map_err(|_| "Не удалось загрузить аватар.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mime = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("image/png").to_string();
+    let bytes = response.bytes().await.map_err(|_| "Не удалось прочитать аватар.".to_string())?;
+    Ok(Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))))
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn profile_banner_upload(app: tauri::AppHandle) -> Result<bool, String> {
+    let Some(path) = rfd::FileDialog::new().set_title("Выберите баннер").add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return Ok(false); };
+    let metadata = tokio::fs::metadata(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    if metadata.len() == 0 || metadata.len() > 4 * 1024 * 1024 { return Err("Баннер должен быть файлом до 4 MiB.".to_string()); }
+    let bytes = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    let mime = mime_guess::from_path(&path).first_or_octet_stream().to_string();
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().post(format!("{api_base}/auth/banner"))
+        .bearer_auth(token).header(reqwest::header::CONTENT_TYPE, mime).body(bytes).send().await
+        .map_err(|_| "Не удалось загрузить баннер. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(true)
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn profile_banner_upload(_app: tauri::AppHandle) -> Result<bool, String> {
+    Err("Android использует системный выбор изображения и команду profile_banner_upload_bytes.".to_string())
+}
+
+#[tauri::command]
+async fn profile_banner_get(user_id: String) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().get(format!("{api_base}/users/{user_id}/banner")).bearer_auth(token).send().await
+        .map_err(|_| "Не удалось загрузить баннер.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mime = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("image/png").to_string();
+    let bytes = response.bytes().await.map_err(|_| "Не удалось прочитать баннер.".to_string())?;
+    Ok(Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FriendUserDto { id: String, username: String, display_name: String, status: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FriendsOverviewDto { friends: Vec<FriendUserDto>, incoming: Vec<FriendUserDto>, outgoing: Vec<FriendUserDto>, #[serde(default)] blocked: Vec<FriendUserDto> }
+
+async fn friend_post(path: String, body: Option<serde_json::Value>) -> Result<(), String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let mut request = http_client().post(format!("{api_base}{path}")).bearer_auth(token);
+    if let Some(body) = body { request = request.json(&body); }
+    let response = request.send().await.map_err(|_| "Не удалось отправить запрос дружбы. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn friends_overview() -> Result<FriendsOverviewDto, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().get(format!("{api_base}/friends")).bearer_auth(token).send().await
+        .map_err(|_| "Не удалось получить список друзей.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный список друзей.".to_string())
+}
+
+#[tauri::command]
+async fn friends_search(query: String) -> Result<Vec<FriendUserDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().get(format!("{api_base}/users/search")).query(&[("q", query)]).bearer_auth(token).send().await
+        .map_err(|_| "Не удалось выполнить поиск пользователей.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректные результаты поиска.".to_string())
+}
+
+#[tauri::command] async fn friends_request(user_id: String) -> Result<(), String> { friend_post("/friends/request".to_string(), Some(serde_json::json!({"userId": user_id}))).await }
+#[tauri::command] async fn friends_accept(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/accept"), None).await }
+#[tauri::command] async fn friends_decline(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/decline"), None).await }
+#[tauri::command] async fn friends_cancel(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/cancel"), None).await }
+#[tauri::command] async fn friends_remove(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/remove"), None).await }
+#[tauri::command] async fn friends_block(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/block"), None).await }
+#[tauri::command] async fn friends_unblock(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/unblock"), None).await }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteAuditEntry { id: String, actor_id: String, peer_id: String, call_id: String, conversation_id: String, signal_type: String, payload: String, created_at: String }
+
+#[tauri::command]
+async fn remote_audit_list() -> Result<Vec<RemoteAuditEntry>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().get(format!("{api_base}/calls/remote-audit")).bearer_auth(token).send().await
+        .map_err(|_| "Не удалось загрузить журнал удалённого управления.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный журнал.".to_string())
+}
+
+#[tauri::command]
+async fn password_change(current_password: String, new_password: String) -> Result<(), String> {
+    if new_password.chars().count() < 8 || new_password.chars().count() > 128 {
+        return Err("Новый пароль должен содержать от 8 до 128 символов.".to_string());
+    }
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().post(format!("{api_base}/auth/password"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "currentPassword": current_password, "newPassword": new_password }))
+        .send().await
+        .map_err(|_| "Не удалось изменить пароль. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn auth_logout() -> Result<(), String> {
+    let api_base = api_base()?;
+    let entry = token_entry()?;
+    let token = match entry.get_password() {
+        Ok(token) => token,
+        Err(keyring::Error::NoEntry) => return Ok(()),
+        Err(error) => return Err(format!("Не удалось прочитать сессию: {error}")),
+    };
+
+    let response = http_client()
+        .post(format!("{api_base}/auth/logout"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| "Не удалось связаться с сервером для завершения сессии.".to_string())?;
+
+    if !response.status().is_success() && response.status() != reqwest::StatusCode::UNAUTHORIZED {
+        return Err(format!("Не удалось завершить сессию: HTTP {}", response.status()));
+    }
+
+    entry.delete_credential()
+        .map_err(|error| format!("Сессия завершена на сервере, но не удалось удалить локальный токен: {error}"))?;
+    Ok(())
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageDto {
+    id: String,
+    #[serde(alias = "sender_id")]
+    sender_id: String,
+    content: String,
+    #[serde(alias = "created_at")]
+    created_at: String,
+    #[serde(default)]
+    edited_at: Option<String>,
+    #[serde(default)]
+    deleted_at: Option<String>,
+    #[serde(default)]
+    reply_to_message_id: Option<String>,
+    #[serde(default)]
+    reply_to_author: Option<String>,
+    #[serde(default)]
+    reply_to_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerDto {
+    id: String,
+    username: String,
+    #[serde(alias = "display_name")]
+    display_name: String,
+    status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectConversationDto {
+    #[serde(alias = "conversation_id")]
+    conversation_id: String,
+    peer: PeerDto,
+    messages: Vec<MessageDto>,
+}
+
+#[tauri::command]
+async fn local_history_save(app: tauri::AppHandle, cache: DirectConversationDto) -> Result<(), String> {
+    storage::save_json(&app, "history-cache.json", &cache).await
+}
+
+#[tauri::command]
+async fn local_history_load(app: tauri::AppHandle) -> Result<Option<DirectConversationDto>, String> {
+    storage::load_json(&app, "history-cache.json").await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboxEntryDto {
+    client_id: String,
+    conversation_id: String,
+    content: String,
+    #[serde(default)]
+    reply_to_message_id: Option<String>,
+    #[serde(default)]
+    reply_to_author: Option<String>,
+    #[serde(default)]
+    reply_to_content: Option<String>,
+    created_at: String,
+}
+
+#[tauri::command]
+async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
+    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "e2ee-sessions.json", "e2ee-attachment-keys.json", "remote-control-log.json"]).await
+}
+
+#[tauri::command]
+async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>) -> Result<(), String> {
+    storage::save_json(&app, "outbox.json", &entries).await
+}
+
+#[tauri::command]
+async fn local_outbox_load(app: tauri::AppHandle) -> Result<Vec<OutboxEntryDto>, String> {
+    Ok(storage::load_json::<Vec<OutboxEntryDto>>(&app, "outbox.json").await?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceIdentity { id: String, name: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceSigningKey { pkcs8: String }
+
+/// Base64 raw Ed25519 public key of this installation. The private key is
+/// generated once by ring and stored only in the encrypted local cache.
+async fn device_public_key(app: &tauri::AppHandle) -> Result<String, String> {
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use base64::Engine;
+    let stored: Option<DeviceSigningKey> = storage::load_json(app, "device-signing-key.json").await?;
+    let pkcs8 = if let Some(stored) = stored {
+        base64::engine::general_purpose::STANDARD.decode(stored.pkcs8.as_bytes()).map_err(|_| "Ключ устройства повреждён.".to_string())?
+    } else {
+        let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "Не удалось создать ключ устройства.".to_string())?;
+        let value = DeviceSigningKey { pkcs8: base64::engine::general_purpose::STANDARD.encode(document.as_ref()) };
+        storage::save_json(app, "device-signing-key.json", &value).await?;
+        document.as_ref().to_vec()
+    };
+    let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredOneTimePrekey { key_id: i32, private_key: String, public_key: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSignedPrekey { private_key: String, public_key: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DevicePrekeys {
+    signed_private: String,
+    signed_public: String,
+    #[serde(default)]
+    identity_private: String,
+    #[serde(default)]
+    identity_public: String,
+    one_time: Vec<StoredOneTimePrekey>,
+    #[serde(default = "prekeys_assumed_published")]
+    published: bool,
+    #[serde(default)]
+    archived_one_time: Vec<StoredOneTimePrekey>,
+    #[serde(default)]
+    archived_signed: Vec<StoredSignedPrekey>,
+    #[serde(default)]
+    signed_created_at: Option<i64>,
+}
+
+fn prekeys_assumed_published() -> bool { true }
+
+/// Loads or creates the Ed25519 identity keypair from the encrypted cache.
+async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signature::Ed25519KeyPair, String> {
+    use ring::rand::SystemRandom;
+    use ring::signature::Ed25519KeyPair;
+    use base64::Engine;
+    let stored: Option<DeviceSigningKey> = storage::load_json(app, "device-signing-key.json").await?;
+    let pkcs8 = if let Some(stored) = stored {
+        base64::engine::general_purpose::STANDARD.decode(stored.pkcs8.as_bytes()).map_err(|_| "Ключ устройства повреждён.".to_string())?
+    } else {
+        let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "Не удалось создать ключ устройства.".to_string())?;
+        let value = DeviceSigningKey { pkcs8: base64::engine::general_purpose::STANDARD.encode(document.as_ref()) };
+        storage::save_json(app, "device-signing-key.json", &value).await?;
+        document.as_ref().to_vec()
+    };
+    Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())
+}
+
+/// Loads or generates X25519 signed prekey + 20 one-time prekeys. Private
+/// parts are stored only in the encrypted local cache.
+async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, String> {
+    use x25519_dalek::{PublicKey, StaticSecret};
+    use base64::Engine;
+    if let Some(mut stored) = storage::load_json::<DevicePrekeys>(app, "device-prekeys.json").await? {
+        if !stored.signed_private.is_empty() {
+            if stored.identity_private.is_empty() {
+                let mut identity_bytes = [0u8; 32];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut identity_bytes)
+                    .map_err(|_| "Не удалось создать X25519 identity key.".to_string())?;
+                let identity_secret = StaticSecret::from(identity_bytes);
+                let identity_public = PublicKey::from(&identity_secret);
+                stored.identity_private = base64::engine::general_purpose::STANDARD.encode(identity_bytes);
+                stored.identity_public = base64::engine::general_purpose::STANDARD.encode(identity_public.as_bytes());
+                storage::save_json(app, "device-prekeys.json", &stored).await?;
+            }
+            return Ok(stored);
+        }
+    }
+    let rng = ring::rand::SystemRandom::new();
+    let mut signed_bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&rng, &mut signed_bytes).map_err(|_| "Не удалось создать prekey.".to_string())?;
+    let signed_secret = StaticSecret::from(signed_bytes);
+    let signed_public = PublicKey::from(&signed_secret);
+    let mut identity_bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&rng, &mut identity_bytes).map_err(|_| "Не удалось создать X25519 identity key.".to_string())?;
+    let identity_secret = StaticSecret::from(identity_bytes);
+    let identity_public = PublicKey::from(&identity_secret);
+    let mut one_time = Vec::with_capacity(20);
+    for key_id in 1..=20 {
+        let mut bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&rng, &mut bytes).map_err(|_| "Не удалось создать one-time prekey.".to_string())?;
+        let secret = StaticSecret::from(bytes);
+        let public = PublicKey::from(&secret);
+        one_time.push(StoredOneTimePrekey {
+            key_id,
+            private_key: base64::engine::general_purpose::STANDARD.encode(bytes),
+            public_key: base64::engine::general_purpose::STANDARD.encode(public.as_bytes()),
+        });
+    }
+    let stored = DevicePrekeys {
+        signed_private: base64::engine::general_purpose::STANDARD.encode(signed_bytes),
+        signed_public: base64::engine::general_purpose::STANDARD.encode(signed_public.as_bytes()),
+        identity_private: base64::engine::general_purpose::STANDARD.encode(identity_bytes),
+        identity_public: base64::engine::general_purpose::STANDARD.encode(identity_public.as_bytes()),
+        one_time,
+        archived_one_time: Vec::new(),
+        archived_signed: Vec::new(),
+        signed_created_at: Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_secs() as i64).unwrap_or(0)),
+        published: false,
+    };
+    storage::save_json(app, "device-prekeys.json", &stored).await?;
+    Ok(stored)
+}
+
+async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
+    use base64::Engine;
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(app).await?;
+    let keypair = device_signing_keypair(app).await?;
+    let mut prekeys = ensure_device_prekeys(app).await?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_secs() as i64).unwrap_or(0);
+    if prekeys.signed_created_at.is_none() {
+        prekeys.signed_created_at = Some(now);
+        storage::save_json(app, "device-prekeys.json", &prekeys).await?;
+    }
+    if now.saturating_sub(prekeys.signed_created_at.unwrap_or(now)) >= 7 * 24 * 3600 {
+        prekeys.archived_signed.push(StoredSignedPrekey { private_key: prekeys.signed_private.clone(), public_key: prekeys.signed_public.clone() });
+        if prekeys.archived_signed.len() > 20 {
+            let remove = prekeys.archived_signed.len() - 20;
+            prekeys.archived_signed.drain(0..remove);
+        }
+        let mut signed_bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut signed_bytes)
+            .map_err(|_| "Не удалось создать новый signed prekey.".to_string())?;
+        let signed_secret = x25519_dalek::StaticSecret::from(signed_bytes);
+        let signed_public = x25519_dalek::PublicKey::from(&signed_secret);
+        prekeys.signed_private = base64::engine::general_purpose::STANDARD.encode(signed_bytes);
+        prekeys.signed_public = base64::engine::general_purpose::STANDARD.encode(signed_public.as_bytes());
+        prekeys.signed_created_at = Some(now);
+        prekeys.published = false;
+        storage::save_json(app, "device-prekeys.json", &prekeys).await?;
+    }
+    if prekeys.published {
+        let status_response = http_client()
+            .get(format!("{api_base}/devices/prekeys/status"))
+            .bearer_auth(&token)
+            .header("x-opencord-device-id", &identity.id)
+            .header("x-opencord-device-name", &identity.name)
+            .send().await
+            .map_err(|_| "Не удалось проверить остаток OTP.".to_string())?;
+        if !status_response.status().is_success() { return Err(api_error(status_response.status())); }
+        let status: serde_json::Value = status_response.json().await.map_err(|_| "Сервер вернул некорректный статус OTP.".to_string())?;
+        let available = status.get("availableOtp").and_then(|value| value.as_i64()).unwrap_or(i64::MAX);
+        if available >= 5 { return Ok(()); }
+        let max_id = prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).map(|otp| otp.key_id).max().unwrap_or(0);
+        let mut new_one_time = Vec::with_capacity(20);
+        for offset in 1..=20i32 {
+            let mut bytes = [0u8; 32];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+                .map_err(|_| "Не удалось создать one-time prekey.".to_string())?;
+            let secret = x25519_dalek::StaticSecret::from(bytes);
+            let public = x25519_dalek::PublicKey::from(&secret);
+            new_one_time.push(StoredOneTimePrekey {
+                key_id: max_id.saturating_add(offset),
+                private_key: base64::engine::general_purpose::STANDARD.encode(bytes),
+                public_key: base64::engine::general_purpose::STANDARD.encode(public.as_bytes()),
+            });
+        }
+        prekeys.archived_one_time.extend(std::mem::take(&mut prekeys.one_time));
+        if prekeys.archived_one_time.len() > 200 { let remove = prekeys.archived_one_time.len() - 200; prekeys.archived_one_time.drain(0..remove); }
+        prekeys.one_time = new_one_time;
+        prekeys.published = false;
+        storage::save_json(app, "device-prekeys.json", &prekeys).await?;
+    }
+    let message = format!("opencord-prekey-v1|{}|{}", identity.id, prekeys.signed_public);
+    let signature = base64::engine::general_purpose::STANDARD.encode(keypair.sign(message.as_bytes()).as_ref());
+    let one_time: Vec<serde_json::Value> = prekeys.one_time.iter().map(|otp| serde_json::json!({"keyId": otp.key_id, "publicKey": otp.public_key})).collect();
+    let body = serde_json::json!({
+        "signedPrekeyPublic": prekeys.signed_public,
+        "signedPrekeySignature": signature,
+        "identityKeyPublic": prekeys.identity_public,
+        "oneTimePrekeys": one_time,
+    });
+    let response = http_client()
+        .post(format!("{api_base}/devices/prekeys"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .json(&body)
+        .send().await
+        .map_err(|_| "Не удалось опубликовать prekeys.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mut published = prekeys;
+    published.published = true;
+    storage::save_json(app, "device-prekeys.json", &published).await?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn prekeys_publish(app: tauri::AppHandle) -> Result<(), String> {
+    prekeys_publish_inner(&app).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerOneTimePrekeyDto { key_id: i32, public_key: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerPrekeyBundleDto {
+    device_id: String,
+    device_key: String,
+    user_id: String,
+    public_key: String,
+    #[serde(default)]
+    identity_key_public: String,
+    signed_prekey_public: String,
+    signed_prekey_signature: String,
+    #[serde(default)]
+    signed_prekey_created_at: Option<String>,
+    #[serde(default)]
+    one_time_prekey: Option<PeerOneTimePrekeyDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SafetyNumberResult { code: String, peer_user_id: String, peer_device_id: String, peer_public_key: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerIdentityDto { user_id: String, device_id: String, device_key: String, public_key: String, identity_key_public: String }
+
+/// Computes the 60-digit safety number for the current conversation peer.
+/// Fetches a peer bundle (consumes one OTP on the server), verifies its
+/// signature, and combines both users' Ed25519 identity keys and user ids.
+#[tauri::command]
+async fn conversation_safety_number(app: tauri::AppHandle, conversation_id: String) -> Result<SafetyNumberResult, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let peer = fetch_conversation_identity(&api_base, &token, &identity, &conversation_id).await?;
+    let me_response = http_client().get(format!("{api_base}/auth/me")).bearer_auth(&token).send().await
+        .map_err(|_| "Не удалось получить свой профиль для safety number.".to_string())?;
+    if !me_response.status().is_success() { return Err(api_error(me_response.status())); }
+    let me: UserDto = me_response.json().await.map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
+    let pair = device_signing_keypair(&app).await?;
+    use ring::signature::KeyPair;
+    use base64::Engine;
+    let own_public = base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref());
+    let own_raw = decode_any_key(&own_public)?;
+    let peer_raw = decode_any_key(&peer.public_key)?;
+    let code = e2ee::safety_number(&me.id, &own_raw, &peer.user_id, &peer_raw);
+    Ok(SafetyNumberResult { code, peer_user_id: peer.user_id, peer_device_id: peer.device_id, peer_public_key: peer.public_key })
+}
+
+#[tauri::command]
+async fn e2ee_reset_session(app: tauri::AppHandle, conversation_id: String) -> Result<(), String> {
+    let mut sessions = load_e2ee_sessions(&app).await?;
+    sessions.retain(|session| session.conversation_id != conversation_id);
+    save_e2ee_sessions(&app, &sessions).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct E2eeSessionStatus { protocol: String }
+
+async fn e2ee_session_protocol(app: &tauri::AppHandle, conversation_id: &str) -> Result<String, String> {
+    let sessions = load_e2ee_sessions(app).await?;
+    // Multi-device: the conversation may hold several per-device sessions;
+    // report the strongest protocol established with any peer device.
+    let in_conversation = || sessions.iter().filter(|session| session.conversation_id == conversation_id);
+    let protocol = if in_conversation().any(|session| session.double_ratchet.is_some()) { "double-ratchet" }
+        else if in_conversation().any(|session| session.ratchet.is_some()) { "symmetric-ratchet" }
+        else if in_conversation().any(|session| !session.shared_key.is_empty()) { "legacy-static" }
+        else { "none" };
+    Ok(protocol.to_string())
+}
+
+#[tauri::command]
+fn verify_update_manifest(current_version: String, manifest_json: String, public_key_base64: String) -> Result<updates::UpdateCheck, String> {
+    let manifest: updates::UpdateManifest = serde_json::from_str(&manifest_json)
+        .map_err(|_| "Некорректный JSON манифеста обновления.".to_string())?;
+    updates::verify_and_check(&current_version, &manifest, &public_key_base64)
+}
+
+#[tauri::command]
+async fn remote_sign_signal(app: tauri::AppHandle, payload: String) -> Result<String, String> {
+    use base64::Engine;
+    let pair = device_signing_keypair(&app).await?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(pair.sign(payload.as_bytes()).as_ref()))
+}
+
+#[tauri::command]
+async fn remote_verify_peer_signal(app: tauri::AppHandle, conversation_id: String, payload: String, signature: String) -> Result<bool, String> {
+    use base64::Engine;
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let peer = fetch_conversation_identity(&api_base, &token, &identity, &conversation_id).await?;
+    if let Ok(roster) = fetch_conversation_roster(&api_base, &token, &identity, &conversation_id).await {
+        if let Some(device) = roster.iter().find(|device| device.device_key == peer.device_key) {
+            if device.public_key != peer.public_key {
+                // The legacy identity endpoint and the roster disagree: fail closed.
+                return Ok(false);
+            }
+        }
+    }
+    if let Ok(sessions) = load_e2ee_sessions(&app).await {
+        // Sessions paired with this peer device must agree with its current
+        // identity key (key-change detection). Sessions with sibling own
+        // devices are not peer sessions and are not checked here.
+        if sessions.iter().any(|session| session.conversation_id == conversation_id
+            && !session.peer_public_key.is_empty()
+            && session.peer_public_key != peer.public_key
+            && (session.peer_device_key.is_empty() || session.peer_device_key == peer.device_key)) {
+            return Ok(false);
+        }
+    }
+    let key = base64::engine::general_purpose::STANDARD.decode(peer.public_key.trim()).map_err(|_| "Некорректный публичный ключ собеседника.".to_string())?;
+    let signature = base64::engine::general_purpose::STANDARD.decode(signature.trim()).map_err(|_| "Некорректная подпись remote-сигнала.".to_string())?;
+    if key.len() != 32 || signature.len() != 64 { return Ok(false); }
+    Ok(UnparsedPublicKey::new(&ED25519, &key).verify(payload.as_bytes(), &signature).is_ok())
+}
+
+/// Holds one remote-control session per call id. Sessions from different
+/// calls never share sequence numbers or permissions; ended calls are dropped.
+#[derive(Default)]
+struct RemoteInputManager {
+    sessions: std::sync::Mutex<std::collections::HashMap<String, remote_control::RemoteControlSession>>,
+    rate: std::sync::Mutex<std::collections::HashMap<String, (Option<std::time::Instant>, u32)>>,
+}
+
+impl RemoteInputManager {
+    /// Returns the session for `call_id`, or the single session that currently
+    /// exists when the caller did not name a call (older clients).
+    fn session_for<'a>(
+        sessions: &'a mut std::collections::HashMap<String, remote_control::RemoteControlSession>,
+        call_id: Option<&str>,
+    ) -> Option<&'a mut remote_control::RemoteControlSession> {
+        match call_id {
+            Some(id) if !id.is_empty() => sessions.get_mut(id),
+            _ => {
+                if sessions.len() == 1 { sessions.values_mut().next() } else { None }
+            }
+        }
+    }
+}
+
+fn remote_input_rate_allows(state: &RemoteInputManager, call_id: &str) -> bool {
+    let Ok(mut rates) = state.rate.lock() else { return false; };
+    if rates.len() > 16 { rates.clear(); }
+    const LIMIT_PER_SECOND: u32 = 400;
+    let now = std::time::Instant::now();
+    let bucket = rates.entry(call_id.to_string()).or_default();
+    match bucket.0 {
+        Some(started) if now.duration_since(started) < std::time::Duration::from_secs(1) => {
+            if bucket.1 >= LIMIT_PER_SECOND { return false; }
+            bucket.1 += 1;
+            true
+        }
+        _ => { bucket.0 = Some(now); bucket.1 = 1; true }
+    }
+}
+
+#[tauri::command]
+fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+    if id.is_empty() { return Err("Не указан идентификатор звонка.".to_string()); }
+    let session = remote_control::RemoteControlSession::request(&id, &requester_id, permissions)?;
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    guard.insert(id, session);
+    Ok(())
+}
+
+#[tauri::command]
+fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
+        .ok_or_else(|| "Нет ожидающего запроса удалённого управления.".to_string())?;
+    session.grant(permissions)
+}
+
+#[tauri::command]
+fn remote_input_deny(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
+        .ok_or_else(|| "Нет ожидающего запроса удалённого управления.".to_string())?;
+    session.deny()
+}
+
+#[tauri::command]
+fn remote_input_stop(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
+        .ok_or_else(|| "Активный сеанс удалённого управления не найден.".to_string())?;
+    session.stop()
+}
+
+#[tauri::command]
+fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    match call_id.as_deref() {
+        Some(id) if !id.is_empty() => {
+            if let Some(session) = guard.get_mut(id) { session.on_call_or_screen_ended(); }
+            guard.remove(id);
+        }
+        _ => {
+            for session in guard.values_mut() { session.on_call_or_screen_ended(); }
+            guard.clear();
+        }
+    }
+    state.rate.lock().map(|mut rates| rates.clear()).ok();
+    Ok(())
+}
+
+#[tauri::command]
+fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, seq: u64, action: remote_control::RemoteInputAction) -> Result<bool, String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session_id = match call_id.as_deref() {
+        Some(id) if !id.is_empty() => id.to_string(),
+        _ if guard.len() == 1 => guard.keys().next().cloned().unwrap_or_default(),
+        _ => return Err("Активный сеанс удалённого управления не найден.".to_string()),
+    };
+    let session = RemoteInputManager::session_for(&mut guard, Some(&session_id))
+        .ok_or_else(|| "Активный сеанс удалённого управления не найден.".to_string())?;
+    session.authorize_input(seq, action.area())?;
+    // Sequence is consumed even if the event is dropped to keep the controller
+    // and owner in sync under a flood.
+    if !remote_input_rate_allows(&state, &session_id) { return Ok(false); }
+    remote_control::execute_input_action(&action)?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn check_updates(app: tauri::AppHandle) -> Result<updates::UpdateCheck, String> {
+    let manifest_url = std::env::var("OPENCORD_UPDATE_MANIFEST_URL")
+        .map_err(|_| "Центр обновлений пока не настроен администратором. Проверьте обновления позже.".to_string())?;
+    let public_key = std::env::var("OPENCORD_UPDATE_PUBLIC_KEY")
+        .map_err(|_| "Центр обновлений пока не настроен администратором. Проверьте обновления позже.".to_string())?;
+    if !manifest_url.starts_with("https://") && !manifest_url.starts_with("http://127.0.0.1") {
+        return Err("Манифест обновлений должен быть доступен по HTTPS.".to_string());
+    }
+    let response = http_client().get(&manifest_url).send().await
+        .map_err(|_| "Не удалось загрузить манифест обновлений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(update_http_error(response.status()));
+    }
+    let body = response.text().await.map_err(|_| "Не удалось прочитать манифест обновлений.".to_string())?;
+    let manifest: updates::UpdateManifest = serde_json::from_str(&body)
+        .map_err(|_| "Некорректный JSON манифеста обновления.".to_string())?;
+    let current_version = app.package_info().version.to_string();
+    updates::verify_and_check(&current_version, &manifest, &public_key)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateDownload { path: String, version: String, sha256: String, size_bytes: usize }
+
+/// Human-facing update network error: no raw status text leaks into the UI.
+fn update_http_error(status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return "Обновление не найдено на сервере обновлений. Попробуйте позже.".to_string();
+    }
+    if status.is_server_error() {
+        return "Сервер обновлений временно недоступен. Попробуйте позже.".to_string();
+    }
+    format!("Сервер обновлений вернул HTTP {}.", status.as_u16())
+}
+
+#[tauri::command]
+async fn download_update(app: tauri::AppHandle) -> Result<UpdateDownload, String> {
+    let check = check_updates(app.clone()).await?;
+    if !check.available { return Err("Установлена актуальная версия.".to_string()); }
+    if !check.url.starts_with("https://") { return Err("Установщик должен быть доступен по HTTPS.".to_string()); }
+    let response = http_client().get(&check.url).send().await
+        .map_err(|_| "Не удалось скачать установщик обновления.".to_string())?;
+    if !response.status().is_success() { return Err(update_http_error(response.status())); }
+    let bytes = response.bytes().await.map_err(|_| "Не удалось прочитать установщик обновления.".to_string())?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    if !check.sha256.trim().eq_ignore_ascii_case(&hex) {
+        return Err("SHA-256 скачанного установщика не совпадает с подписанным манифестом.".to_string());
+    }
+    let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?.join("updates");
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог обновлений.".to_string())?;
+    let safe_version: String = check.latest_version.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '.' || *ch == '-').collect();
+    let path = dir.join(format!("OpenCord-{safe_version}.exe"));
+    tokio::fs::write(&path, &bytes).await.map_err(|_| "Не удалось сохранить установщик обновления.".to_string())?;
+    Ok(UpdateDownload { path: path.to_string_lossy().to_string(), version: check.latest_version, sha256: hex, size_bytes: bytes.len() })
+}
+
+#[tauri::command]
+#[cfg(windows)]
+fn launch_update_installer(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let updates_dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?.join("updates");
+    let candidate = std::path::PathBuf::from(&path).canonicalize().map_err(|_| "Установщик обновления не найден.".to_string())?;
+    let expected = updates_dir.canonicalize().map_err(|_| "Каталог обновлений не найден.".to_string())?;
+    if !candidate.starts_with(&expected) || candidate.extension().and_then(|value| value.to_str()).map(|value| !value.eq_ignore_ascii_case("exe")).unwrap_or(true) {
+        return Err("Можно запустить только скачанный установщик OpenCord из каталога обновлений.".to_string());
+    }
+    std::process::Command::new(&candidate).spawn().map_err(|_| "Не удалось запустить установщик обновления.".to_string())?;
+    Ok(())
+}
+
+/// Android and other non-Windows targets must never try to launch a Windows .exe installer.
+#[tauri::command]
+#[cfg(not(windows))]
+fn launch_update_installer(_app: tauri::AppHandle, _path: String) -> Result<(), String> {
+    Err("Установка обновлений этим способом доступна только в Windows-клиенте.".to_string())
+}
+
+#[tauri::command]
+fn quit_for_update(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteControlLogEntry {
+    timestamp_secs: u64,
+    event: String,
+    peer_id: String,
+    permissions: Vec<String>,
+}
+
+#[tauri::command]
+async fn remote_control_log(app: tauri::AppHandle, event: String, peer_id: String, permissions: Vec<String>) -> Result<(), String> {
+    if !matches!(event.as_str(), "request" | "consent_granted" | "consent_denied" | "stop" | "auto_stop" | "input_ignored") {
+        return Err("Unknown remote-control log event.".to_string());
+    }
+    let mut log = storage::load_json::<Vec<RemoteControlLogEntry>>(&app, "remote-control-log.json").await?.unwrap_or_default();
+    let timestamp_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or(0);
+    log.push(RemoteControlLogEntry { timestamp_secs, event, peer_id, permissions });
+    if log.len() > 300 { let remove = log.len() - 300; log.drain(0..remove); }
+    storage::save_json(&app, "remote-control-log.json", &log).await
+}
+
+#[tauri::command]
+async fn e2ee_session_status(app: tauri::AppHandle, conversation_id: String) -> Result<E2eeSessionStatus, String> {
+    Ok(E2eeSessionStatus { protocol: e2ee_session_protocol(&app, &conversation_id).await? })
+}
+
+fn decode_any_key(value: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный ключ безопасности.".to_string())
+}
+
+/// Fetches a peer device's signed X25519 prekey bundle (consumes one OTP on
+/// the server). Used by the upcoming X3DH session establishment (Stage 5.5).
+#[tauri::command]
+async fn peer_prekey_bundle(app: tauri::AppHandle, device_id: String) -> Result<PeerPrekeyBundleDto, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let response = http_client()
+        .get(format!("{api_base}/devices/{device_id}/prekey-bundle"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить prekey bundle собеседника.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный prekey bundle.".to_string())
+}
+
+/// Verifies the Ed25519 signature of a peer signed prekey before X3DH use.
+#[tauri::command]
+fn peer_prekey_verify(bundle: PeerPrekeyBundleDto) -> Result<bool, String> {
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    use base64::Engine;
+    let decode = |value: &str| base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный base64 в prekey bundle.".to_string());
+    let identity = decode(&bundle.public_key)?;
+    let x25519_identity = decode(&bundle.identity_key_public)?;
+    let signed = decode(&bundle.signed_prekey_public)?;
+    let signature = decode(&bundle.signed_prekey_signature)?;
+    if identity.len() != 32 || x25519_identity.len() != 32 || signed.len() != 32 || signature.len() != 64 { return Ok(false); }
+    let message = format!("opencord-prekey-v1|{}|{}", bundle.device_key, bundle.signed_prekey_public);
+    Ok(UnparsedPublicKey::new(&ED25519, &identity).verify(message.as_bytes(), &signature).is_ok())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceInfoDto {
+    id: String,
+    name: String,
+    created_at: String,
+    last_seen_at: String,
+    #[serde(default)]
+    revoked_at: Option<String>,
+    #[serde(default)]
+    current: bool,
+}
+
+/// Stable per-installation device key stored in app data. It is an identifier,
+/// not a secret; cryptographic device keys belong to Stage 5.
+fn sanitize_device_name(raw: &str) -> String {
+    let mut value = String::new();
+    for ch in raw.chars() {
+        if value.len() >= 80 { break; }
+        if ch.is_ascii_graphic() || ch == ' ' {
+            value.push(ch);
+        } else if ch.is_whitespace() && !value.ends_with(' ') {
+            value.push(' ');
+        }
+    }
+    let value = value.trim().to_string();
+    if value.is_empty() || value == "OpenCord" { "Windows PC - OpenCord".to_string() } else { value }
+}
+
+#[cfg(test)]
+mod device_name_tests {
+    use super::sanitize_device_name;
+    #[test]
+    fn device_names_are_ascii_header_safe() {
+        let name = sanitize_device_name("ПК — OpenCord");
+        assert!(name.is_ascii());
+        assert!(!name.is_empty());
+        assert!(name.len() <= 80);
+        assert!(reqwest::header::HeaderValue::from_str(&name).is_ok());
+    }
+}
+
+async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
+    let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
+    let path = dir.join("device.json");
+    if let Ok(data) = tokio::fs::read(&path).await {
+        if let Ok(mut identity) = serde_json::from_slice::<DeviceIdentity>(&data) {
+            if uuid::Uuid::parse_str(&identity.id).is_ok() {
+                let safe_name = sanitize_device_name(&identity.name);
+                if safe_name != identity.name {
+                    identity.name = safe_name;
+                    if let Ok(serialized) = serde_json::to_vec(&identity) {
+                        let _ = tokio::fs::write(&path, serialized).await;
+                    }
+                }
+                return Ok(identity);
+            }
+        }
+    }
+    let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
+    let identity = DeviceIdentity { id: uuid::Uuid::new_v4().to_string(), name: sanitize_device_name(&format!("{hostname} - OpenCord")) };
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
+    let data = serde_json::to_vec(&identity).map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    tokio::fs::write(&path, &data).await.map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    Ok(identity)
+}
+
+#[tauri::command]
+async fn device_identity_get(app: tauri::AppHandle) -> Result<DeviceIdentity, String> {
+    device_identity(&app).await
+}
+
+#[tauri::command]
+async fn devices_list(app: tauri::AppHandle) -> Result<Vec<DeviceInfoDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
+    let response = http_client()
+        .get(format!("{api_base}/devices"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить список устройств.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный список устройств.".to_string())
+}
+
+#[tauri::command]
+async fn device_revoke(app: tauri::AppHandle, device_id: String) -> Result<(), String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
+    let response = http_client()
+        .delete(format!("{api_base}/devices/{device_id}"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
+        .send().await
+        .map_err(|_| "Не удалось отозвать устройство.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(())
+}
+
+fn read_session_token() -> Result<String, String> {
+    token_entry()?.get_password()
+        .map_err(|error| format!("Не удалось прочитать сохранённую сессию: {error}"))
+}
+
+fn api_error(status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        // Do not leave an expired/revoked token in the platform secure credential store.
+        if let Ok(entry) = token_entry() {
+            let _ = entry.delete_credential();
+        }
+    }
+    match status {
+        reqwest::StatusCode::UNAUTHORIZED => "Сессия истекла. Войдите в OpenCord снова.".to_string(),
+        reqwest::StatusCode::FORBIDDEN => "У вас нет доступа к этой переписке.".to_string(),
+        reqwest::StatusCode::BAD_REQUEST => "Сервер отклонил запрос. Проверьте данные и повторите.".to_string(),
+        reqwest::StatusCode::NOT_FOUND => "Запрошенные данные не найдены на сервере OpenCord.".to_string(),
+        reqwest::StatusCode::CONFLICT => "Конфликт состояния на сервере. Обновите экран и повторите.".to_string(),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE => "Файл слишком большой для сервера.".to_string(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS => "Слишком много запросов. Попробуйте чуть позже.".to_string(),
+        status if status.is_server_error() => "Сервер OpenCord временно недоступен. Попробуйте позже.".to_string(),
+        _ => format!("Сервер OpenCord отклонил запрос (код {}).", status.as_u16()),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct E2eeSessionRecord {
+    conversation_id: String,
+    peer_device_id: String,
+    /// Sender/target header device key (x-opencord-device-id) of the paired
+    /// device. Sessions are keyed by (conversation_id, peer_device_key) so one
+    /// conversation can hold a ratchet per remote device (multi-device E2EE).
+    #[serde(default)]
+    peer_device_key: String,
+    shared_key: String,
+    sender_identity_key: String,
+    ephemeral_key: String,
+    used_one_time_prekey_id: Option<i32>,
+    #[serde(default)]
+    peer_public_key: String,
+    #[serde(default)]
+    peer_signed_prekey_public: String,
+    #[serde(default)]
+    legacy_shared_key: Option<String>,
+    #[serde(default)]
+    ratchet: Option<e2ee::RatchetSnapshot>,
+    #[serde(default)]
+    double_ratchet: Option<e2ee::DoubleRatchetSnapshot>,
+    #[serde(default)]
+    sent_keys: Vec<SentMessageKey>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SentMessageKey {
+    seq: u64,
+    key: String,
+    #[serde(default)]
+    ratchet_pub: String,
+}
+
+#[derive(Deserialize)]
+struct WireEnvelope {
+    #[serde(default)]
+    d: String,
+    #[serde(default)]
+    ik: String,
+    #[serde(default)]
+    ek: String,
+    #[serde(default)]
+    opk: Option<i32>,
+    #[serde(default)]
+    spk: String,
+    #[serde(default)]
+    s: Option<u64>,
+    #[serde(default)]
+    dr: Option<u8>,
+    #[serde(default)]
+    r: String,
+    #[serde(default)]
+    pn: Option<u64>,
+    /// Target device key (x-opencord-device-id) of this per-device envelope.
+    #[serde(default)]
+    t: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationDeviceDto {
+    user_id: String,
+    device_id: String,
+    device_key: String,
+    public_key: String,
+    identity_key_public: String,
+    #[serde(default)]
+    own: bool,
+    #[serde(default)]
+    last_seen_at: String,
+}
+
+const E2EE_DECRYPT_PLACEHOLDER: &str = "🔒 Не удалось расшифровать сообщение";
+const E2EE_REPLY_PLACEHOLDER: &str = "🔒 Зашифрованный ответ";
+
+fn decode_key_32(value: &str) -> Result<[u8; 32], String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный ключ E2EE.".to_string())?;
+    bytes.try_into().map_err(|_| "Некорректная длина ключа E2EE.".to_string())
+}
+
+async fn load_e2ee_sessions(app: &tauri::AppHandle) -> Result<Vec<E2eeSessionRecord>, String> {
+    Ok(storage::load_json::<Vec<E2eeSessionRecord>>(app, "e2ee-sessions.json").await?.unwrap_or_default())
+}
+
+async fn save_e2ee_sessions(app: &tauri::AppHandle, sessions: &[E2eeSessionRecord]) -> Result<(), String> {
+    storage::save_json(app, "e2ee-sessions.json", &sessions).await
+}
+
+async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerPrekeyBundleDto, String> {
+    let response = http_client()
+        .get(format!("{api_base}/devices/conversation/{conversation_id}/bundle"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить ключи собеседника для E2EE.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Err("Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord. Попросите его войти в новую версию клиента и повторите отправку.".to_string()); }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный prekey bundle.".to_string())
+}
+
+async fn fetch_conversation_identity(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerIdentityDto, String> {
+    let response = http_client()
+        .get(format!("{api_base}/devices/conversation/{conversation_id}/identity"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить ключи идентичности собеседника.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Err("У собеседника ещё нет активного E2EE-устройства с ключами. Код безопасности станет доступен после его входа в обновлённый клиент.".to_string()); }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректные ключи идентичности.".to_string())
+}
+
+async fn optional_conversation_identity(app: &tauri::AppHandle, conversation_id: &str) -> Option<PeerIdentityDto> {
+    let api_base = api_base().ok()?;
+    let token = read_session_token().ok()?;
+    let identity = device_identity(app).await.ok()?;
+    fetch_conversation_identity(&api_base, &token, &identity, conversation_id).await.ok()
+}
+
+async fn fetch_conversation_roster(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<Vec<ConversationDeviceDto>, String> {
+    let response = http_client()
+        .get(format!("{api_base}/devices/conversation/{conversation_id}/roster"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить список устройств собеседника для E2EE.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND || response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+        // Older server without the roster route: an empty roster signals
+        // "single-device legacy path" to the caller (it keeps using the
+        // existing session and only fetches a bundle when none exists).
+        return Ok(Vec::new());
+    }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный список устройств для E2EE.".to_string())
+}
+
+/// Inserts or replaces the per-device session record for (conversation, peer
+/// device key) without touching sessions of other devices in the conversation.
+fn upsert_device_session(sessions: &mut Vec<E2eeSessionRecord>, record: E2eeSessionRecord) -> usize {
+    if let Some(index) = sessions.iter().position(|item| item.conversation_id == record.conversation_id && item.peer_device_key == record.peer_device_key) {
+        sessions[index] = record;
+        index
+    } else {
+        sessions.push(record);
+        sessions.len() - 1
+    }
+}
+
+/// Row id of a device key from the conversation roster (cached per call chain
+/// is unnecessary: only used when creating a fresh responder session).
+async fn peer_device_id_from_roster(app: &tauri::AppHandle, conversation_id: &str, device_key: &str) -> String {
+    let (Ok(api_base), Ok(token), Ok(identity)) = (api_base(), read_session_token(), device_identity(app).await) else { return String::new(); };
+    match fetch_conversation_roster(&api_base, &token, &identity, conversation_id).await {
+        Ok(roster) => roster.into_iter().find(|device| device.device_key == device_key).map(|device| device.device_id).unwrap_or_default(),
+        Err(_) => String::new(),
+    }
+}
+
+/// Finds the session for a conversation and a specific remote device key
+/// (x-opencord-device-id of that device). Legacy single-device records have an
+/// empty `peer_device_key` and are still matched as a fallback.
+/// Finds the session for a conversation and a specific remote device key
+/// (x-opencord-device-id of that device). Pre-multi-device records without a
+/// device key are only adopted when they belong to that same device (or the
+/// device id was never recorded); a legacy record of a different device must
+/// not shadow the per-device session.
+fn find_session_index(sessions: &[E2eeSessionRecord], conversation_id: &str, peer_device_key: &str, legacy_owner: Option<&str>) -> Option<usize> {
+    if !peer_device_key.is_empty() {
+        if let Some(index) = sessions.iter().position(|session| session.conversation_id == conversation_id && session.peer_device_key == peer_device_key) {
+            return Some(index);
+        }
+    }
+    sessions.iter().position(|session| session.conversation_id == conversation_id && session.peer_device_key.is_empty()
+        && (legacy_owner.is_none() || session.peer_device_id.is_empty() || session.peer_device_id == legacy_owner.unwrap_or_default()))
+}
+
+/// Ed25519 identity key of the remote device with the given device key from
+/// the conversation roster; falls back to the legacy single-peer endpoint.
+async fn roster_peer_public_key(app: &tauri::AppHandle, conversation_id: &str, device_key: &str) -> Option<String> {
+    let api_base = api_base().ok()?;
+    let token = read_session_token().ok()?;
+    let identity = device_identity(app).await.ok()?;
+    if let Ok(roster) = fetch_conversation_roster(&api_base, &token, &identity, conversation_id).await {
+        if let Some(device) = roster.iter().find(|device| device.device_key == device_key) {
+            return Some(device.public_key.clone());
+        }
+    }
+    optional_conversation_identity(app, conversation_id).await.map(|peer| peer.public_key)
+}
+
+/// Creates (or upgrades/returns) the Double Ratchet initiator session to one
+/// specific remote device (peer device or another own device). The session is
+/// keyed by (conversation_id, peer_device_key) so each device has its own
+/// independent ratchet.
+async fn ensure_device_session(
+    app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity, target: &ConversationDeviceDto,
+) -> Result<usize, String> {
+    let mut sessions = load_e2ee_sessions(app).await?;
+    let mut existing_index = sessions.iter().position(|session| session.conversation_id == conversation_id && session.peer_device_key == target.device_key);
+    if existing_index.is_none() {
+        // Adopt a pre-multi-device session (no device key) when it is paired
+        // with this exact device, so the existing ratchet and history carry over.
+        if let Some(index) = sessions.iter().position(|session| session.conversation_id == conversation_id
+            && session.peer_device_key.is_empty()
+            && (session.peer_device_id == target.device_id || (!session.peer_public_key.is_empty() && session.peer_public_key == target.public_key)))
+        {
+            sessions[index].peer_device_key = target.device_key.clone();
+            sessions[index].peer_device_id = target.device_id.clone();
+            save_e2ee_sessions(app, &sessions).await?;
+            existing_index = Some(index);
+        }
+    }
+    if let Some(index) = existing_index {
+        let mut current = sessions[index].clone();
+        if current.peer_public_key.is_empty() {
+            current.peer_public_key = target.public_key.clone();
+            current.peer_device_id = target.device_id.clone();
+            sessions[index] = current.clone();
+            save_e2ee_sessions(app, &sessions).await?;
+        } else if current.peer_public_key != target.public_key {
+            return Err("Ключ безопасности собеседника изменился. Отправка остановлена; проверьте safety number.".to_string());
+        }
+        if current.double_ratchet.is_some() { return Ok(index); }
+    }
+    let bundle = fetch_device_bundle(api_base, token, identity, &target.device_id).await?;
+    if !peer_prekey_verify(bundle.clone())? {
+        return Err("Подпись prekey bundle собеседника недействительна.".to_string());
+    }
+    if bundle.public_key != target.public_key {
+        return Err("Ключ безопасности собеседника изменился. Отправка остановлена; проверьте safety number.".to_string());
+    }
+    let prekeys = ensure_device_prekeys(app).await?;
+    let identity_private = decode_key_32(&prekeys.identity_private)?;
+    let peer_identity = decode_key_32(&bundle.identity_key_public)?;
+    let peer_signed = decode_key_32(&bundle.signed_prekey_public)?;
+    let peer_otp = match &bundle.one_time_prekey {
+        Some(otp) => Some(decode_key_32(&otp.public_key)?),
+        None => None,
+    };
+    let mut ephemeral_private = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut ephemeral_private)
+        .map_err(|_| "Не удалось создать эфемерный ключ X3DH.".to_string())?;
+    let ephemeral_public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(ephemeral_private));
+    let shared = e2ee::initiator_shared_secret(&identity_private, &ephemeral_private, &peer_identity, &peer_signed, peer_otp.as_ref())?;
+    let double_ratchet = e2ee::DoubleRatchet::initiator(&shared, &peer_signed)?;
+    use base64::Engine;
+    let (legacy_key, legacy_symmetric, legacy_sent_keys) = existing_index.map(|index| {
+        let old = &sessions[index];
+        let key = if !old.shared_key.is_empty() { Some(old.shared_key.clone()) } else { old.legacy_shared_key.clone() };
+        (key, old.ratchet.clone(), old.sent_keys.clone())
+    }).unwrap_or((None, None, Vec::new()));
+    let session = E2eeSessionRecord {
+        conversation_id: conversation_id.to_string(),
+        peer_device_id: bundle.device_id.clone(),
+        peer_device_key: target.device_key.clone(),
+        shared_key: String::new(),
+        sender_identity_key: prekeys.identity_public.clone(),
+        ephemeral_key: base64::engine::general_purpose::STANDARD.encode(ephemeral_public.as_bytes()),
+        used_one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|otp| otp.key_id),
+        peer_public_key: bundle.public_key.clone(),
+        peer_signed_prekey_public: bundle.signed_prekey_public.clone(),
+        legacy_shared_key: legacy_key,
+        ratchet: legacy_symmetric,
+        double_ratchet: Some(double_ratchet.snapshot()),
+        sent_keys: legacy_sent_keys,
+    };
+    let index = if let Some(index) = existing_index {
+        sessions[index] = session;
+        index
+    } else {
+        sessions.push(session);
+        sessions.len() - 1
+    };
+    save_e2ee_sessions(app, &sessions).await?;
+    Ok(index)
+}
+
+async fn fetch_device_bundle(api_base: &str, token: &str, identity: &DeviceIdentity, device_id: &str) -> Result<PeerPrekeyBundleDto, String> {
+    let response = http_client()
+        .get(format!("{api_base}/devices/{device_id}/prekey-bundle"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить ключи собеседника для E2EE.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Err("Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord. Попросите его войти в новую версию клиента и повторите отправку.".to_string()); }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный prekey bundle.".to_string())
+}
+
+/// Encrypts `plaintext` for one specific remote device into a single-device
+/// `OCE2E1:` envelope (the wire format is unchanged, with an extra `t` field
+/// carrying the target device key). Advances that device's ratchet and stores
+/// the sent message key for own-message decryption.
+async fn encrypt_wrap_for_device(
+    app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity, target: &ConversationDeviceDto, plaintext: &str,
+) -> Result<String, String> {
+    use base64::Engine;
+    let index = ensure_device_session(app, conversation_id, api_base, token, identity, target).await?;
+    let mut sessions = load_e2ee_sessions(app).await?;
+    let session = sessions.get(index).cloned().ok_or_else(|| "E2EE session missing".to_string())?;
+    let snapshot = session.double_ratchet.as_ref().ok_or_else(|| "E2EE Double Ratchet missing".to_string())?;
+    let mut ratchet = e2ee::DoubleRatchet::from_snapshot(snapshot)?;
+    let (seq, key, ratchet_pub, prev_count) = ratchet.next_send()?;
+    let ratchet_pub_b64 = base64::engine::general_purpose::STANDARD.encode(ratchet_pub);
+    let aad_device = format!("{}|seq:{}|r:{}|pn:{}", identity.id, seq, ratchet_pub_b64, prev_count);
+    let envelope = e2ee::encrypt_envelope(&key, conversation_id, &aad_device, plaintext)?;
+    let body = envelope.strip_prefix(e2ee::ENVELOPE_PREFIX).ok_or_else(|| "Некорректный E2EE-конверт.".to_string())?;
+    let mut value: serde_json::Value = serde_json::from_str(body).map_err(|_| "Некорректный E2EE-конверт.".to_string())?;
+    let object = value.as_object_mut().ok_or_else(|| "Некорректный E2EE-конверт.".to_string())?;
+    object.insert("d".into(), serde_json::json!(identity.id));
+    object.insert("ik".into(), serde_json::json!(session.sender_identity_key));
+    object.insert("ek".into(), serde_json::json!(session.ephemeral_key));
+    object.insert("opk".into(), serde_json::json!(session.used_one_time_prekey_id));
+    if !session.peer_signed_prekey_public.is_empty() {
+        object.insert("spk".into(), serde_json::json!(session.peer_signed_prekey_public));
+    }
+    object.insert("s".into(), serde_json::json!(seq));
+    object.insert("dr".into(), serde_json::json!(2));
+    object.insert("r".into(), serde_json::json!(ratchet_pub_b64));
+    object.insert("pn".into(), serde_json::json!(prev_count));
+    object.insert("t".into(), serde_json::json!(target.device_key));
+    let by_key = sessions.iter_mut().find(|item| item.conversation_id == conversation_id && item.peer_device_key == target.device_key)
+        .ok_or_else(|| "E2EE session missing".to_string())?;
+    by_key.double_ratchet = Some(ratchet.snapshot());
+    by_key.sent_keys.push(SentMessageKey { seq, key: base64::engine::general_purpose::STANDARD.encode(key), ratchet_pub: ratchet_pub_b64 });
+    if by_key.sent_keys.len() > 1000 { let remove = by_key.sent_keys.len() - 1000; by_key.sent_keys.drain(0..remove); }
+    save_e2ee_sessions(app, &sessions).await?;
+    Ok(format!("{}{}", e2ee::ENVELOPE_PREFIX, value))
+}
+
+const MULTI_WRAP_KEY_MARKER: &str = "ocmk1:";
+
+/// Pre-multi-device send path used when the server has no roster route:
+/// one session per conversation, created from `/devices/conversation/{id}/bundle`
+/// only when no Double Ratchet session exists yet.
+async fn encrypt_legacy_single_device(app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity, plaintext: &str) -> Result<String, String> {
+    use base64::Engine;
+    let mut sessions = load_e2ee_sessions(app).await?;
+    let existing = sessions.iter().position(|session| session.conversation_id == conversation_id && session.peer_device_key.is_empty());
+    let index = match existing {
+        Some(index) if sessions[index].double_ratchet.is_some() => index,
+        _ => {
+            let bundle = fetch_conversation_bundle(api_base, token, identity, conversation_id).await?;
+            if !peer_prekey_verify(bundle.clone())? {
+                return Err("Подпись prekey bundle собеседника недействительна.".to_string());
+            }
+            let target = ConversationDeviceDto {
+                user_id: bundle.user_id.clone(), device_id: bundle.device_id.clone(), device_key: bundle.device_key.clone(),
+                public_key: bundle.public_key.clone(), identity_key_public: bundle.identity_key_public.clone(), own: false, last_seen_at: String::new(),
+            };
+            let index = ensure_device_session(app, conversation_id, api_base, token, identity, &target).await?;
+            // Keep the legacy single-session shape (no device key) so the
+            // previous single-device decrypt path continues to find it.
+            sessions = load_e2ee_sessions(app).await?;
+            sessions[index].peer_device_key.clear();
+            save_e2ee_sessions(app, &sessions).await?;
+            index
+        }
+    };
+    let session = sessions.get(index).cloned().ok_or_else(|| "E2EE session missing".to_string())?;
+    let snapshot = session.double_ratchet.as_ref().ok_or_else(|| "E2EE Double Ratchet missing".to_string())?;
+    let mut ratchet = e2ee::DoubleRatchet::from_snapshot(snapshot)?;
+    let (seq, key, ratchet_pub, prev_count) = ratchet.next_send()?;
+    let ratchet_pub_b64 = base64::engine::general_purpose::STANDARD.encode(ratchet_pub);
+    let aad_device = format!("{}|seq:{}|r:{}|pn:{}", identity.id, seq, ratchet_pub_b64, prev_count);
+    let envelope = e2ee::encrypt_envelope(&key, conversation_id, &aad_device, plaintext)?;
+    let body = envelope.strip_prefix(e2ee::ENVELOPE_PREFIX).ok_or_else(|| "Некорректный E2EE-конверт.".to_string())?;
+    let mut value: serde_json::Value = serde_json::from_str(body).map_err(|_| "Некорректный E2EE-конверт.".to_string())?;
+    let object = value.as_object_mut().ok_or_else(|| "Некорректный E2EE-конверт.".to_string())?;
+    object.insert("d".into(), serde_json::json!(identity.id));
+    object.insert("ik".into(), serde_json::json!(session.sender_identity_key));
+    object.insert("ek".into(), serde_json::json!(session.ephemeral_key));
+    object.insert("opk".into(), serde_json::json!(session.used_one_time_prekey_id));
+    if !session.peer_signed_prekey_public.is_empty() { object.insert("spk".into(), serde_json::json!(session.peer_signed_prekey_public)); }
+    object.insert("s".into(), serde_json::json!(seq));
+    object.insert("dr".into(), serde_json::json!(2));
+    object.insert("r".into(), serde_json::json!(ratchet_pub_b64));
+    object.insert("pn".into(), serde_json::json!(prev_count));
+    let mut sessions = load_e2ee_sessions(app).await?;
+    if let Some(slot) = sessions.get_mut(index) {
+        slot.double_ratchet = Some(ratchet.snapshot());
+        slot.sent_keys.push(SentMessageKey { seq, key: base64::engine::general_purpose::STANDARD.encode(key), ratchet_pub: ratchet_pub_b64 });
+        if slot.sent_keys.len() > 1000 { let remove = slot.sent_keys.len() - 1000; slot.sent_keys.drain(0..remove); }
+        save_e2ee_sessions(app, &sessions).await?;
+    }
+    Ok(format!("{}{}", e2ee::ENVELOPE_PREFIX, value))
+}
+
+/// Encrypts outgoing text for every active device in the conversation.
+/// - Single peer device and no other own devices: classic single `OCE2E1:`
+///   envelope (100% wire-compatible with 0.1.0 clients).
+/// - Otherwise: `OCMDE1:` container with the text encrypted once under a
+///   random content key and that key wrapped separately for each device
+///   (peer devices, sibling own devices and this device itself for history).
+async fn encrypt_outgoing_text(app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity, plaintext: &str) -> Result<String, String> {
+    if plaintext.chars().count() > 6500 {
+        return Err("Для E2EE-сообщения максимум 6500 символов (конверт не должен превышать лимит сервера 10000).".to_string());
+    }
+    use base64::Engine;
+    let roster = fetch_conversation_roster(api_base, token, identity, conversation_id).await?;
+    if roster.is_empty() {
+        // Old server without the roster route (or no devices at all): keep the
+        // pre-multi-device single-session path. An existing session is reused
+        // without contacting the bundle endpoint (which would spend an OTP).
+        return encrypt_legacy_single_device(app, conversation_id, api_base, token, identity, plaintext).await;
+    }
+    let peer_targets: Vec<&ConversationDeviceDto> = roster.iter().filter(|device| !device.own).collect();
+    let own_other: Vec<&ConversationDeviceDto> = roster.iter().filter(|device| device.own && device.device_key != identity.id).collect();
+    if peer_targets.is_empty() {
+        return Err("Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord. Попросите его войти в новую версию клиента и повторите отправку.".to_string());
+    }
+    if peer_targets.len() == 1 && own_other.is_empty() {
+        return encrypt_wrap_for_device(app, conversation_id, api_base, token, identity, peer_targets[0], plaintext).await;
+    }
+    let mut content_key = [0u8; 32];
+    let mut nonce = [0u8; 12];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut content_key)
+        .map_err(|_| "Не удалось создать ключ содержимого E2EE.".to_string())?;
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
+        .map_err(|_| "Не удалось создать E2EE-nonce.".to_string())?;
+    let ciphertext = e2ee::encrypt_message(&content_key, &nonce, &e2ee::multi_content_aad(conversation_id, &identity.id), plaintext.as_bytes())?;
+    let wrap_plaintext = format!("{MULTI_WRAP_KEY_MARKER}{}", base64::engine::general_purpose::STANDARD.encode(content_key));
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut targets: Vec<&ConversationDeviceDto> = peer_targets.clone();
+    targets.extend(own_other.iter().copied());
+    if let Some(own_self) = roster.iter().find(|device| device.own && device.device_key == identity.id) {
+        targets.push(own_self);
+    }
+    for target in targets {
+        if entries.iter().any(|(key, _)| key == &target.device_key) { continue; }
+        let wrap = encrypt_wrap_for_device(app, conversation_id, api_base, token, identity, target, &wrap_plaintext).await?;
+        entries.push((target.device_key.clone(), wrap));
+    }
+    if entries.is_empty() {
+        return Err("Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord. Попросите его войти в новую версию клиента и повторите отправку.".to_string());
+    }
+    let container = e2ee::build_multi_envelope(
+        &base64::engine::general_purpose::STANDARD.encode(nonce),
+        &base64::engine::general_purpose::STANDARD.encode(ciphertext),
+        &entries,
+    )?;
+    if container.chars().count() > 10_000 {
+        return Err("Слишком много устройств в переписке для одного E2EE-сообщения — сократите текст.".to_string());
+    }
+    Ok(container)
+}
+
+/// Decrypts an `OCMDE1:` multi-device container for this device: picks the
+/// key wrap addressed to our device key, recovers the content key via that
+/// device's ratchet and decrypts the shared content ciphertext.
+async fn decrypt_multi_envelope(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto, container: &e2ee::MultiEnvelope) -> Result<(), String> {
+    use base64::Engine;
+    let identity = device_identity(app).await?;
+    let Some((_, wrap)) = container.bundles.iter().find(|(target, _)| target == &identity.id).cloned()
+        .or_else(|| container.bundles.iter().find(|(target, _)| target.is_empty()).cloned())
+    else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    };
+    let wrap_body = &wrap[e2ee::ENVELOPE_PREFIX.len()..];
+    let wire: WireEnvelope = match serde_json::from_str(wrap_body) {
+        Ok(wire) => wire,
+        Err(_) => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); let _ = decrypt_reply_preview(app, conversation_id, message).await; return Ok(()); }
+    };
+    let mut wrap_message = MessageDto { content: wrap.clone(), ..message.clone() };
+    // The wrap is only the key transport; it must not trigger reply-preview
+    // decryption for the outer message.
+    wrap_message.reply_to_message_id = None;
+    wrap_message.reply_to_content = None;
+    decrypt_dr_message(app, conversation_id, &mut wrap_message, &wire).await?;
+    let Some(key_plaintext) = wrap_message.content.strip_prefix(MULTI_WRAP_KEY_MARKER) else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    };
+    let Ok(content_key) = decode_key_32(key_plaintext) else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    };
+    let Ok(nonce_bytes) = base64::engine::general_purpose::STANDARD.decode(container.nonce.as_bytes()) else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    };
+    let Ok(nonce) = <[u8; 12]>::try_from(nonce_bytes.as_slice()) else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    };
+    let Ok(ciphertext) = base64::engine::general_purpose::STANDARD.decode(container.content.as_bytes()) else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    };
+    match e2ee::decrypt_message(&content_key, &nonce, &e2ee::multi_content_aad(conversation_id, &wire.d), &ciphertext)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    {
+        Some(text) => {
+            message.content = finalize_decrypted_text(app, text).await;
+        }
+        None => {
+            message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        }
+    }
+    let _ = decrypt_reply_preview(app, conversation_id, message).await;
+    Ok(())
+}
+
+async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
+    if message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) {
+        let Some(container) = e2ee::parse_multi_envelope(&message.content) else {
+            message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+            return Ok(());
+        };
+        return decrypt_multi_envelope(app, conversation_id, message, &container).await;
+    }
+    if !message.content.starts_with(e2ee::ENVELOPE_PREFIX) { return Ok(()); }
+    let body = &message.content[e2ee::ENVELOPE_PREFIX.len()..];
+    let wire: WireEnvelope = match serde_json::from_str(body) {
+        Ok(wire) => wire,
+        Err(_) => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); return Ok(()); }
+    };
+    if wire.dr == Some(2) {
+        return decrypt_dr_message(app, conversation_id, message, &wire).await;
+    }
+    let mut sessions = load_e2ee_sessions(app).await?;
+    let own_id = device_identity(app).await?.id;
+    // Own message: the session is the one paired with the target device
+    // (wire.t; absent in pre-multi-device envelopes). Peer message: paired
+    // with the sender device (wire.d).
+    let session_key = if wire.d == own_id { wire.t.as_str() } else { wire.d.as_str() };
+    let legacy_owner = if wire.d == own_id { None } else { Some(session_key) };
+    let existing_index = find_session_index(&sessions, conversation_id, session_key, legacy_owner);
+    if wire.s.is_none() {
+        let key_string = existing_index.and_then(|index| {
+            let session = &sessions[index];
+            if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() }
+        });
+        if let Some(key_string) = key_string {
+            if let Ok(key) = decode_key_32(&key_string) {
+                if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &wire.d, &message.content) {
+                    message.content = finalize_decrypted_text(app, text).await;
+                    let _ = decrypt_reply_preview(app, conversation_id, message).await;
+                    return Ok(());
+                }
+            }
+        }
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    }
+    let seq = wire.s.unwrap();
+    let mut index = existing_index;
+    if index.map(|position| sessions[position].ratchet.is_none()).unwrap_or(true) {
+        let prekeys = ensure_device_prekeys(app).await?;
+        let identity_private = decode_key_32(&prekeys.identity_private)?;
+        let signed_public_used = if wire.spk.is_empty() { prekeys.signed_public.clone() } else { wire.spk.clone() };
+        let signed_private_encoded = if signed_public_used == prekeys.signed_public { prekeys.signed_private.clone() } else { prekeys.archived_signed.iter().find(|key| key.public_key == signed_public_used).map(|key| key.private_key.clone()).ok_or_else(|| "Signed prekey не найден.".to_string())? };
+        let signed_private = decode_key_32(&signed_private_encoded)?;
+        let one_time_private = match wire.opk {
+            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
+            None => None,
+        };
+        let sender_identity = decode_key_32(&wire.ik)?;
+        let ephemeral = decode_key_32(&wire.ek)?;
+        let shared = e2ee::responder_shared_secret(&identity_private, &signed_private, one_time_private.as_ref(), &sender_identity, &ephemeral)?;
+        let ratchet = e2ee::SymmetricRatchet::new(&shared, false)?;
+        let legacy_shared_key = index.and_then(|position| {
+            let session = &sessions[position];
+            if session.shared_key.is_empty() { session.legacy_shared_key.clone() } else { Some(session.shared_key.clone()) }
+        });
+        let peer_identity = optional_conversation_identity(app, conversation_id).await;
+        if let (Some(peer), Some(position)) = (&peer_identity, index) {
+            let old = &sessions[position];
+            if !old.peer_public_key.is_empty() && old.peer_public_key != peer.public_key {
+                message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+                return Ok(());
+            }
+        }
+        let record = E2eeSessionRecord {
+            conversation_id: conversation_id.to_string(),
+            peer_device_id: peer_identity.as_ref().map(|peer| peer.device_id.clone()).unwrap_or_default(),
+            peer_device_key: if wire.d == own_id { wire.t.clone() } else { wire.d.clone() },
+            shared_key: String::new(),
+            sender_identity_key: prekeys.identity_public.clone(),
+            ephemeral_key: wire.ek.clone(),
+            used_one_time_prekey_id: wire.opk,
+            peer_public_key: peer_identity.as_ref().map(|peer| peer.public_key.clone()).unwrap_or_default(),
+            peer_signed_prekey_public: String::new(),
+            legacy_shared_key,
+            ratchet: Some(ratchet.snapshot()),
+            double_ratchet: None,
+            sent_keys: Vec::new(),
+        };
+        index = Some(upsert_device_session(&mut sessions, record));
+    }
+    let position = index.unwrap();
+    let ratchet_aad = format!("{}|seq:{}", wire.d, seq);
+    let mut decrypted: Option<String> = None;
+    let mut advanced: Option<e2ee::RatchetSnapshot> = None;
+    if wire.d == own_id {
+        if let Some(item) = sessions[position].sent_keys.iter().find(|item| item.seq == seq) {
+            if let Ok(key) = decode_key_32(&item.key) {
+                if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &ratchet_aad, &message.content) { decrypted = Some(text); }
+            }
+        }
+    } else if let Some(snapshot) = sessions[position].ratchet.clone() {
+        let mut ratchet = e2ee::SymmetricRatchet::from_snapshot(&snapshot)?;
+        if let Ok(key) = ratchet.receive_key(seq) {
+            if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &ratchet_aad, &message.content) {
+                decrypted = Some(text);
+                advanced = Some(ratchet.snapshot());
+            }
+        }
+    }
+    if let Some(text) = decrypted {
+        if let Some(snapshot) = advanced {
+            sessions[position].ratchet = Some(snapshot);
+            save_e2ee_sessions(app, &sessions).await?;
+        }
+        message.content = finalize_decrypted_text(app, text).await;
+    } else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+    }
+    let _ = decrypt_reply_preview(app, conversation_id, message).await;
+    Ok(())
+}
+
+async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto, wire: &WireEnvelope) -> Result<(), String> {
+    let Some(seq) = wire.s else { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); return Ok(()); };
+    let r_pub = match decode_key_32(&wire.r) {
+        Ok(key) => key,
+        Err(_) => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); return Ok(()); }
+    };
+    let prev_count = wire.pn.unwrap_or(0);
+    let own_id = device_identity(app).await?.id;
+    // Own message: this session is paired with the target device (wire.t).
+    // Peer message: paired with the sender device (wire.d).
+    let session_key = if wire.d == own_id { wire.t.clone() } else { wire.d.clone() };
+    let mut sessions = load_e2ee_sessions(app).await?;
+    let legacy_owner = if wire.d == own_id { None } else { Some(session_key.as_str()) };
+    let mut index = find_session_index(&sessions, conversation_id, &session_key, legacy_owner);
+    if index.map(|position| sessions[position].double_ratchet.is_none()).unwrap_or(true) {
+        let prekeys = ensure_device_prekeys(app).await?;
+        let identity_private = decode_key_32(&prekeys.identity_private)?;
+        let signed_public_used = if wire.spk.is_empty() { prekeys.signed_public.clone() } else { wire.spk.clone() };
+        let signed_private_encoded = if signed_public_used == prekeys.signed_public { prekeys.signed_private.clone() } else { prekeys.archived_signed.iter().find(|key| key.public_key == signed_public_used).map(|key| key.private_key.clone()).ok_or_else(|| "Signed prekey не найден.".to_string())? };
+        let signed_private = decode_key_32(&signed_private_encoded)?;
+        let one_time_private = match wire.opk {
+            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
+            None => None,
+        };
+        let sender_identity = decode_key_32(&wire.ik)?;
+        let ephemeral = decode_key_32(&wire.ek)?;
+        let shared = e2ee::responder_shared_secret(&identity_private, &signed_private, one_time_private.as_ref(), &sender_identity, &ephemeral)?;
+        let ratchet = e2ee::DoubleRatchet::responder(&shared, &signed_private)?;
+        let old = index.map(|position| sessions[position].clone());
+        let legacy_shared_key = old.as_ref().and_then(|session| if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() });
+        // Identity-key change detection for the sender device (roster lookup).
+        let sender_public_key = roster_peer_public_key(app, conversation_id, &wire.d).await;
+        if let (Some(public_key), Some(previous)) = (&sender_public_key, &old) {
+            if !previous.peer_public_key.is_empty() && previous.peer_public_key != *public_key && previous.peer_device_key == session_key {
+                message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+                return Ok(());
+            }
+        }
+        let record = E2eeSessionRecord {
+            conversation_id: conversation_id.to_string(),
+            peer_device_id: peer_device_id_from_roster(app, conversation_id, &session_key).await,
+            peer_device_key: session_key.clone(),
+            shared_key: String::new(),
+            sender_identity_key: prekeys.identity_public.clone(),
+            ephemeral_key: wire.ek.clone(),
+            used_one_time_prekey_id: wire.opk,
+            peer_public_key: sender_public_key.or_else(|| old.as_ref().map(|session| session.peer_public_key.clone())).unwrap_or_default(),
+            peer_signed_prekey_public: String::new(),
+            legacy_shared_key: if old.as_ref().map(|session| session.peer_device_key == session_key).unwrap_or(false) { legacy_shared_key } else { old.as_ref().and_then(|session| session.legacy_shared_key.clone()) },
+            ratchet: old.as_ref().and_then(|session| session.ratchet.clone()),
+            double_ratchet: Some(ratchet.snapshot()),
+            sent_keys: old.as_ref().map(|session| session.sent_keys.clone()).unwrap_or_default(),
+        };
+        index = Some(upsert_device_session(&mut sessions, record));
+    }
+    let position = index.unwrap();
+    let aad_device = format!("{}|seq:{}|r:{}|pn:{}", wire.d, seq, wire.r, prev_count);
+    let mut decrypted: Option<String> = None;
+    let mut advanced: Option<e2ee::DoubleRatchetSnapshot> = None;
+    if wire.d == own_id {
+        if let Some(item) = sessions[position].sent_keys.iter().find(|item| item.seq == seq && item.ratchet_pub == wire.r) {
+            if let Ok(key) = decode_key_32(&item.key) {
+                if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) { decrypted = Some(text); }
+            }
+        }
+    } else if let Some(snapshot) = sessions[position].double_ratchet.clone() {
+        let mut ratchet = e2ee::DoubleRatchet::from_snapshot(&snapshot)?;
+        if let Ok(key) = ratchet.receive(&r_pub, prev_count, seq) {
+            if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) {
+                decrypted = Some(text);
+                advanced = Some(ratchet.snapshot());
+            }
+        }
+    }
+    if let Some(text) = decrypted {
+        if let Some(snapshot) = advanced {
+            sessions[position].double_ratchet = Some(snapshot);
+            save_e2ee_sessions(app, &sessions).await?;
+        }
+        message.content = finalize_decrypted_text(app, text).await;
+    } else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+    }
+    let _ = decrypt_reply_preview(app, conversation_id, message).await;
+    Ok(())
+}
+
+async fn decrypt_reply_preview(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
+    let Some(reply) = message.reply_to_content.clone() else { return Ok(()); };
+    // Multi-device (OCMDE1:) replies are a copy of an already consumed ciphertext;
+    // their key was spent, so use the decrypted local history cache.
+    if reply.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) {
+        if let Some(text) = cached_reply_text(app, message.reply_to_message_id.as_deref()).await {
+            message.reply_to_content = Some(text);
+            return Ok(());
+        }
+        message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
+        return Ok(());
+    }
+    if !reply.starts_with(e2ee::ENVELOPE_PREFIX) { return Ok(()); }
+    let parsed = reply[e2ee::ENVELOPE_PREFIX.len()..].parse::<serde_json::Value>();
+    let Ok(value) = parsed else {
+        message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
+        return Ok(());
+    };
+    let Ok(wire) = serde_json::from_value::<WireEnvelope>(value) else {
+        message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
+        return Ok(());
+    };
+    let sessions = load_e2ee_sessions(app).await?;
+    if let Some(session) = sessions.iter().find(|session| session.conversation_id == conversation_id) {
+        let key_string = if !session.shared_key.is_empty() { session.shared_key.clone() } else { session.legacy_shared_key.clone().unwrap_or_default() };
+        if let Ok(key) = decode_key_32(&key_string) {
+            if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &wire.d, &reply) {
+                message.reply_to_content = Some(text);
+                return Ok(());
+            }
+        }
+    }
+    // Double Ratchet reply previews are a copy of an already consumed ciphertext;
+    // the plaintext is available in the encrypted local history cache.
+    if let Some(text) = cached_reply_text(app, message.reply_to_message_id.as_deref()).await {
+        message.reply_to_content = Some(text);
+        return Ok(());
+    }
+    message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
+    Ok(())
+}
+
+/// Plaintext of an earlier message from the encrypted local history cache.
+async fn cached_reply_text(app: &tauri::AppHandle, reply_id: Option<&str>) -> Option<String> {
+    let reply_id = reply_id?;
+    let cache = storage::load_json::<DirectConversationDto>(app, "history-cache.json").await.ok()??;
+    let original = cache.messages.iter().find(|item| item.id == reply_id)?;
+    if original.content.is_empty() || original.content.starts_with(e2ee::ENVELOPE_PREFIX) || original.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) {
+        return None;
+    }
+    Some(original.content.clone())
+}
+
+#[tauri::command]
+async fn messages_direct(app: tauri::AppHandle) -> Result<DirectConversationDto, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client()
+        .get(format!("{api_base}/messages/direct"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось подключиться к серверу сообщений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    let mut conversation: DirectConversationDto = response.json().await
+        .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())?;
+    let conversation_id = conversation.conversation_id.clone();
+    for message in &mut conversation.messages {
+        let _ = decrypt_message_content(&app, &conversation_id, message).await;
+    }
+    Ok(conversation)
+}
+
+#[tauri::command]
+async fn messages_history(app: tauri::AppHandle, before: Option<String>, conversation_id: Option<String>) -> Result<Vec<MessageDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let mut request = http_client()
+        .get(format!("{api_base}/messages"))
+        .bearer_auth(token)
+        .query(&[("limit", "50")]);
+    if let Some(before) = before { request = request.query(&[("before", before)]); }
+    let response = request.send().await
+        .map_err(|_| "Не удалось обновить историю сообщений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    let mut messages: Vec<MessageDto> = response.json().await
+        .map_err(|_| "Сервер вернул некорректную историю сообщений.".to_string())?;
+    if let Some(conversation_id) = conversation_id {
+        for message in &mut messages {
+            let _ = decrypt_message_content(&app, &conversation_id, message).await;
+        }
+    }
+    Ok(messages)
+}
+
+#[derive(Serialize)]
+struct SendMessageBody<'a> {
+    conversation_id: &'a str,
+    content: &'a str,
+    reply_to_message_id: Option<&'a str>,
+    client_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct EditMessageBody<'a> { content: &'a str }
+
+#[tauri::command]
+async fn messages_edit(app: tauri::AppHandle, message_id: String, content: String) -> Result<MessageDto, String> {
+    let api_base = api_base()?;
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > 10_000 { return Err("Сообщение должно содержать от 1 до 10 000 символов.".into()); }
+    let token = read_session_token()?;
+    let conversation_response = http_client().get(format!("{api_base}/messages/direct"))
+        .bearer_auth(&token).send().await
+        .map_err(|_| "Не удалось определить переписку для E2EE-редактирования.".to_string())?;
+    if !conversation_response.status().is_success() { return Err(api_error(conversation_response.status())); }
+    let conversation: DirectConversationDto = conversation_response.json().await
+        .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())?;
+    let identity = device_identity(&app).await?;
+    let encrypted = encrypt_outgoing_text(&app, &conversation.conversation_id, &api_base, &token, &identity, content).await?;
+    let response = http_client().put(format!("{api_base}/messages/{message_id}"))
+        .bearer_auth(token).header("x-opencord-fanout", "self").json(&EditMessageBody { content: &encrypted }).send().await
+        .map_err(|_| "Не удалось изменить сообщение. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mut message: MessageDto = response.json().await.map_err(|_| "Сервер вернул некорректный ответ после редактирования.".to_string())?;
+    let _ = decrypt_message_content(&app, &conversation.conversation_id, &mut message).await;
+    Ok(message)
+}
+
+#[tauri::command]
+async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().delete(format!("{api_base}/messages/{message_id}"))
+        .bearer_auth(token).header("x-opencord-fanout", "self").send().await
+        .map_err(|_| "Не удалось удалить сообщение. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный ответ после удаления.".into())
+}
+
+#[tauri::command]
+async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>) -> Result<MessageDto, String> {
+    let api_base = api_base()?;
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > 10_000 {
+        return Err("Сообщение должно содержать от 1 до 10 000 символов.".to_string());
+    }
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let encrypted = encrypt_outgoing_text(&app, &conversation_id, &api_base, &token, &identity, content).await?;
+    let response = http_client()
+        .post(format!("{api_base}/messages"))
+        .bearer_auth(token)
+        .header("x-opencord-fanout", "self")
+        .json(&SendMessageBody { conversation_id: &conversation_id, content: &encrypted, reply_to_message_id: reply_to_message_id.as_deref(), client_id: client_id.as_deref() })
+        .send().await
+        .map_err(|_| "Не удалось отправить сообщение. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    let mut message: MessageDto = response.json().await
+        .map_err(|_| "Сервер вернул некорректный ответ при отправке.".to_string())?;
+    let _ = decrypt_message_content(&app, &conversation_id, &mut message).await;
+    Ok(message)
+}
+
+
+
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentDto {
+    id: String,
+    message_id: String,
+    original_filename: String,
+    mime_type: String,
+    size_bytes: i64,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct AttachmentUploadResponse {
+    message: MessageDto,
+    attachment: AttachmentDto,
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactionDto {
+    user_id: String,
+    emoji: String,
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptDto {
+    recipient_id: String,
+    delivered_at: Option<String>,
+    read_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ReactionBody<'a> { emoji: &'a str }
+
+async fn message_action_request<T: serde::de::DeserializeOwned>(
+    method: reqwest::Method,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> Result<T, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let client = http_client();
+    let mut request = client.request(method, format!("{api_base}{path}")).bearer_auth(token);
+    if let Some(body) = body { request = request.json(&body); }
+    let response = request.send().await.map_err(|_| "Не удалось связаться с сервером сообщений.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())
+}
+
+#[tauri::command]
+async fn messages_reactions(message_id: String) -> Result<Vec<ReactionDto>, String> {
+    message_action_request(reqwest::Method::GET, format!("/messages/{message_id}/reactions"), None).await
+}
+
+#[tauri::command]
+async fn messages_reaction_add(message_id: String, emoji: String) -> Result<ReactionDto, String> {
+    message_action_request(reqwest::Method::POST, format!("/messages/{message_id}/reactions"), Some(serde_json::json!({"emoji": emoji}))).await
+}
+
+#[tauri::command]
+async fn messages_reaction_remove(message_id: String, emoji: String) -> Result<(), String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().delete(format!("{api_base}/messages/{message_id}/reactions"))
+        .bearer_auth(token).json(&ReactionBody { emoji: &emoji }).send().await
+        .map_err(|_| "Не удалось удалить реакцию. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn messages_receipts(message_id: String) -> Result<Vec<ReceiptDto>, String> {
+    message_action_request(reqwest::Method::GET, format!("/messages/{message_id}/receipts"), None).await
+}
+
+#[tauri::command]
+async fn messages_mark_delivered(message_id: String) -> Result<ReceiptDto, String> {
+    message_action_request(reqwest::Method::POST, format!("/messages/{message_id}/delivered"), None).await
+}
+
+#[tauri::command]
+async fn messages_mark_read(message_id: String) -> Result<ReceiptDto, String> {
+    message_action_request(reqwest::Method::POST, format!("/messages/{message_id}/read"), None).await
+}
+
+const ATTACH_MARKER_PREFIX: &str = "OCATT1:";
+const ATTACH_FILE_MAGIC: &[u8; 4] = b"OCF1";
+const ATTACH_FILE_AAD: &[u8] = b"opencord-file-v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct E2eeAttachmentKey { attachment_id: String, key: String, #[serde(default)] filename: String, #[serde(default)] mime_type: String }
+// extra metadata fields are filled by the E2EE marker below
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentMarker { text: String, key: String, attachment_id: String, #[serde(default)] filename: String, #[serde(default)] mime_type: String }
+
+async fn load_attachment_keys(app: &tauri::AppHandle) -> Result<Vec<E2eeAttachmentKey>, String> {
+    Ok(storage::load_json::<Vec<E2eeAttachmentKey>>(app, "e2ee-attachment-keys.json").await?.unwrap_or_default())
+}
+
+async fn lookup_attachment_key(app: &tauri::AppHandle, attachment_id: &str) -> Result<Option<[u8; 32]>, String> {
+    let keys = load_attachment_keys(app).await?;
+    match keys.iter().find(|item| item.attachment_id == attachment_id) {
+        Some(item) => Ok(Some(decode_key_32(&item.key)?)),
+        None => Ok(None),
+    }
+}
+
+async fn store_attachment_key(app: &tauri::AppHandle, attachment_id: &str, key: &[u8; 32], filename: &str, mime_type: &str) -> Result<(), String> {
+    use base64::Engine;
+    let mut keys = load_attachment_keys(app).await?;
+    keys.retain(|item| item.attachment_id != attachment_id);
+    keys.push(E2eeAttachmentKey { attachment_id: attachment_id.to_string(), key: base64::engine::general_purpose::STANDARD.encode(key), filename: filename.to_string(), mime_type: mime_type.to_string() });
+    storage::save_json(app, "e2ee-attachment-keys.json", &keys).await
+}
+
+fn encrypt_attachment_bytes(bytes: &[u8]) -> Result<(Vec<u8>, [u8; 32]), String> {
+    let mut key = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key).map_err(|_| "Не удалось создать ключ вложения.".to_string())?;
+    let mut nonce = [0u8; 12];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| "Не удалось создать nonce вложения.".to_string())?;
+    let ciphertext = e2ee::encrypt_message(&key, &nonce, ATTACH_FILE_AAD, bytes)?;
+    let mut out = Vec::with_capacity(ATTACH_FILE_MAGIC.len() + nonce.len() + ciphertext.len());
+    out.extend_from_slice(ATTACH_FILE_MAGIC);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ciphertext);
+    Ok((out, key))
+}
+
+fn decrypt_attachment_bytes(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < ATTACH_FILE_MAGIC.len() + 12 + 16 || &bytes[..4] != ATTACH_FILE_MAGIC { return Err("Некорректный зашифрованный файл.".to_string()); }
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&bytes[4..16]);
+    e2ee::decrypt_message(key, &nonce, ATTACH_FILE_AAD, &bytes[16..]).map_err(|_| "Не удалось расшифровать вложение: проверьте целостность файла.".to_string())
+}
+
+async fn finalize_decrypted_text(app: &tauri::AppHandle, text: String) -> String {
+    let Some(json) = text.strip_prefix(ATTACH_MARKER_PREFIX) else { return text; };
+    let Ok(marker) = serde_json::from_str::<AttachmentMarker>(json) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
+    let Ok(key) = decode_key_32(&marker.key) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
+    if store_attachment_key(app, &marker.attachment_id, &key, &marker.filename, &marker.mime_type).await.is_err() { return E2EE_DECRYPT_PLACEHOLDER.to_string(); }
+    marker.text
+}
+
+async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: &str, filename: &str, mime_type: &str, attachment_id: &str, key: &[u8; 32], uploaded: AttachmentUploadResult) -> Result<AttachmentUploadResult, String> {
+    use base64::Engine;
+    let marker = format!("{}{}", ATTACH_MARKER_PREFIX, serde_json::json!({
+        "text": format!("📎 {filename}"),
+        "key": base64::engine::general_purpose::STANDARD.encode(key),
+        "attachmentId": attachment_id,
+        "filename": filename,
+        "mimeType": mime_type,
+    }));
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(app).await?;
+    let encrypted = encrypt_outgoing_text(app, conversation_id, &api_base, &token, &identity, &marker).await?;
+    let response = http_client().put(format!("{api_base}/messages/{}", uploaded.message.id))
+        .bearer_auth(&token).header("x-opencord-fanout", "self")
+        .json(&EditMessageBody { content: &encrypted }).send().await
+        .map_err(|_| "Не удалось сохранить E2EE-метаданные вложения.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mut message: MessageDto = response.json().await.map_err(|_| "Сервер вернул некорректный ответ после E2EE-вложения.".to_string())?;
+    decrypt_message_content(app, conversation_id, &mut message).await?;
+    Ok(AttachmentUploadResult { message, attachment: uploaded.attachment })
+}
+
+#[tauri::command]
+async fn attachments_list(app: tauri::AppHandle, message_id: String) -> Result<Vec<AttachmentDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client()
+        .get(format!("{api_base}/attachments"))
+        .query(&[("message_id", message_id)])
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось получить список вложений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    let mut attachments: Vec<AttachmentDto> = response.json().await
+        .map_err(|_| "Сервер вернул некорректный список вложений.".to_string())?;
+    let keys = load_attachment_keys(&app).await?;
+    for attachment in &mut attachments {
+        if let Some(meta) = keys.iter().find(|item| item.attachment_id == attachment.id) {
+            if !meta.filename.is_empty() { attachment.original_filename = meta.filename.clone(); }
+            if !meta.mime_type.is_empty() { attachment.mime_type = meta.mime_type.clone(); }
+        }
+    }
+    Ok(attachments)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentUploadResult {
+    message: MessageDto,
+    attachment: AttachmentDto,
+}
+
+const ANDROID_ATTACHMENT_CHUNK_SIZE: usize = 256 * 1024;
+const ANDROID_ATTACHMENT_MAX_SIZE: u64 = 100 * 1024 * 1024;
+
+/// Removes abandoned Android attachment staging files left behind if the app
+/// was killed before the normal upload-finish/cancel cleanup could run.
+/// Only regular `.part` files older than 24 hours inside our private cache
+/// directory are eligible; fresh uploads and unrelated cache files are kept.
+fn cleanup_stale_android_attachment_uploads(app: &tauri::AppHandle) {
+    use std::time::{Duration, SystemTime};
+
+    let directory = match app.path().app_cache_dir() {
+        Ok(path) => path.join("attachment-staging"),
+        Err(_) => return,
+    };
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    let now = SystemTime::now();
+    let max_age = Duration::from_secs(24 * 60 * 60);
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_staging_file = path.extension().and_then(|ext| ext.to_str()) == Some("part")
+            && entry.file_type().map(|kind| kind.is_file()).unwrap_or(false);
+        if !is_staging_file {
+            continue;
+        }
+        let is_stale = entry.metadata().ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .map(|age| age >= max_age)
+            .unwrap_or(false);
+        if is_stale {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn android_attachment_temp_path(app: &tauri::AppHandle, upload_id: &str) -> Result<std::path::PathBuf, String> {
+    let id = uuid::Uuid::parse_str(upload_id).map_err(|_| "Некорректный идентификатор загрузки.".to_string())?;
+    let directory = app.path().app_cache_dir().map_err(|_| "Не удалось открыть временное хранилище.".to_string())?.join("attachment-staging");
+    std::fs::create_dir_all(&directory).map_err(|_| "Не удалось создать временное хранилище.".to_string())?;
+    Ok(directory.join(format!("{id}.part")))
+}
+
+#[tauri::command]
+async fn android_attachment_upload_begin(app: tauri::AppHandle, filename: String, mime_type: String, size: u64) -> Result<String, String> {
+    if size == 0 { return Err("Пустые файлы нельзя отправлять.".to_string()); }
+    if size > ANDROID_ATTACHMENT_MAX_SIZE - 64 { return Err("Файл превышает ограничение OpenCord в 100 MiB.".to_string()); }
+    if filename.trim().is_empty() || filename.len() > 255 || filename.chars().any(|c| c.is_control() || c == '/' || c == '\\') {
+        return Err("Некорректное имя файла.".to_string());
+    }
+    if mime_type.len() > 128 || mime_type.chars().any(char::is_control) { return Err("Некорректный MIME-тип файла.".to_string()); }
+    let upload_id = uuid::Uuid::new_v4().to_string();
+    let path = android_attachment_temp_path(&app, &upload_id)?;
+    std::fs::File::create(path).map_err(|_| "Не удалось подготовить файл к загрузке.".to_string())?;
+    Ok(upload_id)
+}
+
+#[tauri::command]
+async fn android_attachment_upload_chunk(app: tauri::AppHandle, upload_id: String, offset: u64, chunk: Vec<u8>) -> Result<(), String> {
+    if chunk.is_empty() || chunk.len() > ANDROID_ATTACHMENT_CHUNK_SIZE { return Err("Некорректный размер блока файла.".to_string()); }
+    let path = android_attachment_temp_path(&app, &upload_id)?;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).map_err(|_| "Временный файл загрузки не найден.".to_string())?;
+    let current = file.metadata().map_err(|_| "Не удалось проверить временный файл.".to_string())?.len();
+    if current != offset || current.saturating_add(chunk.len() as u64) > ANDROID_ATTACHMENT_MAX_SIZE - 64 {
+        return Err("Нарушен порядок передачи блоков файла.".to_string());
+    }
+    use std::io::Write;
+    file.write_all(&chunk).map_err(|_| "Не удалось записать блок временного файла.".to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn android_attachment_upload_finish(app: tauri::AppHandle, upload_id: String, conversation_id: String, filename: String, mime_type: String, expected_size: u64) -> Result<AttachmentUploadResult, String> {
+    let path = android_attachment_temp_path(&app, &upload_id)?;
+    let result = async {
+        let metadata = tokio::fs::metadata(&path).await.map_err(|_| "Временный файл загрузки не найден.".to_string())?;
+        if metadata.len() != expected_size || metadata.len() == 0 || metadata.len() > ANDROID_ATTACHMENT_MAX_SIZE - 64 {
+            return Err("Размер переданного файла не совпадает с исходным.".to_string());
+        }
+        let plain = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать временный файл.".to_string())?;
+        let (encrypted, key) = encrypt_attachment_bytes(&plain)?;
+        let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted, true).await?;
+        let attachment_id = uploaded.attachment.id.clone();
+        finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await
+    }.await;
+    let _ = tokio::fs::remove_file(&path).await;
+    result
+}
+
+#[tauri::command]
+async fn android_attachment_upload_cancel(app: tauri::AppHandle, upload_id: String) -> Result<(), String> {
+    let path = android_attachment_temp_path(&app, &upload_id)?;
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Не удалось удалить временный файл загрузки.".to_string()),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> Result<Option<AttachmentUploadResult>, String> {
+    let Some(path) = rfd::FileDialog::new().set_title("Выберите файл для OpenCord").pick_file() else {
+        return Ok(None);
+    };
+    let metadata = tokio::fs::metadata(&path).await
+        .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
+    if metadata.len() == 0 { return Err("Пустые файлы нельзя отправлять.".to_string()); }
+    if metadata.len() > MAX_FILE_SIZE { return Err("Файл превышает ограничение OpenCord в 100 MiB.".to_string()); }
+    if metadata.len() > MAX_FILE_SIZE - 64 { return Err("Файл слишком большой для E2EE-вложения (лимит 100 MiB).".to_string()); }
+    let filename = path.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| "Не удалось определить имя файла.".to_string())?.to_string();
+    let mime_type = mime_guess::from_path(&path).first_or_octet_stream().to_string();
+    let plain = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    let (encrypted, key) = encrypt_attachment_bytes(&plain)?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted, true).await?;
+    let attachment_id = uploaded.attachment.id.clone();
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await.map(Some)
+}
+
+/// Uploads a streaming body through the existing authenticated attachment
+/// endpoint. The caller owns how bytes are produced (file stream or memory).
+async fn upload_attachment_body(
+    app: tauri::AppHandle,
+    conversation_id: String,
+    filename: String,
+    mime_type: String,
+    total: u64,
+    encrypted: bool,
+    body: reqwest::Body,
+) -> Result<AttachmentUploadResult, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client()
+        .post(format!("{api_base}/attachments"))
+        .query(&[("conversation_id", conversation_id), ("filename", filename)])
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, mime_type)
+        .header(reqwest::header::CONTENT_LENGTH, total)
+        .header("x-opencord-encrypted", if encrypted { "1" } else { "0" })
+        .body(body)
+        .send().await
+        .map_err(|_| "Не удалось загрузить файл. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            return Err("Файл превышает ограничение OpenCord в 100 MiB.".to_string());
+        }
+        return Err(api_error(response.status()));
+    }
+    let uploaded: AttachmentUploadResponse = response.json().await
+        .map_err(|_| "Сервер вернул некорректный ответ при загрузке.".to_string())?;
+    let _ = app.emit("attachment-upload-progress", 100u8);
+    Ok(AttachmentUploadResult { message: uploaded.message, attachment: uploaded.attachment })
+}
+
+/// Uploads already-read in-memory bytes (used by the clipboard image flow,
+/// which is capped at 25 MiB) through the shared attachment upload helper.
+async fn upload_attachment_data(
+    app: tauri::AppHandle,
+    conversation_id: String,
+    filename: String,
+    mime_type: String,
+    file_bytes: Vec<u8>,
+    encrypted: bool,
+) -> Result<AttachmentUploadResult, String> {
+    let total = file_bytes.len();
+    let chunk_size = 64 * 1024;
+    let chunks = futures_util::stream::unfold((file_bytes, 0usize, app.clone()), move |(data, offset, app_handle)| async move {
+        if offset >= data.len() {
+            return None;
+        }
+        let end = (offset + chunk_size).min(data.len());
+        let next = offset + chunk_size;
+        let percent = ((end * 100) / total) as u8;
+        let _ = app_handle.emit("attachment-upload-progress", percent);
+        let chunk = bytes::Bytes::copy_from_slice(&data[offset..end]);
+        Some((Ok::<bytes::Bytes, std::io::Error>(chunk), (data, next, app_handle)))
+    });
+    let body = reqwest::Body::wrap_stream(chunks);
+    upload_attachment_body(app, conversation_id, filename, mime_type, total as u64, encrypted, body).await
+}
+
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+
+fn clipboard_image_extension(mime_type: &str) -> Result<&'static str, String> {
+    match mime_type {
+        "image/png" => Ok("png"),
+        "image/jpeg" => Ok("jpg"),
+        "image/webp" => Ok("webp"),
+        "image/gif" => Ok("gif"),
+        "image/bmp" => Ok("bmp"),
+        _ => Err("Поддерживаются только изображения PNG, JPEG, WebP, GIF и BMP.".to_string()),
+    }
+}
+
+fn clipboard_image_matches_mime(mime_type: &str, bytes: &[u8]) -> bool {
+    match mime_type {
+        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/bmp" => bytes.starts_with(b"BM"),
+        _ => false,
+    }
+}
+
+fn sanitize_clipboard_filename(filename: &str, extension: &str) -> String {
+    let sanitized: String = filename
+        .replace('\\', "/")
+        .rsplit('/').next().unwrap_or("").trim()
+        .chars().filter(|ch| !ch.is_control()).take(180).collect();
+    let sanitized = sanitized.trim().trim_matches('.').to_string();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        format!("clipboard.{extension}")
+    } else if sanitized.to_ascii_lowercase().ends_with(extension) {
+        sanitized
+    } else {
+        format!("{}.{extension}", sanitized.trim_end_matches('.'))
+    }
+}
+
+/// Validates and uploads an image pasted from the Windows clipboard. The image
+/// is stored as a normal attachment message (never as base64 inside message
+/// text); magic bytes must match the declared image MIME type.
+#[tauri::command]
+async fn attachments_upload_clipboard(
+    app: tauri::AppHandle,
+    conversation_id: String,
+    filename: String,
+    mime_type: String,
+    data_base64: String,
+) -> Result<AttachmentUploadResult, String> {
+    use base64::Engine;
+    let mime_type = mime_type.to_ascii_lowercase();
+    let extension = clipboard_image_extension(&mime_type)?;
+    // Reject obviously oversized payloads before allocating the decoded buffer
+    // (base64 expands the binary payload by roughly 4/3).
+    if data_base64.len() > (MAX_CLIPBOARD_IMAGE_BYTES / 3) * 4 + 8 {
+        return Err("Изображение превышает лимит 25 МиБ.".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|_| "Изображение из буфера обмена повреждено и не может быть декодировано.".to_string())?;
+    if bytes.is_empty() {
+        return Err("Изображение из буфера обмена пустое.".to_string());
+    }
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err("Изображение превышает лимит 25 МиБ.".to_string());
+    }
+    if !clipboard_image_matches_mime(&mime_type, &bytes) {
+        return Err("Содержимое файла не соответствует заявленному формату изображения.".to_string());
+    }
+    let filename = sanitize_clipboard_filename(&filename, extension);
+    let (encrypted, key) = encrypt_attachment_bytes(&bytes)?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted, true).await?;
+    let attachment_id = uploaded.attachment.id.clone();
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await
+}
+
+#[tauri::command]
+async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_type: String) -> Result<String, String> {
+    let api_base = api_base()?;
+    use base64::Engine;
+    const PREVIEW_LIMIT: u64 = 20 * 1024 * 1024;
+    if !(mime_type.starts_with("image/") || mime_type.starts_with("video/")) {
+        return Err("Предпросмотр доступен только для изображений и видео.".to_string());
+    }
+    let token = read_session_token()?;
+    let response = http_client()
+        .get(format!("{api_base}/attachments/{attachment_id}"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось загрузить предпросмотр.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    if response.content_length().unwrap_or(PREVIEW_LIMIT + 1) > PREVIEW_LIMIT {
+        return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
+    }
+    let bytes = response.bytes().await
+        .map_err(|_| "Не удалось прочитать файл для предпросмотра.".to_string())?;
+    let bytes = if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
+        decrypt_attachment_bytes(&key, &bytes)?
+    } else { bytes.to_vec() };
+    if bytes.len() as u64 > PREVIEW_LIMIT {
+        return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime_type};base64,{encoded}"))
+}
+
+#[tauri::command]
+async fn attachments_download(app: tauri::AppHandle, attachment_id: String, filename: String) -> Result<bool, String> {
+    let api_base = api_base()?;
+    // Android SAF returns a content:// URI, not a filesystem path. Open it
+    // through Tauri's Android fs plugin; desktop keeps the native rfd dialog.
+    #[cfg(target_os = "android")]
+    let mut android_output = {
+        let Some(path) = app.dialog().file().set_file_name(&filename).blocking_save_file() else {
+            return Ok(false);
+        };
+        let mut options = tauri_plugin_fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        app.fs().open(path, options)
+            .map_err(|error| format!("Не удалось открыть выбранное место для сохранения: {error}"))?
+    };
+    #[cfg(not(target_os = "android"))]
+    let path = {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Сохранить вложение")
+            .set_file_name(&filename)
+            .save_file() else {
+                return Ok(false);
+            };
+        path
+    };
+    let token = read_session_token()?;
+    let response = http_client()
+        .get(format!("{api_base}/attachments/{attachment_id}"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось скачать файл. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
+        // The current E2EE format decrypts a complete payload in memory. Keep
+        // that existing behavior, but write the result through SAF on Android.
+        let bytes = response.bytes().await.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+        let plain = decrypt_attachment_bytes(&key, &bytes)?;
+        #[cfg(target_os = "android")]
+        {
+            use std::io::Write as _;
+            android_output.write_all(&plain)
+                .map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
+            android_output.flush()
+                .map_err(|_| "Не удалось завершить сохранение файла.".to_string())?;
+        }
+        #[cfg(not(target_os = "android"))]
+        tokio::fs::write(&path, &plain).await
+            .map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
+        return Ok(true);
+    }
+    // Stream unencrypted data with a bounded buffer. Android's SAF-backed
+    // std::fs::File comes from FsExt::open; desktop retains tokio::fs.
+    let mut stream = response.bytes_stream();
+    #[cfg(target_os = "android")]
+    {
+        use std::io::Write as _;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+            android_output.write_all(&chunk)
+                .map_err(|error| format!("Не удалось сохранить файл в выбранное место: {error}"))?;
+        }
+        android_output.flush()
+            .map_err(|_| "Не удалось завершить сохранение файла.".to_string())?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut file = tokio::fs::File::create(&path).await
+            .map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+            if let Err(error) = file.write_all(&chunk).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(format!("Не удалось сохранить файл в выбранное место: {error}"));
+            }
+        }
+        if file.flush().await.is_err() {
+            drop(file);
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err("Не удалось сохранить файл в выбранное место.".to_string());
+        }
+    }
+    Ok(true)
+}
+
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn attachments_upload(_app: tauri::AppHandle, _conversation_id: String) -> Result<Option<AttachmentUploadResult>, String> {
+    Err("На Android загрузка вложений использует системный выбор файла и поэтапную передачу блоков.".to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CallSignalRequest<'a> {
+    call_id: &'a str,
+    conversation_id: &'a str,
+    target_user_id: &'a str,
+    signal_type: &'a str,
+    payload: &'a serde_json::Value,
+}
+
+#[tauri::command]
+async fn call_signal(
+    call_id: String,
+    conversation_id: String,
+    target_user_id: String,
+    signal_type: String,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client()
+        .post(format!("{api_base}/calls/signal"))
+        .bearer_auth(token)
+        .json(&CallSignalRequest {
+            call_id: &call_id,
+            conversation_id: &conversation_id,
+            target_user_id: &target_user_id,
+            signal_type: &signal_type,
+            payload: &payload,
+        })
+        .send().await
+        .map_err(|_| "Не удалось отправить сигнал звонка. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    Ok(())
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenceSnapshotDto {
+    user_id: String,
+    status: String,
+}
+
+#[tauri::command]
+async fn presence_list() -> Result<Vec<PresenceSnapshotDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client()
+        .get(format!("{api_base}/presence"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "Не удалось восстановить статусы контактов.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректный список статусов.".to_string())
+}
+
+#[tauri::command]
+async fn presence_set(status: String) -> Result<serde_json::Value, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().put(format!("{api_base}/presence")).bearer_auth(token)
+        .json(&serde_json::json!({"status": status})).send().await
+        .map_err(|_| "Не удалось обновить статус на сервере.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный статус.".to_string())
+}
+
+#[tauri::command]
+async fn call_ice_config() -> Result<serde_json::Value, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client()
+        .get(format!("{api_base}/calls/ice-config"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось получить сетевую конфигурацию звонка.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректную ICE-конфигурацию.".to_string())
+}
+
+#[derive(Default)]
+struct WsManager {
+    stop: Mutex<Option<watch::Sender<bool>>>,
+}
+
+#[tauri::command]
+async fn ws_start(app: tauri::AppHandle, manager: tauri::State<'_, WsManager>) -> Result<(), String> {
+    let token = read_session_token()?;
+    let api_base = api_base()?;
+    eprintln!("DEBUG: API base = {api_base}");
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    {
+        eprintln!("DEBUG: ws_start command invoked");
+        let mut current = manager.stop.lock().map_err(|_| "WebSocket manager is unavailable".to_string())?;
+        if let Some(previous) = current.replace(stop_tx) {
+            let _ = previous.send(true);
+        }
+    }
+
+    tauri::async_runtime::spawn(websocket_loop(app, token, api_base, stop_rx));
+    Ok(())
+}
+
+#[tauri::command]
+async fn ws_stop(manager: tauri::State<'_, WsManager>) -> Result<(), String> {
+    let previous = manager.stop.lock()
+        .map_err(|_| "WebSocket manager is unavailable".to_string())?
+        .take();
+    if let Some(stop) = previous {
+        let _ = stop.send(true);
+    }
+    Ok(())
+}
+
+async fn websocket_loop(
+    app: tauri::AppHandle,
+    token: String,
+    api_base: String,
+    mut stop: watch::Receiver<bool>,
+) {
+    let ws_url = api_base.replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1) + "/ws";
+    let mut retry_seconds = 1u64;
+
+    loop {
+        if *stop.borrow() { break; }
+        let _ = app.emit("ws-status", "connecting");
+
+        let connection = async {
+            let mut request = ws_url.as_str().into_client_request()
+                .map_err(|error| error.to_string())?;
+            let value = HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|error| error.to_string())?;
+            request.headers_mut().insert(AUTHORIZATION, value);
+            tokio_tungstenite::connect_async(request)
+                .await
+                .map_err(|error| error.to_string())
+        }.await;
+
+        match connection {
+            Ok((socket, _)) => {
+                retry_seconds = 1;
+                let _ = app.emit("ws-status", "connected");
+                let (mut sink, mut stream) = socket.split();
+                loop {
+                    tokio::select! {
+                        changed = stop.changed() => {
+                            if changed.is_err() || *stop.borrow() {
+                                let _ = sink.close().await;
+                                let _ = app.emit("ws-status", "disconnected");
+                                return;
+                            }
+                        }
+                        incoming = stream.next() => {
+                            match incoming {
+                                Some(Ok(frame)) if frame.is_text() => {
+                                    if let Ok(text) = frame.into_text() {
+                                        if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&text) {
+                                            if payload.get("event").and_then(|v| v.as_str()) == Some("call.signal") {
+                                                let _ = app.emit("call-event", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()) == Some("friends.changed") {
+                                                let _ = app.emit("friends-changed", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()) == Some("presence.updated") {
+                                                let _ = app.emit("presence-updated", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()).is_some_and(|event| event.starts_with("message.reaction_") || event == "message.receipt_updated") {
+                                                let _ = app.emit("message-action-event", payload);
+                                            } else {
+                                                let event_name = payload.get("event").and_then(|value| value.as_str()).unwrap_or("").to_string();
+                                                if event_name.starts_with("message.") {
+                                                    let conversation_id = payload.get("conversationId").and_then(|value| value.as_str()).unwrap_or("").to_string();
+                                                    if let Some(message_value) = payload.get("message").cloned() {
+                                                        if let Ok(mut message) = serde_json::from_value::<MessageDto>(message_value) {
+                                                            let _ = decrypt_message_content(&app, &conversation_id, &mut message).await;
+                                                            if let Ok(decrypted) = serde_json::to_value(&message) {
+                                                                if let Some(object) = payload.as_object_mut() { object.insert("message".to_string(), decrypted); }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                let _ = app.emit("message-created", payload);
+                                            }
+                                        }
+                                    }
+                                }
+                                Some(Ok(frame)) if frame.is_close() => break,
+                                Some(Ok(_)) => {}
+                                Some(Err(_)) | None => break,
+                            }
+                        }
+                    }
+                }
+                let _ = app.emit("ws-status", "disconnected");
+            }
+            Err(error) => {
+                eprintln!("WebSocket connection failed: {error}");
+                let _ = app.emit("ws-status", "disconnected");
+            }
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(retry_seconds)) => {}
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() { break; }
+            }
+        }
+        retry_seconds = (retry_seconds * 2).min(15);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .setup(|app| {
+            // A process killed during an Android attachment upload cannot run
+            // the normal cancel handler. Reclaim only stale staging files.
+            cleanup_stale_android_attachment_uploads(app.handle());
+            // keyring 4 uses the native Android Keystore + encrypted SharedPreferences
+            // backend. Tauri's Android runtime provides ndk-context before setup.
+            #[cfg(target_os = "android")]
+            {
+                let config = std::collections::HashMap::new();
+                keyring::cli::use_android_native_store(&config)?;
+            }
+            Ok(())
+        })
+        .manage(WsManager::default())
+        .manage(RemoteInputManager::default())
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+
+#[cfg(test)]
+mod remote_input_manager_tests {
+    use super::*;
+    use remote_control::{RemotePermissions, RemoteState};
+
+    fn perms(mouse: bool, keyboard: bool) -> RemotePermissions { RemotePermissions { view: false, mouse, keyboard, files: false } }
+
+    #[test]
+    fn sessions_are_isolated_per_call() {
+        let manager = RemoteInputManager::default();
+        let mut guard = manager.sessions.lock().unwrap();
+        guard.insert("call-a".into(), remote_control::RemoteControlSession::request("call-a", "peer", perms(true, true)).unwrap());
+        guard.insert("call-b".into(), remote_control::RemoteControlSession::request("call-b", "peer", perms(false, true)).unwrap());
+        // Without a call id an ambiguous lookup fails closed.
+        assert!(RemoteInputManager::session_for(&mut guard, None).is_none());
+        // Granting only keyboard on call-b does not unlock mouse input there…
+        let session_b = RemoteInputManager::session_for(&mut guard, Some("call-b")).unwrap();
+        session_b.grant(perms(false, true)).unwrap();
+        assert!(session_b.authorize_input(0, remote_control::RemoteArea::Mouse).is_err());
+        session_b.authorize_input(0, remote_control::RemoteArea::Keyboard).unwrap();
+        // …and call-a keeps its own independent state and sequence.
+        let session_a = RemoteInputManager::session_for(&mut guard, Some("call-a")).unwrap();
+        assert_eq!(session_a.state(), RemoteState::Requested);
+        session_a.grant(perms(true, false)).unwrap();
+        session_a.authorize_input(0, remote_control::RemoteArea::Mouse).unwrap();
+        // Ending call-a leaves call-b untouched.
+        guard.get_mut("call-a").unwrap().on_call_or_screen_ended();
+        guard.remove("call-a");
+        let session_b = RemoteInputManager::session_for(&mut guard, Some("call-b")).unwrap();
+        assert_eq!(session_b.state(), RemoteState::Active);
+        session_b.authorize_input(1, remote_control::RemoteArea::Keyboard).unwrap();
+    }
+
+    #[test]
+    fn rate_limit_is_tracked_per_call() {
+        let manager = RemoteInputManager::default();
+        for _ in 0..400 { assert!(remote_input_rate_allows(&manager, "call-a")); }
+        assert!(!remote_input_rate_allows(&manager, "call-a"));
+        // A flood on one call must not throttle another call.
+        assert!(remote_input_rate_allows(&manager, "call-b"));
+    }
+}
+
+#[cfg(test)]
+mod api_config_tests {
+    use super::validate_api_base;
+
+    #[test]
+    fn accepts_local_development_origin() {
+        assert_eq!(
+            validate_api_base(" http://127.0.0.1:3000/ ", false).unwrap(),
+            "http://127.0.0.1:3000"
+        );
+    }
+
+    #[test]
+    fn accepts_https_remote_origin() {
+        assert_eq!(
+            validate_api_base("https://chat.example.com/", true).unwrap(),
+            "https://chat.example.com"
+        );
+    }
+
+    #[test]
+    fn rejects_remote_http_in_release_mode() {
+        assert!(validate_api_base("http://chat.example.com", true).is_err());
+    }
+
+    #[test]
+    fn rejects_api_paths_and_credentials() {
+        assert!(validate_api_base("https://chat.example.com/api", false).is_err());
+        assert!(validate_api_base("https://user:pass@chat.example.com", false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::{clipboard_image_extension, clipboard_image_matches_mime, sanitize_clipboard_filename};
+
+    #[test]
+    fn accepts_supported_clipboard_image_types() {
+        assert_eq!(clipboard_image_extension("image/png").unwrap(), "png");
+        assert_eq!(clipboard_image_extension("image/jpeg").unwrap(), "jpg");
+        assert_eq!(clipboard_image_extension("image/webp").unwrap(), "webp");
+        assert_eq!(clipboard_image_extension("image/gif").unwrap(), "gif");
+        assert_eq!(clipboard_image_extension("image/bmp").unwrap(), "bmp");
+        assert!(clipboard_image_extension("image/svg+xml").is_err());
+        assert!(clipboard_image_extension("text/html").is_err());
+    }
+
+    #[test]
+    fn matches_image_magic_bytes() {
+        assert!(clipboard_image_matches_mime("image/png", &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]));
+        assert!(clipboard_image_matches_mime("image/jpeg", &[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(clipboard_image_matches_mime("image/gif", b"GIF89a..."));
+        assert!(clipboard_image_matches_mime("image/webp", b"RIFF\0\0\0\0WEBPVP8 "));
+        assert!(clipboard_image_matches_mime("image/bmp", b"BM...."));
+    }
+
+    #[test]
+    fn rejects_mime_spoofing_and_short_payloads() {
+        assert!(!clipboard_image_matches_mime("image/png", b"<svg onload=alert(1)>"));
+        assert!(!clipboard_image_matches_mime("image/jpeg", b"GIF89a..."));
+        assert!(!clipboard_image_matches_mime("image/webp", b"RIFF"));
+        assert!(!clipboard_image_matches_mime("image/bmp", b""));
+        assert!(!clipboard_image_matches_mime("image/svg+xml", b"<svg/>"));
+    }
+
+    #[test]
+    fn clipboard_filename_is_sanitized_and_keeps_extension() {
+        assert_eq!(sanitize_clipboard_filename("clipboard-123.png", "png"), "clipboard-123.png");
+        assert_eq!(sanitize_clipboard_filename("..\\..\\evil.png", "png"), "evil.png");
+        assert_eq!(sanitize_clipboard_filename("image", "jpg"), "image.jpg");
+        assert_eq!(sanitize_clipboard_filename("my.image.svg", "png"), "my.image.svg.png");
+        assert_eq!(sanitize_clipboard_filename("...", "png"), "clipboard.png");
+        assert_eq!(sanitize_clipboard_filename("", "webp"), "clipboard.webp");
+    }
+}
+
+#[cfg(test)]
+mod prekey_verify_tests {
+    use super::{peer_prekey_verify, PeerPrekeyBundleDto};
+    use base64::Engine;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn bundle(device_key: &str, public_key: &str, signed_public: &str, signature: &str) -> PeerPrekeyBundleDto {
+        PeerPrekeyBundleDto {
+            device_id: "22222222-2222-2222-2222-222222222222".into(),
+            device_key: device_key.into(),
+            user_id: "33333333-3333-3333-3333-333333333333".into(),
+            public_key: public_key.into(),
+            identity_key_public: base64::engine::general_purpose::STANDARD.encode([8u8; 32]),
+            signed_prekey_public: signed_public.into(),
+            signed_prekey_signature: signature.into(),
+            signed_prekey_created_at: None,
+            one_time_prekey: None,
+        }
+    }
+
+    #[test]
+    fn verifies_signed_prekey_and_rejects_tampering() {
+        let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+        let identity = base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref());
+        let device_key = "11111111-1111-1111-1111-111111111111";
+        let signed_public = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+        let message = format!("opencord-prekey-v1|{device_key}|{signed_public}");
+        let signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(message.as_bytes()).as_ref());
+        let valid = bundle(device_key, &identity, &signed_public, &signature);
+        assert!(peer_prekey_verify(valid.clone()).unwrap());
+        let mut wrong_signature = valid.clone();
+        wrong_signature.signed_prekey_signature = base64::engine::general_purpose::STANDARD.encode([0u8; 64]);
+        assert!(!peer_prekey_verify(wrong_signature).unwrap());
+        let mut wrong_key = valid.clone();
+        wrong_key.device_key = "44444444-4444-4444-4444-444444444444".into();
+        assert!(!peer_prekey_verify(wrong_key).unwrap());
+        let mut wrong_length = valid;
+        wrong_length.signed_prekey_public = "AAAA".into();
+        assert!(!peer_prekey_verify(wrong_length).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod attachment_crypto_tests {
+    use super::{decrypt_attachment_bytes, encrypt_attachment_bytes, ATTACH_FILE_MAGIC};
+
+    #[test]
+    fn attachment_roundtrip_and_tamper_detection() {
+        let plaintext = b"PNG-like attachment bytes with secret content";
+        let (encrypted, key) = encrypt_attachment_bytes(plaintext).unwrap();
+        assert!(encrypted.starts_with(ATTACH_FILE_MAGIC));
+        assert!(!encrypted.windows(plaintext.len()).any(|window| window == plaintext));
+        assert_eq!(decrypt_attachment_bytes(&key, &encrypted).unwrap(), plaintext);
+        let mut tampered = encrypted.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(decrypt_attachment_bytes(&key, &tampered).is_err());
+        let mut wrong_key = key;
+        wrong_key[0] ^= 1;
+        assert!(decrypt_attachment_bytes(&wrong_key, &encrypted).is_err());
+        assert!(decrypt_attachment_bytes(&key, b"short").is_err());
+    }
+}

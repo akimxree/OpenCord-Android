@@ -1,0 +1,2012 @@
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { formatLastSeen } from './lib/formatLastSeen';
+import { DevBadge } from './components/ui/DevBadge';
+
+declare global { interface Window { OpenCordPush?: { getToken: () => string; getPendingConversationId?: () => string; clearPendingConversationId?: () => void } } }
+let pushRegistrationPromise: Promise<void> | null = null;
+let registeredFcmToken = '';
+
+const waitForAndroidPushToken = async (
+  attempts = 30,
+  intervalMs = 1000,
+): Promise<string> => {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const token = window.OpenCordPush?.getToken?.().trim();
+
+    if (token) return token;
+
+    if (attempt < attempts - 1) {
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+
+  throw new Error('FCM token was not available after 30 seconds');
+};
+
+const registerAndroidPush = async (): Promise<void> => {
+  if (pushRegistrationPromise) return pushRegistrationPromise;
+
+  pushRegistrationPromise = (async () => {
+    const token = await waitForAndroidPushToken();
+
+    if (token === registeredFcmToken) return;
+
+    await invoke('push_register_current_device', { fcmToken: token });
+    registeredFcmToken = token;
+
+    console.info('Android push token registered');
+  })();
+
+  try {
+    await pushRegistrationPromise;
+  } finally {
+    pushRegistrationPromise = null;
+  }
+};
+const unregisterAndroidPush = async () => {
+  const token = window.OpenCordPush?.getToken?.().trim();
+  if (!token) return;
+  await invoke('push_unregister_current_device', { fcmToken: token });
+};
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
+  ArrowLeft, Bell, Check, ChevronDown, ChevronRight, FileText, Hand, Menu,
+  Image as ImageIcon, Info, MessageCircle,
+  Paperclip, PanelLeft, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
+  X, LogOut, LockKeyhole, Pencil, Trash2, Minus, Reply,
+  Users,
+} from 'lucide-react';
+import { Avatar, Modal } from './components/ui';
+import './App.css';
+import './styles/designer-overrides.css';
+import './styles/premium.css';
+import './styles/android-layout-fixes.css';
+import {
+  AuditModal, ConfirmDeleteModal, PasswordModal, PeerProfileModal, SafetyModal, UpdatesModal,
+  type FriendUser, type FriendsOverview, type RemoteAuditEntry,
+} from './components/modals/AppModals';
+import { CallPanel } from './components/call/CallPanel';
+import { useVoiceCall } from './hooks/useVoiceCall';
+import { AudioVideoSettings } from './components/call/AudioVideoSettings';
+import { CallChatPanel } from './features/call-chat/CallChatPanel';
+import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
+import { FriendsView } from './components/views/FriendsView';
+import { NotificationsView } from './components/views/NotificationsView';
+import { LanguageSwitch } from './localization/LanguageSwitch';
+import { t, useLocale, localizeError, localizeCallError, type MessageKey } from './localization';
+import {
+  disposeUiSounds, loadUiSoundPreferences, playUiSound, saveUiSoundPreferences, unlockUiSounds,
+  type UiSoundCategory, type UiSoundEvent, type UiSoundPreferences,
+} from './features/sounds/uiSounds';
+import './features/sounds/uiSounds.css';
+import {
+  CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, formatMessageDate, messagePreviewText,
+  type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type DirectConversation,
+  type InboxNotification, type Message, type MessageActionEvent, type MessageCreatedEvent,
+  type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type Receipt, type OutboxEntry,
+} from './features/chat/types';
+import './components/call/CallPanel.css';
+
+const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
+const STICKER_CATALOG = ['👍', '❤️', '😂', '🎉', '🔥', '👀', '😮', '🥳'];
+type StickerOverlayItem = { id: string; emoji: string; x: number; y: number; size: number };
+type CallSignalEventPayload = { event: string; callId: string; conversationId: string; fromUserId: string; signalType: string; payload: Record<string, unknown> };
+const REMOTE_PERMISSIONS = ['view', 'mouse', 'keyboard', 'files'] as const;
+type RemotePermissionKey = typeof REMOTE_PERMISSIONS[number];
+type RemotePermissions = Record<RemotePermissionKey, boolean>;
+type RemotePhase = 'idle' | 'requesting' | 'active-controller' | 'active-owner';
+const KEY_TO_VK: Record<string, number> = { Escape: 0x1B, Backspace: 0x08, Tab: 0x09, Enter: 0x0D, Space: 0x20, ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, Delete: 0x2E, Home: 0x24, End: 0x23, PageUp: 0x21, PageDown: 0x22, ShiftLeft: 0xA0, ShiftRight: 0xA1, ControlLeft: 0xA2, ControlRight: 0xA3, AltLeft: 0xA4, AltRight: 0xA5, MetaLeft: 0x5B, MetaRight: 0x5C, CapsLock: 0x14, Minus: 0xBD, Equal: 0xBB, BracketLeft: 0xDB, BracketRight: 0xDD, Backslash: 0xDC, Semicolon: 0xBA, Quote: 0xDE, Backquote: 0xC0, Comma: 0xBC, Period: 0xBE, Slash: 0xBF };
+function keyToVk(code: string): number | null {
+  if (KEY_TO_VK[code] !== undefined) return KEY_TO_VK[code];
+  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3);
+  if (/^Digit[0-9]$/.test(code)) return 0x30 + Number(code.slice(5));
+  if (/^F([1-9]|1[0-2])$/.test(code)) return 0x70 + Number(code.slice(1)) - 1;
+  return null;
+}
+const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
+
+/** Android gets its own Telegram-style shell; ?platform=android forces it for review. */
+function detectAndroidRuntime() {
+  if (typeof window === 'undefined') return false;
+  const forced = new URLSearchParams(window.location.search).get('platform');
+  if (forced === 'android') return true;
+  if (forced === 'desktop') return false;
+  return /Android/i.test(navigator.userAgent);
+}
+
+function clipboardExtension(mimeType: string) {
+  if (mimeType === 'image/jpeg') return 'jpg';
+  if (mimeType === 'image/webp') return 'webp';
+  if (mimeType === 'image/gif') return 'gif';
+  if (mimeType === 'image/bmp') return 'bmp';
+  return 'png';
+}
+
+function pickAndroidImage(maxBytes: number): Promise<{ bytes: number[]; mimeType: string } | null> {
+  return new Promise((resolve, reject) => {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = 'image/png,image/jpeg,image/webp';
+    picker.style.position = 'fixed';
+    picker.style.left = '-10000px';
+    picker.addEventListener('cancel', () => { picker.remove(); resolve(null); }, { once: true });
+    picker.addEventListener('change', async () => {
+      const file = picker.files?.[0];
+      picker.remove();
+      if (!file) { resolve(null); return; }
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+        reject(new Error('Поддерживаются только PNG, JPEG и WebP.'));
+        return;
+      }
+      if (file.size === 0 || file.size > maxBytes) {
+        reject(new Error(`Файл должен быть размером не более ${formatBytes(maxBytes)}.`));
+        return;
+      }
+      try {
+        const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+        resolve({ bytes, mimeType: file.type });
+      } catch {
+        reject(new Error('Не удалось прочитать выбранное изображение.'));
+      }
+    }, { once: true });
+    document.body.appendChild(picker);
+    picker.click();
+  });
+}
+
+async function uploadAndroidAttachment(file: File, conversationId: string, onProgress: (value: number) => void): Promise<AttachmentUploadResult> {
+  const maxBytes = 100 * 1024 * 1024 - 64;
+  if (!file.size) throw new Error('Пустые файлы нельзя отправлять.');
+  if (file.size > maxBytes) throw new Error('Файл превышает ограничение OpenCord в 100 MiB.');
+  const uploadId = await invoke<string>('android_attachment_upload_begin', {
+    filename: file.name,
+    mimeType: file.type || 'application/octet-stream',
+    size: file.size,
+  });
+  let completed = false;
+  try {
+    const chunkSize = 256 * 1024;
+    for (let offset = 0; offset < file.size; offset += chunkSize) {
+      const end = Math.min(offset + chunkSize, file.size);
+      const chunk = Array.from(new Uint8Array(await file.slice(offset, end).arrayBuffer()));
+      await invoke('android_attachment_upload_chunk', { uploadId, offset, chunk });
+      onProgress(Math.floor((end / file.size) * 35));
+    }
+    const result = await invoke<AttachmentUploadResult>('android_attachment_upload_finish', {
+      uploadId,
+      conversationId,
+      filename: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      expectedSize: file.size,
+    });
+    completed = true;
+    return result;
+  } finally {
+    if (!completed) {
+      try { await invoke('android_attachment_upload_cancel', { uploadId }); } catch { /* best-effort cleanup */ }
+    }
+  }
+}
+
+function pickAndroidAttachment(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.style.position = 'fixed';
+    picker.style.left = '-10000px';
+    picker.addEventListener('cancel', () => { picker.remove(); resolve(null); }, { once: true });
+    picker.addEventListener('change', () => {
+      const file = picker.files?.[0] ?? null;
+      picker.remove();
+      resolve(file);
+    }, { once: true });
+    document.body.appendChild(picker);
+    picker.click();
+  });
+}
+
+function readFileAsBase64(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(t('toast.clipboardReadFailed')));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      if (comma < 0) reject(new Error(t('toast.clipboardBadData')));
+      else resolve(result.slice(comma + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function isOfflineError(error: unknown) {
+  const text = String(error);
+  return text.includes('Проверьте соединение')
+    || text.includes('Не удалось связаться')
+    || text.includes('Не удалось отправить сообщение')
+    || text.includes('Не удалось подключиться')
+    || text.includes('Network') || text.includes('network');
+}
+
+function outboxToMessage(entry: OutboxEntry): Message {
+  return {
+    id: entry.clientId, text: entry.content, time: formatMessageTime(entry.createdAt), mine: true,
+    createdAt: entry.createdAt, replyToMessageId: entry.replyToMessageId ?? null,
+    replyToAuthor: entry.replyToAuthor ?? null, replyToContent: entry.replyToContent ?? null,
+    reactions: [], receipts: [], pending: true,
+  };
+}
+
+function mergeOutboxMessages(current: Message[], entries: OutboxEntry[]): Message[] {
+  const ids = new Set(current.map((item) => item.id));
+  const missing = entries.filter((entry) => !ids.has(entry.clientId)).map(outboxToMessage);
+  if (missing.length === 0) return current;
+  return [...current, ...missing].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+
+function WindowChrome({ hidden = false }: { hidden?: boolean }) {
+  useLocale();
+  const appWindow = getCurrentWindow();
+  if (hidden) return null;
+  return <header className="oc-titlebar" aria-label={t('window.panel')}>
+    <div className="oc-titlebar-drag" onMouseDown={(event) => {
+      if (event.button === 0) void appWindow.startDragging();
+    }} />
+    <div className="oc-window-controls">
+      <button type="button" aria-label={t('common.minimize')} title={t('common.minimize')} onMouseDown={(event) => event.stopPropagation()} onClick={() => { void appWindow.minimize(); }}><Minus size={14}/></button>
+      <button type="button" className="oc-window-close" aria-label={t('common.close')} title={t('common.close')} onMouseDown={(event) => event.stopPropagation()} onClick={() => { void appWindow.close(); }}><X size={15}/></button>
+    </div>
+  </header>;
+}
+
+export default function App() {
+  const locale = useLocale();
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'recover'>('login');
+  const [displayNameDraft, setDisplayNameDraft] = useState('');
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [peer, setPeer] = useState<Peer | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [messagesError, setMessagesError] = useState('');
+  const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [attachmentsByMessage, setAttachmentsByMessage] = useState<Record<string, Attachment[]>>({});
+  const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
+  const [selectedPreview, setSelectedPreview] = useState<{ url: string; name: string } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState('');
+  const [replyTarget, setReplyTarget] = useState<Message | null>(null);
+  const [dismissedHoverActionsFor, setDismissedHoverActionsFor] = useState<string | null>(null);
+  const [messageMenu, setMessageMenu] = useState<{ id: string; x: number; y: number; emojiOpen: boolean } | null>(null);
+  const [deleteConfirmMessageId, setDeleteConfirmMessageId] = useState<string | null>(null);
+  // On narrow windows the details panel is an overlay drawer, so it starts
+  // collapsed there and opens via the header toggle instead of covering chat.
+  const [infoOpen, setInfoOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1280);
+  // Narrow-window navigation: the inbox is docked on wide windows and becomes
+  // an anchored, dismissible sheet below 960px.
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [isAndroidRuntime] = useState(detectAndroidRuntime);
+  const [androidScreen, setAndroidScreen] = useState<'list' | 'chat'>('list');
+  const [androidDrawerOpen, setAndroidDrawerOpen] = useState(false);
+  const inboxModal = useMediaQuery('(max-width: 959px)');
+  const detailsModal = useMediaQuery('(max-width: 1279px)');
+  const detailsBottom = useMediaQuery('(max-width: 620px)');
+  const compactComposer = useMediaQuery('(max-width: 620px)');
+  // Android's Telegram-style chat list replaces the narrow overlay Inbox sheet.
+  const inboxSheetModal = inboxModal && !isAndroidRuntime;
+  const inboxTriggerRef = useRef<HTMLButtonElement>(null);
+  const inboxPanelRef = useRef<HTMLElement>(null);
+  const detailsTriggerRef = useRef<HTMLButtonElement>(null);
+  const detailsPanelRef = useRef<HTMLElement>(null);
+  const androidRailRef = useRef<HTMLElement>(null);
+  const androidMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const longPressRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+  const pushOpenInFlightRef = useRef(false);
+  const detailsWasModalRef = useRef(detailsModal);
+
+  useEffect(() => {
+    if (inboxSheetModal) setInboxOpen(false);
+  }, [inboxSheetModal]);
+  useEffect(() => {
+    if (detailsWasModalRef.current === detailsModal) return;
+    detailsWasModalRef.current = detailsModal;
+    setInfoOpen(!detailsModal);
+  }, [detailsModal]);
+  const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId });
+  const [notice, setNotice] = useState('');
+  const [notifications, setNotifications] = useState<InboxNotification[]>([]);
+  const [audioVideoSettingsOpen, setAudioVideoSettingsOpen] = useState(false);
+  const [safetyOpen, setSafetyOpen] = useState(false);
+  const [safetyCode, setSafetyCode] = useState('');
+  const [safetyError, setSafetyError] = useState('');
+  const [safetyLoading, setSafetyLoading] = useState(false);
+  const [safetyProtocol, setSafetyProtocol] = useState('');
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string } | null>(null);
+  const [updateError, setUpdateError] = useState('');
+  const [updateLoading, setUpdateLoading] = useState(false);
+  const [activeView, setActiveView] = useState<'chat' | 'friends' | 'notifications'>('chat');
+  const [friendsOverview, setFriendsOverview] = useState<FriendsOverview | null>(null);
+  const [friendsQuery, setFriendsQuery] = useState('');
+  const [friendsResults, setFriendsResults] = useState<FriendUser[]>([]);
+  const [friendsError, setFriendsError] = useState('');
+  const [friendsLoading, setFriendsLoading] = useState(false);
+  const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateDownloadPath, setUpdateDownloadPath] = useState('');
+  const [updateDownloadError, setUpdateDownloadError] = useState('');
+  useEffect(() => {
+    if (!authUser?.id) return;
+    let active = true;
+    void invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates')
+      .then((result) => { if (active && result.available) { setUpdateCheck(result); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdatesOpen(true); } })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [authUser?.id]);
+  const checkUpdates = async () => {
+    setUpdatesOpen(true); setUpdateCheck(null); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdateLoading(true);
+    try { setUpdateCheck(await invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates')); }
+    catch (error) { setUpdateError(localizeError(String(error))); }
+    finally { setUpdateLoading(false); }
+  };
+  const downloadUpdate = async () => {
+    setUpdateDownloading(true); setUpdateDownloadError(''); setUpdateDownloadPath('');
+    try { const result = await invoke<{ path: string }>('download_update'); setUpdateDownloadPath(result.path); }
+    catch (error) { setUpdateDownloadError(localizeError(String(error))); }
+    finally { setUpdateDownloading(false); }
+  };
+  const launchUpdate = async () => {
+    try { await invoke('launch_update_installer', { path: updateDownloadPath }); window.alert(t('updates.installerStarted')); await invoke('quit_for_update'); }
+    catch (error) { setUpdateDownloadError(localizeError(String(error))); }
+  };
+  const showSafetyNumber = async () => {
+    if (!conversationId) return;
+    setSafetyOpen(true); setSafetyCode(''); setSafetyProtocol(''); setSafetyError(''); setSafetyLoading(true);
+    try { const result = await invoke<{ code: string }>('conversation_safety_number', { conversationId }); setSafetyCode(result.code); try { const status = await invoke<{ protocol: string }>('e2ee_session_status', { conversationId }); setSafetyProtocol(status.protocol); } catch { setSafetyProtocol('none'); } }
+    catch (error) { setSafetyError(localizeError(String(error))); }
+    finally { setSafetyLoading(false); }
+  };
+  const resetE2eeSession = async () => {
+    if (!window.confirm(t('safety.resetConfirm'))) return;
+    try { await invoke('e2ee_reset_session', { conversationId }); window.alert(t('safety.resetDone')); }
+    catch (error) { setSafetyError(localizeError(String(error))); }
+  };
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [profileDraft, setProfileDraft] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const [profileBioDraft, setProfileBioDraft] = useState('');
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [passwordCurrent, setPasswordCurrent] = useState('');
+  const [passwordNew, setPasswordNew] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordDone, setPasswordDone] = useState(false);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState('');
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditEntries, setAuditEntries] = useState<RemoteAuditEntry[]>([]);
+  const [auditError, setAuditError] = useState('');
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [showBioDraft, setShowBioDraft] = useState(true);
+  const [showAvatarDraft, setShowAvatarDraft] = useState(true);
+  const [showBannerDraft, setShowBannerDraft] = useState(true);
+  const [showLastSeenDraft, setShowLastSeenDraft] = useState(true);
+  const [ownAvatarUrl, setOwnAvatarUrl] = useState<string | null>(null);
+  const [peerAvatarUrl, setPeerAvatarUrl] = useState<string | null>(null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [ownBannerUrl, setOwnBannerUrl] = useState<string | null>(null);
+  const [peerBannerUrl, setPeerBannerUrl] = useState<string | null>(null);
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const [peerProfile, setPeerProfile] = useState<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null } | null>(null);
+  const [peerProfileError, setPeerProfileError] = useState('');
+  useEffect(() => { setProfileDraft(authUser?.displayName ?? ''); setProfileBioDraft(authUser?.bio ?? ''); setShowBioDraft(authUser?.showBio ?? true); setShowAvatarDraft(authUser?.showAvatar ?? true); setShowBannerDraft(authUser?.showBanner ?? true); setShowLastSeenDraft(authUser?.showLastSeen ?? true); setProfileError(''); }, [authUser?.displayName, authUser?.bio, authUser?.showBio, authUser?.showAvatar, authUser?.showBanner, authUser?.showLastSeen]);
+  useEffect(() => { if (!authUser?.id) { setOwnAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: authUser.id }).then((url) => { if (active) setOwnAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [authUser?.id]);
+  useEffect(() => { if (!peer?.id) { setPeerAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: peer.id }).then((url) => { if (active) setPeerAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [peer?.id, conversationId]);
+  useEffect(() => { if (!authUser?.id) { setOwnBannerUrl(null); return; } let active = true; void invoke<string | null>('profile_banner_get', { userId: authUser.id }).then((url) => { if (active) setOwnBannerUrl(url); }).catch(() => {}); return () => { active = false; }; }, [authUser?.id]);
+  useEffect(() => { if (!peer?.id) { setPeerBannerUrl(null); return; } let active = true; void invoke<string | null>('profile_banner_get', { userId: peer.id }).then((url) => { if (active) setPeerBannerUrl(url); }).catch(() => {}); return () => { active = false; }; }, [peer?.id, conversationId]);
+  const notificationsOpen = activeView === 'notifications';
+  const [notifyPromptDismissed, setNotifyPromptDismissed] = useState(() => {
+    try { return localStorage.getItem('opencord.notifyPromptDismissed') === '1'; } catch { return true; }
+  });
+  const [presence, setPresence] = useState(() => localStorage.getItem('opencord-presence') || 'online');
+  const [notifyMessages, setNotifyMessages] = useState(() => localStorage.getItem('opencord-notify-messages') !== 'false');
+  const [notifyCalls, setNotifyCalls] = useState(() => localStorage.getItem('opencord-notify-calls') !== 'false');
+  const [notifySounds, setNotifySounds] = useState(() => localStorage.getItem('opencord-notify-sounds') !== 'false');
+  const [uiSoundPreferences, setUiSoundPreferences] = useState<UiSoundPreferences>(loadUiSoundPreferences);
+  const [query, setQuery] = useState('');
+  const [callChatOpen, setCallChatOpen] = useState(() => localStorage.getItem(CALL_CHAT_SETTINGS.open) === 'true');
+  const [callChatWidth, setCallChatWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(CALL_CHAT_SETTINGS.width));
+    return Number.isFinite(saved) && saved >= 280 && saved <= 640 ? saved : 360;
+  });
+  const [callChatUnread, setCallChatUnread] = useState(0);
+  const [callChatResizing, setCallChatResizing] = useState(false);
+  const callChatVisible = callChatOpen && voiceCall.call.status !== 'idle';
+  const featureViewOpen = activeView !== 'chat' && voiceCall.call.status === 'idle';
+  const androidSurface = voiceCall.call.status !== 'idle' ? 'chat' : activeView !== 'chat' ? activeView : androidScreen;
+  const inboxDrawerOpen = inboxSheetModal && inboxOpen;
+  const detailsDrawerOpen = detailsModal && infoOpen && !callChatVisible && !featureViewOpen;
+  // Modal sheet behavior only applies while the panel is an overlay; on wide
+  // windows both panels stay docked and the conversation keeps its own focus flow.
+  useSheetFocus({ open: inboxDrawerOpen, modal: inboxSheetModal, onClose: () => setInboxOpen(false), panelRef: inboxPanelRef, triggerRef: inboxTriggerRef });
+  useSheetFocus({ open: detailsDrawerOpen, modal: detailsModal, onClose: () => setInfoOpen(false), panelRef: detailsPanelRef, triggerRef: detailsTriggerRef });
+  useSheetFocus({ open: isAndroidRuntime && androidDrawerOpen, modal: isAndroidRuntime && androidDrawerOpen, onClose: () => setAndroidDrawerOpen(false), panelRef: androidRailRef, triggerRef: androidMenuButtonRef });
+  const inboxDrag = useSheetDrag({ panelRef: inboxPanelRef, axis: 'x', sign: -1, onDismiss: () => setInboxOpen(false) });
+  const detailsDrag = useSheetDrag({ panelRef: detailsPanelRef, axis: detailsBottom ? 'y' : 'x', sign: 1, onDismiss: () => setInfoOpen(false) });
+  useEffect(() => { if (inboxDrawerOpen) inboxPanelRef.current?.style.removeProperty('--oc-drag'); }, [inboxDrawerOpen]);
+  useEffect(() => { if (detailsDrawerOpen) detailsPanelRef.current?.style.removeProperty('--oc-drag'); }, [detailsDrawerOpen]);
+  useEffect(() => {
+    if (!androidDrawerOpen && !messageMenu) return;
+    const onKeyDown = (event: { key: string }) => {
+      if (event.key !== 'Escape') return;
+      if (androidDrawerOpen) setAndroidDrawerOpen(false);
+      if (messageMenu) setMessageMenu(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [androidDrawerOpen, messageMenu]);
+  useEffect(() => () => { if (longPressRef.current !== null) window.clearTimeout(longPressRef.current); }, []);
+  const [clipboardImage, setClipboardImage] = useState<PendingClipboardImage | null>(null);
+  const [sendingClipboardImage, setSendingClipboardImage] = useState(false);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // The long placeholder ("… Ctrl+V вставит изображение") slips under the
+  // send button in narrow windows; fall back to the short text whenever the
+  // textarea is narrower than the full placeholder.
+  const [compactPlaceholder, setCompactPlaceholder] = useState(compactComposer);
+  useEffect(() => {
+    const textarea = inputRef.current;
+    if (!textarea || typeof ResizeObserver === 'undefined') { setCompactPlaceholder(compactComposer); return; }
+    const check = () => {
+      const style = window.getComputedStyle(textarea);
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context) return;
+      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const needed = context.measureText(t('composer.placeholder')).width;
+      const available = textarea.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
+      setCompactPlaceholder(compactComposer || available < needed + 4);
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(textarea);
+    return () => observer.disconnect();
+  }, [compactComposer, locale, conversationId, detailsModal, activeView]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const messageIdsRef = useRef<Set<string>>(new Set());
+  const readReportedRef = useRef<Set<string>>(new Set());
+  const pendingSendRef = useRef<{ key: string; clientId: string } | null>(null);
+  const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
+  const outboxRef = useRef<OutboxEntry[]>([]);
+  const outboxLoadedRef = useRef(false);
+  const outboxBusyRef = useRef(false);
+  const flushOutboxRef = useRef<() => void>(() => {});
+  const wsConnectedRef = useRef(wsConnected);
+  const messagesRef = useRef<Message[]>([]);
+  const reconcileActionsRef = useRef<() => void>(() => {});
+  const loadOlderHistoryRef = useRef<() => void>(() => {});
+  const loadFriendsRef = useRef<() => Promise<void>>(async () => {});
+  const [activeStickers, setActiveStickers] = useState<StickerOverlayItem[]>([]);
+  const [remotePhase, setRemotePhase] = useState<RemotePhase>('idle');
+  const [remoteGranted, setRemoteGranted] = useState<RemotePermissions | null>(null);
+  const [remoteIncoming, setRemoteIncoming] = useState<{ fromUserId: string; permissions: RemotePermissions } | null>(null);
+  const [remoteSelection, setRemoteSelection] = useState<RemotePermissions>({ view: false, mouse: false, keyboard: false, files: false });
+  const remoteSeqRef = useRef(0);
+  const remotePhaseRef = useRef<RemotePhase>('idle');
+  remotePhaseRef.current = remotePhase;
+  const remoteNoticeAtRef = useRef(0);
+  const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<void>) | null>(null);
+  const [incomingStickersAllowed, setIncomingStickersAllowed] = useState(() => localStorage.getItem('opencord.call.incomingStickers') !== 'false');
+  const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
+  const stickerRateRef = useRef<number[]>([]);
+  const peerRef = useRef<Peer | null>(peer);
+  const presenceSnapshotRef = useRef<Record<string, PresenceSnapshot>>({});
+  const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
+  const uiSoundPreferencesRef = useRef(uiSoundPreferences);
+  const callChatOpenRef = useRef(callChatOpen);
+  const callStatusRef = useRef(voiceCall.call.status);
+
+  useEffect(() => { peerRef.current = peer; }, [peer]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
+  useEffect(() => {
+    setMessages((current) => current.map((item) => ({ ...item, time: formatMessageTime(item.createdAt) })));
+  }, [locale]);
+  useEffect(() => {
+    const userId = authUser?.id;
+    if (!userId || !peer || !conversationId) return;
+    const cachePeer = peer;
+    const cacheConversationId = conversationId;
+    const cacheMessages = messages;
+    const timer = window.setTimeout(() => {
+      const cache: DirectConversation = {
+        conversationId: cacheConversationId,
+        peer: cachePeer,
+        messages: cacheMessages.filter((item) => !item.pending).map((item) => ({
+          id: item.id,
+          senderId: item.mine ? userId : cachePeer.id,
+          content: item.text,
+          createdAt: item.createdAt,
+          editedAt: item.editedAt ?? null,
+          deletedAt: item.deletedAt ?? null,
+          replyToMessageId: item.replyToMessageId ?? null,
+          replyToAuthor: item.replyToAuthor ?? null,
+          replyToContent: item.replyToContent ?? null,
+        })),
+      };
+      void invoke('local_history_save', { cache }).catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [authUser?.id, peer, conversationId, messages]);
+  useEffect(() => { notificationPrefsRef.current = { notifyMessages, presence, notifySounds }; }, [notifyMessages, presence, notifySounds]);
+  useEffect(() => { uiSoundPreferencesRef.current = uiSoundPreferences; }, [uiSoundPreferences]);
+  useEffect(() => {
+    const unlock = () => unlockUiSounds();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock);
+    return () => { window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); disposeUiSounds(); };
+  }, []);
+  useEffect(() => {
+    // «Входящие звонки» off also silences the existing call ringtone loop.
+    if (!notifyCalls && voiceCall.callSoundsEnabled) voiceCall.setCallSoundsEnabled(false);
+  }, [notifyCalls, voiceCall.callSoundsEnabled, voiceCall.setCallSoundsEnabled]);
+  useEffect(() => { wsConnectedRef.current = wsConnected; if (wsConnected) flushOutboxRef.current(); }, [wsConnected]);
+  useEffect(() => {
+    incomingStickersAllowedRef.current = incomingStickersAllowed;
+    try { localStorage.setItem('opencord.call.incomingStickers', String(incomingStickersAllowed)); } catch { /* session only */ }
+  }, [incomingStickersAllowed]);
+  useEffect(() => { if (voiceCall.call.status === 'idle') setActiveStickers([]); }, [voiceCall.call.status]);
+  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
+  useEffect(() => {
+    if (remotePhase === 'active-owner' && !voiceCall.screenSharing) {
+      void sendRemoteSignalRef.current?.('remote_stop', {});
+      void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {});
+      setRemotePhase('idle'); setRemoteGranted(null);
+      void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {});
+    }
+  }, [voiceCall.screenSharing, remotePhase, voiceCall.call.callId, conversationId, peer?.id]);
+  useEffect(() => {
+    if (!authUser) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<CallSignalEventPayload>('call-event', ({ payload }) => {
+      if (!active || payload.event !== 'call.signal') return;
+      if (!conversationId || payload.conversationId !== conversationId) return;
+      if (peerRef.current && payload.fromUserId !== peerRef.current.id) return;
+      if (payload.signalType === 'screen_state') {
+        // The owner reports share start/stop as a soft signal: the controller
+        // auto-stops when the shared screen disappears (call ends are handled
+        // by the call status effect and by the owner's remote_stop signal).
+        const sharing = (payload.payload as { sharing?: unknown } | null)?.sharing === true;
+        if (!sharing && (remotePhaseRef.current === 'active-controller' || remotePhaseRef.current === 'requesting')) {
+          if (payload.callId) void invoke('remote_input_call_ended', { callId: payload.callId }).catch(() => {});
+          setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+          logRemoteEvent('auto_stop', remoteGranted);
+          notifyRemoteThrottled('call.err.shareEnded');
+        }
+        return;
+      }
+      if (payload.signalType.startsWith('remote_')) {
+        void (async () => {
+          const envelope = payload.payload ?? {};
+          const body = typeof envelope.body === 'string' ? envelope.body : '';
+          const signature = typeof envelope.signature === 'string' ? envelope.signature : '';
+          if (!body || !signature) return;
+          const canonical = `opencord-remote-v1|${payload.callId}|${payload.conversationId}|${payload.fromUserId}|${payload.signalType}|${body}`;
+          const valid = await invoke<boolean>('remote_verify_peer_signal', { conversationId, payload: canonical, signature }).catch(() => false);
+          if (!valid) { notifyRemoteThrottled('call.err.remoteSignature'); return; }
+          let data: Record<string, unknown>;
+          try { data = JSON.parse(body) as Record<string, unknown>; } catch { return; }
+        if (payload.signalType === 'remote_request') {
+          if (isAndroidRuntime) {
+            void sendRemoteSignalRef.current?.('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
+            return;
+          }
+          if (callStatusRef.current !== 'connected') return;
+          const requested = data.permissions as Partial<RemotePermissions> | undefined;
+          if (!requested) return;
+          const permissions: RemotePermissions = { view: requested.view === true, mouse: requested.mouse === true, keyboard: requested.keyboard === true, files: requested.files === true };
+          if (!REMOTE_PERMISSIONS.some((key) => permissions[key])) return;
+          void invoke('remote_input_begin', { id: payload.callId, requesterId: payload.fromUserId, permissions }).catch(() => {});
+          setRemoteIncoming({ fromUserId: payload.fromUserId, permissions });
+          setRemoteSelection({ view: false, mouse: false, keyboard: false, files: false });
+        } else if (payload.signalType === 'remote_consent') {
+          if (isAndroidRuntime) return;
+          const raw = data.permissions as Partial<RemotePermissions> | undefined;
+          const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true };
+          if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) {
+            void invoke('remote_input_grant', { callId: payload.callId, permissions: granted }).then(() => { remoteSeqRef.current = 0; setRemotePhase('active-controller'); setRemoteGranted(granted); }).catch(() => { setRemotePhase('idle'); setRemoteGranted(null); });
+          } else { void invoke('remote_input_deny', { callId: payload.callId }).catch(() => {}); setRemotePhase('idle'); setRemoteGranted(null); }
+        } else if (payload.signalType === 'remote_stop') {
+          if (remotePhaseRef.current !== 'idle') logRemoteEvent('auto_stop', remoteGranted);
+          void invoke('remote_input_stop', { callId: payload.callId }).catch(() => {});
+          setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+        } else if (payload.signalType === 'remote_input_drop') {
+          // The owner dropped an input event (rate limit or rejected command);
+          // tell the controller once per burst instead of spamming.
+          notifyRemoteThrottled('remote.dropFeedback');
+        } else if (payload.signalType === 'remote_input') {
+          if (isAndroidRuntime) return;
+          const seq = typeof data.seq === 'number' ? data.seq : null;
+          const action = data.action as Record<string, unknown> | undefined;
+          const ignore = (reason: string) => {
+            void sendRemoteSignalRef.current?.('remote_input_drop', { reason });
+            void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {});
+          };
+          if (seq !== null && action) void invoke<boolean>('remote_input_execute', { callId: payload.callId, seq, action }).then((executed) => { if (!executed) ignore('rate'); }).catch((error) => {
+            const text = String(error);
+            if (text.includes('не по порядку')) ignore('sequence');
+            else if (text.includes('не разрешено')) ignore('permission');
+            else ignore('inactive');
+          });
+        }
+        })();
+        return;
+      }
+      if (payload.signalType !== 'sticker') return;
+      if (!incomingStickersAllowedRef.current) return;
+      const data = payload.payload;
+      const emoji = typeof data.emoji === 'string' && STICKER_CATALOG.includes(data.emoji) ? data.emoji : null;
+      if (!emoji) return;
+      const x = Math.min(0.92, Math.max(0.08, typeof data.x === 'number' ? data.x : 0.5));
+      const y = Math.min(0.92, Math.max(0.08, typeof data.y === 'number' ? data.y : 0.4));
+      const size = Math.min(80, Math.max(24, typeof data.size === 'number' ? data.size : 48));
+      const id = crypto.randomUUID();
+      setActiveStickers((current) => [...current.slice(-7), { id, emoji, x, y, size }]);
+      window.setTimeout(() => setActiveStickers((current) => current.filter((item) => item.id !== id)), 4000);
+    }).then((stop) => { if (active) unlisten = stop; else stop(); }).catch(() => {});
+    return () => { active = false; unlisten?.(); };
+  }, [authUser?.id, conversationId]);
+  useEffect(() => {
+    const retry = () => flushOutboxRef.current();
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retry);
+    return () => { window.removeEventListener('online', retry); window.removeEventListener('focus', retry); };
+  }, []);
+  useEffect(() => {
+    outboxLoadedRef.current = false;
+    if (!authUser) { outboxRef.current = []; setOutbox([]); return; }
+    let active = true;
+    invoke<OutboxEntry[]>('local_outbox_load')
+      .then((entries) => {
+        if (!active) return;
+        const valid = (entries ?? []).filter((entry) => entry && entry.clientId && entry.content && entry.conversationId);
+        outboxRef.current = valid;
+        outboxLoadedRef.current = true;
+        setOutbox(valid);
+        if (valid.length) setMessages((current) => mergeOutboxMessages(current, valid));
+        if (wsConnectedRef.current) flushOutboxRef.current();
+      })
+      .catch(() => { outboxLoadedRef.current = true; });
+    return () => { active = false; };
+  }, [authUser?.id]);
+  useEffect(() => {
+    if (!authUser || !outboxLoadedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void invoke('local_outbox_save', { entries: outbox }).catch(() => {});
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [outbox, authUser?.id]);
+  useEffect(() => {
+    if (!authUser || outbox.length === 0) return;
+    // While the app is open, keep retrying the local queue in the background.
+    const timer = window.setInterval(() => flushOutboxRef.current(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [authUser?.id, outbox.length]);
+  useEffect(() => { callChatOpenRef.current = callChatOpen; }, [callChatOpen]);
+  useEffect(() => {
+    callStatusRef.current = voiceCall.call.status;
+    if (voiceCall.call.status === 'idle') { setCallChatOpen(false); setCallChatUnread(0); }
+  }, [voiceCall.call.status]);
+  useEffect(() => { try { localStorage.setItem(CALL_CHAT_SETTINGS.width, String(callChatWidth)); } catch { /* Layout preference stays in memory. */ } }, [callChatWidth]);
+  useEffect(() => { try { localStorage.setItem(CALL_CHAT_SETTINGS.open, String(callChatOpen)); } catch { /* Layout preference stays in memory. */ } }, [callChatOpen]);
+  useEffect(() => () => { if (clipboardImage) URL.revokeObjectURL(clipboardImage.previewUrl); }, [clipboardImage]);
+
+  const playSound = (event: UiSoundEvent) => playUiSound(event, uiSoundPreferencesRef.current, notificationPrefsRef.current.notifySounds);
+  const setUiSoundCategory = (category: UiSoundCategory, value: boolean) => {
+    setUiSoundPreferences((current) => {
+      const next = { ...current, categories: { ...current.categories, [category]: value } };
+      saveUiSoundPreferences(next);
+      return next;
+    });
+  };
+  const setUiSoundVolume = (volume: number) => {
+    setUiSoundPreferences((current) => {
+      const next = { ...current, volume: Math.max(0, Math.min(1, volume)) };
+      saveUiSoundPreferences(next);
+      return next;
+    });
+  };
+
+  const loadAttachmentsForMessage = async (messageId: string) => {
+    try {
+      const attachments = await invoke<Attachment[]>('attachments_list', { messageId });
+      setAttachmentsByMessage((current) => ({ ...current, [messageId]: attachments }));
+      await Promise.all(attachments.filter((item) =>
+        (item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')) && item.sizeBytes <= 20 * 1024 * 1024
+      ).map(async (item) => {
+        if (attachmentPreviews[item.id]) return;
+        try {
+          const preview = await invoke<string>('attachments_preview', { attachmentId: item.id, mimeType: item.mimeType });
+          setAttachmentPreviews((current) => ({ ...current, [item.id]: preview }));
+        } catch {
+          // Large or unsupported media stays available as a regular downloadable file card.
+        }
+      }));
+    } catch (error) {
+      setMessagesError(String(error));
+    }
+  };
+
+  useEffect(() => {
+    const syncPush = () => { if (document.visibilityState === 'visible') void registerAndroidPush().catch((error) => console.warn('Push registration failed:', error)); };
+    document.addEventListener('visibilitychange', syncPush);
+    return () => document.removeEventListener('visibilitychange', syncPush);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    invoke<AuthUser | null>('auth_restore')
+      .then((user) => { if (active) { setAuthUser(user); if (user) { setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); void registerAndroidPush().catch((error) => console.warn('Push registration failed:', error)); } } })
+      .catch((error) => { if (active) setAuthError(String(error)); })
+      .finally(() => { if (active) setAuthLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!isAndroidRuntime || !authUser || !conversationId) return;
+    let active = true;
+    const consumePushTarget = async () => {
+      const target = window.OpenCordPush?.getPendingConversationId?.().trim();
+      if (!target || pushOpenInFlightRef.current) return;
+      if (target === conversationId) {
+        window.OpenCordPush?.clearPendingConversationId?.();
+        setActiveView('chat');
+        setAndroidScreen('chat');
+        setAndroidDrawerOpen(false);
+        setPreferencesOpen(false);
+        return;
+      }
+      pushOpenInFlightRef.current = true;
+      setMessagesLoading(true);
+      setMessagesError('');
+      try {
+        const conversation = await invoke<DirectConversation>('messages_conversation', { conversationId: target });
+        if (!active) return;
+        const mapped = conversation.messages.map((item) => ({
+          id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
+          mine: item.senderId === authUser.id, createdAt: item.createdAt,
+          editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
+          replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+        }));
+        setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
+        setConversationId(conversation.conversationId);
+        messageIdsRef.current = new Set(mapped.map((item) => item.id));
+        setMessages(mapped);
+        setHasMoreHistory(conversation.messages.length >= 50);
+        setAttachmentsByMessage({});
+        setAttachmentPreviews({});
+        setActiveView('chat');
+        setAndroidScreen('chat');
+        setAndroidDrawerOpen(false);
+        setPreferencesOpen(false);
+        void invoke('local_history_save', { cache: conversation }).catch(() => {});
+        window.OpenCordPush?.clearPendingConversationId?.();
+        await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
+      } catch (error) {
+        if (active) setMessagesError(String(error));
+        // Keep the pending target so opening can be retried after connectivity returns.
+      } finally {
+        pushOpenInFlightRef.current = false;
+        if (active) setMessagesLoading(false);
+      }
+    };
+    void consumePushTarget();
+    const onResume = () => { if (document.visibilityState === 'visible') void consumePushTarget(); };
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
+    };
+  }, [authUser?.id, conversationId, isAndroidRuntime]);
+
+  useEffect(() => {
+    if (!authUser) {
+      setMessages([]);
+      setPeer(null);
+      setConversationId(null);
+      messageIdsRef.current.clear();
+      readReportedRef.current.clear();
+      return;
+    }
+    let active = true;
+    setMessagesLoading(true);
+    setMessagesError('');
+    invoke<DirectConversation>('messages_direct')
+      .then(async (conversation) => {
+        if (!active) return;
+        setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
+        setConversationId(conversation.conversationId);
+        const mapped = conversation.messages.map((item) => ({
+          id: item.id,
+          text: item.content,
+          time: formatMessageTime(item.createdAt),
+          mine: item.senderId === authUser.id,
+          createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId, replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+        }));
+        messageIdsRef.current = new Set(mapped.map((item) => item.id));
+        setMessages(mapped);
+        setHasMoreHistory(conversation.messages.length >= 50);
+        void invoke('local_history_save', { cache: conversation }).catch(() => {});
+        setMessages((current) => mergeOutboxMessages(current, outboxRef.current));
+        void Promise.all(mapped.map(async (message) => {
+          try {
+            const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
+            const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
+            setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions, receipts } : item));
+          } catch { /* Older servers may not expose message actions yet. */ }
+        }));
+        const focused = document.visibilityState === 'visible' && document.hasFocus();
+        void Promise.all(mapped.filter((message) => !message.mine).map(async (message) => {
+          try {
+            await invoke('messages_mark_delivered', { messageId: message.id });
+            if (focused) { await invoke('messages_mark_read', { messageId: message.id }); readReportedRef.current.add(message.id); }
+          } catch { /* Receipt updates retry on focus or history refresh. */ }
+        }));
+        setAttachmentsByMessage({});
+        setAttachmentPreviews({});
+        await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
+      })
+      .catch(async (error) => {
+        if (!active) return;
+        // Server is unreachable: fall back to the last locally cached copy of
+        // this conversation (attachments/receipts will refresh after reconnect).
+        try {
+          const cached = await invoke<DirectConversation | null>('local_history_load');
+          if (!active) return;
+          if (!cached) { setMessagesError(String(error)); return; }
+          setPeer({ ...cached.peer, ...(presenceSnapshotRef.current[cached.peer.id] ?? {}), status: presenceSnapshotRef.current[cached.peer.id]?.status ?? cached.peer.status });
+          setConversationId(cached.conversationId);
+          const mapped = cached.messages.map((item) => ({
+            id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
+            mine: item.senderId === authUser.id, createdAt: item.createdAt,
+            editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
+            replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+          }));
+          messageIdsRef.current = new Set(mapped.map((item) => item.id));
+          setMessages(mapped);
+          setHasMoreHistory(cached.messages.length >= 50);
+          setMessagesError('');
+        } catch { if (active) setMessagesError(String(error)); }
+      })
+      .finally(() => { if (active) setMessagesLoading(false); });
+    return () => { active = false; };
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (!authUser) {
+      presenceSnapshotRef.current = {};
+      setWsConnected(false);
+      void invoke('ws_stop').catch(() => {});
+      return;
+    }
+
+    let active = true;
+    let unlistenMessage: (() => void) | undefined;
+    let unlistenStatus: (() => void) | undefined;
+    let unlistenPresence: (() => void) | undefined;
+    let unlistenMessageActions: (() => void) | undefined;
+    let unlistenFriends: (() => void) | undefined;
+
+    const refreshHistory = async () => {
+      try {
+        const history = await invoke<ApiMessage[]>('messages_history', { before: null, conversationId });
+        if (!active) return;
+        const incoming = history.filter((item) => !messageIdsRef.current.has(item.id));
+        history.forEach((item) => messageIdsRef.current.add(item.id));
+        setMessages((current) => {
+          const byId = new Map<string, Message>(current.map((item) => [item.id, item]));
+          for (const item of history) {
+            const previous = byId.get(item.id);
+            const incomingIsUndecryptable =
+              item.content === '🔒 Не удалось расшифровать сообщение' ||
+              item.content.startsWith('OCE2E1:') ||
+              item.content.startsWith('OCMDE1:') || item.content.startsWith('OCMDE2:');
+            const previousHasPlaintext = !!previous &&
+              previous.text.length > 0 &&
+              previous.text !== '🔒 Не удалось расшифровать сообщение' &&
+              !previous.text.startsWith('OCE2E1:') &&
+              !previous.text.startsWith('OCMDE1:') && !previous.text.startsWith('OCMDE2:');
+            const preservePlaintext = previousHasPlaintext && incomingIsUndecryptable &&
+              !item.deletedAt && previous.editedAt === item.editedAt;
+
+            byId.set(item.id, {
+              id: item.id,
+              text: preservePlaintext ? previous!.text : item.content,
+              time: formatMessageTime(item.createdAt),
+              mine: item.senderId === authUser.id,
+              createdAt: item.createdAt,
+              editedAt: item.editedAt,
+              deletedAt: item.deletedAt,
+              replyToMessageId: item.replyToMessageId,
+              replyToAuthor: item.replyToAuthor,
+              replyToContent: item.replyToContent,
+              reactions: previous?.reactions ?? [],
+              receipts: previous?.receipts ?? [],
+            });
+          }
+          return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        });
+        await Promise.all(incoming.filter((item) => item.content.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
+      } catch (error) {
+        if (active) setMessagesError(String(error));
+      }
+    };
+
+  const loadOlderHistory = async () => {
+    if (historyLoading) return;
+    const oldest = messagesRef.current.filter((item) => !item.pending).reduce<string | null>((min, item) => min === null || item.createdAt < min ? item.createdAt : min, null);
+    if (!oldest) { setHasMoreHistory(false); return; }
+    setHistoryLoading(true);
+    try {
+      const older = await invoke<ApiMessage[]>('messages_history', { before: oldest, conversationId });
+      if (!older.length) { setHasMoreHistory(false); return; }
+      const mapped = older.filter((item) => !messageIdsRef.current.has(item.id)).map((item) => ({
+        id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
+        mine: item.senderId === authUser.id, createdAt: item.createdAt,
+        editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
+        replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+      }));
+      mapped.forEach((item) => messageIdsRef.current.add(item.id));
+      if (mapped.length) setMessages((current) => [...mapped, ...current].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+      setHasMoreHistory(older.length >= 50);
+      void Promise.all(mapped.map(async (message) => {
+        try {
+          const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
+          const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
+          setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions, receipts } : item));
+        } catch { /* Older servers may not expose message actions yet. */ }
+      }));
+    } catch (error) {
+      setMessagesError(String(error));
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  loadOlderHistoryRef.current = () => { void loadOlderHistory(); };
+
+  const refreshPresence = async () => {
+      try {
+        const snapshot = await invoke<PresenceSnapshot[]>('presence_list');
+        if (!active) return;
+        for (const item of snapshot) presenceSnapshotRef.current[item.userId] = item;
+        const currentPeer = peerRef.current;
+        if (currentPeer) {
+          const presenceItem = presenceSnapshotRef.current[currentPeer.id];
+          if (presenceItem) setPeer((current) => current && current.id === currentPeer.id ? { ...current, status: presenceItem.status, lastSeenAt: presenceItem.lastSeenAt ?? null } : current);
+        }
+      } catch (error) {
+        if (active) console.warn('Presence reconciliation failed:', error);
+      }
+    };
+
+    const setup = async () => {
+      unlistenMessage = await listen<MessageCreatedEvent>('message-created', (event) => {
+        const payload = event.payload;
+        if (!active) return;
+        if (payload.event === 'message.updated' || payload.event === 'message.deleted') {
+          setMessages((current) => current.map((item) => item.id === payload.message.id ? { ...item, text: payload.message.content, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId ?? item.replyToMessageId, replyToAuthor: payload.message.replyToAuthor ?? item.replyToAuthor, replyToContent: payload.message.replyToContent ?? item.replyToContent } : item));
+          if (payload.event === 'message.deleted') setAttachmentsByMessage((current) => { const next = { ...current }; delete next[payload.message.id]; return next; });
+          return;
+        }
+        if (payload.event !== 'message.created' || messageIdsRef.current.has(payload.message.id)) return;
+
+        messageIdsRef.current.add(payload.message.id);
+        if (payload.message.senderId !== authUser.id && callStatusRef.current !== 'idle' && !callChatOpenRef.current) {
+          setCallChatUnread((count) => Math.min(999, count + 1));
+        }
+        if (payload.message.senderId !== authUser.id && notificationPrefsRef.current.notifyMessages && notificationPrefsRef.current.presence !== 'busy') {
+          const currentPeer = peerRef.current;
+          const senderName = currentPeer?.displayName || currentPeer?.username || t('toast.newMessage');
+          const preview = payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : payload.message.content;
+          setNotifications((current) => [{
+            id: payload.message.id,
+            conversationId: payload.conversationId,
+            senderName,
+            preview: preview.slice(0, 120),
+            createdAt: payload.message.createdAt,
+            read: false,
+          }, ...current].slice(0, 30));
+          announce(t('inbox.newMessage', { name: currentPeer?.displayName || currentPeer?.username || t('toast.newMessage') }));
+        }
+        setMessages((current) => [...current, {
+          id: payload.message.id,
+          text: payload.message.content,
+          time: formatMessageTime(payload.message.createdAt),
+          mine: payload.message.senderId === authUser.id,
+          createdAt: payload.message.createdAt, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId, replyToAuthor: payload.message.replyToAuthor, replyToContent: payload.message.replyToContent, reactions: [], receipts: [],
+        }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+        if (payload.message.senderId !== authUser.id) {
+          playSound(document.visibilityState === 'visible' && document.hasFocus() ? 'messageIncoming' : 'notification');
+          void invoke('messages_mark_delivered', { messageId: payload.message.id }).then(() => {
+            if (document.visibilityState === 'visible' && document.hasFocus()) {
+              return invoke('messages_mark_read', { messageId: payload.message.id }).then(() => { readReportedRef.current.add(payload.message.id); });
+            }
+            return undefined;
+          }).catch(() => {});
+        }
+        if (payload.message.content.startsWith('📎 ')) void loadAttachmentsForMessage(payload.message.id);
+      });
+
+      unlistenMessageActions = await listen<MessageActionEvent>('message-action-event', (event) => {
+        if (!active) return;
+        const action = event.payload;
+        if (action.event === 'message.reaction_added' && action.userId && action.emoji) {
+          setMessages((current) => current.map((item) => item.id === action.messageId
+            ? { ...item, reactions: [...item.reactions.filter((reaction) => !(reaction.userId === action.userId && reaction.emoji === action.emoji)), { userId: action.userId!, emoji: action.emoji!, createdAt: action.createdAt || new Date().toISOString() }] }
+            : item));
+        } else if (action.event === 'message.reaction_removed' && action.userId && action.emoji) {
+          setMessages((current) => current.map((item) => item.id === action.messageId
+            ? { ...item, reactions: item.reactions.filter((reaction) => !(reaction.userId === action.userId && reaction.emoji === action.emoji)) }
+            : item));
+        } else if (action.event === 'message.receipt_updated' && action.recipientId) {
+          setMessages((current) => current.map((item) => item.id === action.messageId
+            ? { ...item, receipts: [...item.receipts.filter((receipt) => receipt.recipientId !== action.recipientId), { recipientId: action.recipientId!, deliveredAt: action.deliveredAt, readAt: action.readAt }] }
+            : item));
+        }
+      });
+
+      unlistenPresence = await listen<PresenceUpdatedEvent>('presence-updated', (event) => {
+        const currentPeer = peerRef.current;
+        if (!active) return;
+        presenceSnapshotRef.current[event.payload.userId] = { userId: event.payload.userId, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null };
+        if (!currentPeer || event.payload.userId !== currentPeer.id) return;
+        setPeer((current) => current ? { ...current, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null } : current);
+      });
+
+      unlistenFriends = await listen<{ kind: string; fromUserId: string }>('friends-changed', (event) => {
+        if (!active) return;
+        void loadFriendsRef.current();
+        if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) announce(t('friends.incomingToast'));
+      });
+
+      unlistenStatus = await listen<string>('ws-status', (event) => {
+        if (!active) return;
+        const connected = event.payload === 'connected';
+        setWsConnected(connected);
+        if (connected) { void refreshHistory(); void refreshPresence(); reconcileActionsRef.current(); }
+      });
+
+      if (active) {
+        try {
+          await invoke('ws_start');
+        } catch (error) {
+          setMessagesError(String(error));
+        }
+      }
+    };
+
+    void setup();
+
+    return () => {
+      active = false;
+      unlistenMessage?.();
+      unlistenStatus?.();
+      unlistenPresence?.();
+      unlistenMessageActions?.();
+      unlistenFriends?.();
+      void invoke('ws_stop').catch(() => {});
+    };
+  }, [authUser?.id]);
+
+  // Initial history arrives asynchronously after the peer/conversation is
+  // selected. Scroll after React has committed the messages and the WebView
+  // has measured their bubbles, otherwise Android can remain at scrollTop=0.
+  useEffect(() => {
+    if (messagesLoading || !messages.length) return;
+    let firstFrame = 0;
+    let secondFrame = 0;
+    firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        const element = scrollRef.current;
+        if (element) element.scrollTo({ top: element.scrollHeight, behavior: 'auto' });
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
+    };
+  }, [messagesLoading, conversationId, peer?.id, messages.length, callChatOpen]);
+
+  useEffect(() => {
+    if (messagesError.includes('Сессия истекла')) setAuthUser(null);
+  }, [messagesError]);
+
+  // A message is "read" only while the window is visible and focused. Pending
+  // incoming messages are acknowledged when the user returns to the window.
+  useEffect(() => {
+    if (!authUser) return;
+    const flushRead = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      for (const message of messages) {
+        if (message.mine || message.deletedAt || readReportedRef.current.has(message.id)) continue;
+        readReportedRef.current.add(message.id);
+        void invoke('messages_mark_read', { messageId: message.id }).catch(() => { readReportedRef.current.delete(message.id); });
+      }
+    };
+    window.addEventListener('focus', flushRead);
+    document.addEventListener('visibilitychange', flushRead);
+    return () => {
+      window.removeEventListener('focus', flushRead);
+      document.removeEventListener('visibilitychange', flushRead);
+    };
+  }, [messages, authUser?.id]);
+
+  const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (authBusy) return;
+    if (authMode === 'register' && !displayNameDraft.trim()) { setAuthError(t('auth.displayNameRequired')); return; }
+    if (authMode === 'recover' && (!recoveryCode.trim() || password.length < 12)) { setAuthError(t('auth.recoverRequirements')); return; }
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      if (authMode === 'recover') {
+        await invoke('auth_recover', { username, code: recoveryCode, newPassword: password });
+        setAuthMode('login'); setRecoveryCode(''); setPassword(''); setAuthError(t('auth.recoverDone'));
+        return;
+      }
+      const user = authMode === 'register'
+        ? await invoke<AuthUser>('auth_register', { username, password, displayName: displayNameDraft.trim() })
+        : await invoke<AuthUser>('auth_login', { username, password });
+      setAuthUser(user); setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); void registerAndroidPush().catch((error) => console.warn('Push registration failed:', error));
+      setPassword(''); setDisplayNameDraft('');
+    } catch (error) { setAuthError(String(error)); } finally { setAuthBusy(false); }
+  };
+  const signOut = async () => {
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      if (isAndroidRuntime) { try { await unregisterAndroidPush(); } catch (error) { console.warn('Push unregister failed:', error); } }
+      await invoke('auth_logout');
+      setAuthUser(null);
+      setPassword('');
+      setClipboardImage(null);
+      setEmojiPickerOpen(false);
+    } catch (error) {
+      setAuthError(String(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrowLoading')}</span><h1>OpenCord<span>.</span></h1><p>{t('auth.checking')}</p><div className="auth-loader" /></div></main>;
+  if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><form className="auth-card" onSubmit={submitLogin}>
+    <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrow')}</span>
+    <h1>{t(('auth.heading.' + authMode + '.lead') as MessageKey)} <em>{t(('auth.heading.' + authMode + '.em') as MessageKey)}</em></h1><p>{t(authMode === 'recover' ? 'auth.recoverSubtitle' : authMode === 'register' ? 'auth.registerSubtitle' : 'auth.subtitle')}</p>
+    {authMode === 'register' && <label className="auth-field"><span>{t('auth.label.displayName')}</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>{t('auth.label.username')}</span><input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={64} /></label>
+    {authMode === 'recover' && <label className="auth-field"><span>{t('auth.label.recoveryCode')}</span><input value={recoveryCode} onChange={(event) => setRecoveryCode(event.target.value)} placeholder={t('auth.recoveryCodePlaceholder')} required maxLength={32} /></label>}<label className="auth-field"><span>{t('auth.label.password')}</span><input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t(authMode === 'login' ? 'auth.passwordPlaceholder' : 'auth.passwordNewPlaceholder')} required /></label>
+    {authError && <div className="auth-error" role="alert">{localizeError(authError)}</div>}
+    <button className="auth-submit" type="submit" disabled={authBusy || !username.trim() || !password}>{authBusy ? t(authMode === 'recover' ? 'auth.recovering' : authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'recover' ? 'auth.recover' : authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
+    {authMode === 'login' && <button type="button" className="auth-switch" onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
+  </form></main>;
+
+  const announce = (text: string) => { const localized = localizeCallError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); if (text.includes('Сессия истекла') || localized.includes('Session expired')) setAuthUser(null); };
+  const changePresence = async (value: string) => {
+    const serverStatus = value === 'busy' ? 'dnd' : value === 'offline' ? 'offline' : 'online';
+    try { await invoke('presence_set', { status: serverStatus });
+      setPresence(value); localStorage.setItem('opencord-presence', value);
+      if (authUser) setAuthUser({ ...authUser, status: serverStatus });
+      announce(t('toast.statusSynced', { status: t(value === 'online' ? 'presence.online' : value === 'busy' ? 'presence.busy' : 'presence.invisible') }));
+    } catch (error) { announce(t('toast.statusFailed', { error: String(error) })); }
+  };
+  const updateNotification = (key: 'messages' | 'calls' | 'sounds', value: boolean) => {
+    if (key === 'messages') { setNotifyMessages(value); localStorage.setItem('opencord-notify-messages', String(value)); }
+    if (key === 'calls') { setNotifyCalls(value); localStorage.setItem('opencord-notify-calls', String(value)); }
+    if (key === 'sounds') { setNotifySounds(value); localStorage.setItem('opencord-notify-sounds', String(value)); }
+  };
+  const flushOutbox = async () => {
+    if (!authUser || !wsConnectedRef.current || outboxBusyRef.current || outboxRef.current.length === 0) return;
+    outboxBusyRef.current = true;
+    try {
+      for (const entry of [...outboxRef.current]) {
+        try {
+          const sent = await invoke<ApiMessage>('messages_send', { conversationId: entry.conversationId, content: entry.content, replyToMessageId: entry.replyToMessageId ?? null, clientId: entry.clientId });
+          messageIdsRef.current.delete(entry.clientId);
+          messageIdsRef.current.add(sent.id);
+          setMessages((current) => {
+            const withoutPending = current.filter((item) => item.id !== entry.clientId);
+            if (withoutPending.some((item) => item.id === sent.id)) return withoutPending;
+            return [...withoutPending, { id: sent.id, text: sent.content, time: formatMessageTime(sent.createdAt), mine: true, createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: sent.replyToAuthor, replyToContent: sent.replyToContent, reactions: [], receipts: [] }].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          });
+          const remaining = outboxRef.current.filter((item) => item.clientId !== entry.clientId);
+          outboxRef.current = remaining;
+          setOutbox(remaining);
+        } catch (error) {
+          if (!isOfflineError(error)) setMessagesError(String(error));
+          break;
+        }
+      }
+    } finally { outboxBusyRef.current = false; }
+  };
+  flushOutboxRef.current = () => { void flushOutbox(); };
+  const reconcileMessageActions = async () => {
+    const current = messagesRef.current.filter((message) => !message.pending && !message.deletedAt);
+    await Promise.all(current.map(async (message) => {
+      try {
+        const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
+        const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
+        setMessages((list) => list.map((item) => item.id === message.id ? { ...item, reactions, receipts: message.mine ? receipts : item.receipts } : item));
+      } catch { /* Older servers or transient errors: keep the current projection. */ }
+    }));
+  };
+  reconcileActionsRef.current = () => { void reconcileMessageActions(); };
+  const notifyRemoteThrottled = (key: 'remote.dropFeedback' | 'call.err.shareEnded' | 'call.err.remoteExpired' | 'call.err.remoteSignature' | 'call.err.signalRateLimited') => {
+    const now = Date.now();
+    if (now - remoteNoticeAtRef.current < 4000) return;
+    remoteNoticeAtRef.current = now;
+    announce(t(key));
+  };
+  const logRemoteEvent = (event: string, permissions?: RemotePermissions | null) => {
+    void invoke('remote_control_log', { event, peerId: peer?.id ?? '', permissions: permissions ? REMOTE_PERMISSIONS.filter((key) => permissions[key]) : [] }).catch(() => {});
+  };
+  const sendRemoteSignal = async (signalType: string, remotePayload: Record<string, unknown>) => {
+    if (!voiceCall.call.callId || !peer?.id || !conversationId || !authUser) return;
+    try {
+      if (signalType.startsWith('remote_')) {
+        const body = JSON.stringify(remotePayload);
+        const canonical = `opencord-remote-v1|${voiceCall.call.callId}|${conversationId}|${authUser.id}|${signalType}|${body}`;
+        const signature = await invoke<string>('remote_sign_signal', { payload: canonical });
+        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: { body, signature } });
+      } else {
+        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: remotePayload });
+      }
+    } catch (error) {
+      const text = String(error);
+      if (text.includes('Слишком много')) notifyRemoteThrottled('call.err.signalRateLimited');
+      else announce(localizeCallError(text));
+    }
+  };
+  sendRemoteSignalRef.current = sendRemoteSignal;
+  const requestRemoteControl = async () => {
+    if (isAndroidRuntime) return;
+    if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle' || !voiceCall.call.callId) return;
+    const permissions: RemotePermissions = { view: true, mouse: true, keyboard: true, files: true };
+    try {
+      await invoke('remote_input_begin', { id: voiceCall.call.callId, requesterId: authUser.id, permissions });
+      await sendRemoteSignal('remote_request', { permissions });
+      setRemotePhase('requesting');
+      logRemoteEvent('request', permissions);
+    } catch (error) { announce(localizeError(String(error))); }
+  };
+  const grantRemoteControl = async () => {
+    if (isAndroidRuntime) return;
+    if (!remoteIncoming || !REMOTE_PERMISSIONS.some((key) => remoteSelection[key])) return;
+    try {
+      await invoke('remote_input_grant', { callId: voiceCall.call.callId, permissions: remoteSelection });
+      await sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
+      setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
+      logRemoteEvent('consent_granted', remoteSelection);
+    } catch (error) { announce(localizeError(String(error))); }
+  };
+  const denyRemoteControl = async () => {
+    if (!remoteIncoming) return;
+    try { await invoke('remote_input_deny', { callId: voiceCall.call.callId }); } catch { /* session may already be gone */ }
+    await sendRemoteSignal('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
+    setRemoteIncoming(null);
+    logRemoteEvent('consent_denied', null);
+  };
+  const stopRemoteControl = async () => {
+    if (remotePhase !== 'idle' || remoteIncoming) { await sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
+    try { await invoke('remote_input_stop', { callId: voiceCall.call.callId }); } catch { /* no active Tauri session */ }
+    setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+  };
+  const sendRemoteInput = (action: Record<string, unknown>) => {
+    if (isAndroidRuntime) return;
+    if (remotePhase !== 'active-controller' || !voiceCall.call.callId) return;
+    if (!(action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse)) return;
+    const seq = remoteSeqRef.current; remoteSeqRef.current += 1;
+    void sendRemoteSignal('remote_input', { seq, action });
+  };
+  const openAudit = async () => {
+    setAuditOpen(true); setAuditLoading(true); setAuditError('');
+    try { setAuditEntries(await invoke<RemoteAuditEntry[]>('remote_audit_list')); }
+    catch (error) { setAuditError(localizeError(String(error))); }
+    finally { setAuditLoading(false); }
+  };
+  const generateRecoveryCodes = async () => {
+    setRecoveryBusy(true); setRecoveryError('');
+    try { setRecoveryCodes(await invoke<string[]>('recovery_codes_generate')); }
+    catch (error) { setRecoveryError(localizeError(String(error))); }
+    finally { setRecoveryBusy(false); }
+  };
+  const changePassword = async () => {
+    if (passwordNew.length < 8) { setPasswordError(t('password.tooShort')); return; }
+    setPasswordSaving(true); setPasswordError(''); setPasswordDone(false);
+    try { await invoke('password_change', { currentPassword: passwordCurrent, newPassword: passwordNew }); setPasswordCurrent(''); setPasswordNew(''); setPasswordDone(true); }
+    catch (error) { setPasswordError(localizeError(String(error))); }
+    finally { setPasswordSaving(false); }
+  };
+  const uploadBanner = async () => {
+    setBannerUploading(true); setProfileError('');
+    try {
+      let uploaded: boolean;
+      if (isAndroidRuntime) {
+        const selected = await pickAndroidImage(4 * 1024 * 1024);
+        if (!selected) return;
+        uploaded = await invoke<boolean>('profile_banner_upload_bytes', selected);
+      } else {
+        uploaded = await invoke<boolean>('profile_banner_upload');
+      }
+      if (uploaded && authUser) { const url = await invoke<string | null>('profile_banner_get', { userId: authUser.id }); setOwnBannerUrl(url); }
+    }
+    catch (error) { setProfileError(localizeError(String(error))); }
+    finally { setBannerUploading(false); }
+  };
+  const uploadAvatar = async () => {
+    setAvatarUploading(true); setProfileError('');
+    try {
+      let uploaded: boolean;
+      if (isAndroidRuntime) {
+        const selected = await pickAndroidImage(2 * 1024 * 1024);
+        if (!selected) return;
+        uploaded = await invoke<boolean>('profile_avatar_upload_bytes', selected);
+      } else {
+        uploaded = await invoke<boolean>('profile_avatar_upload');
+      }
+      if (uploaded && authUser) { const url = await invoke<string | null>('profile_avatar_get', { userId: authUser.id }); setOwnAvatarUrl(url); }
+    }
+    catch (error) { setProfileError(localizeError(String(error))); }
+    finally { setAvatarUploading(false); }
+  };
+  const saveProfile = async () => {
+    if (!authUser) return;
+    const name = profileDraft.trim();
+    const bio = profileBioDraft.trim();
+    const privacyChanged = showBioDraft !== (authUser.showBio ?? true) || showAvatarDraft !== (authUser.showAvatar ?? true) || showBannerDraft !== (authUser.showBanner ?? true) || showLastSeenDraft !== (authUser.showLastSeen ?? true);
+    if (!name || (name === authUser.displayName && bio === (authUser.bio ?? '') && !privacyChanged)) return;
+    setProfileSaving(true); setProfileError('');
+    try { const updated = await invoke<NonNullable<typeof authUser>>('profile_update', { displayName: name, bio, showBio: showBioDraft, showAvatar: showAvatarDraft, showBanner: showBannerDraft, showLastSeen: showLastSeenDraft }); setAuthUser(updated); setProfileDraft(updated.displayName); setProfileBioDraft(updated.bio ?? ''); setShowBioDraft(updated.showBio ?? true); setShowAvatarDraft(updated.showAvatar ?? true); setShowBannerDraft(updated.showBanner ?? true); setShowLastSeenDraft(updated.showLastSeen ?? true); }
+    catch (error) { setProfileError(localizeError(String(error))); }
+    finally { setProfileSaving(false); }
+  };
+  const loadFriends = async () => {
+    setFriendsError('');
+    try { setFriendsOverview(await invoke<FriendsOverview>('friends_overview')); }
+    catch (error) { setFriendsError(localizeError(String(error))); }
+  };
+  loadFriendsRef.current = loadFriends;
+  const openFriends = async () => {
+    setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
+    setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
+    await loadFriends(); setFriendsLoading(false);
+  };
+  const searchFriends = async () => {
+    const query = friendsQuery.trim(); if (!query) return;
+    setFriendsLoading(true); setFriendsError('');
+    try { setFriendsResults(await invoke<FriendUser[]>('friends_search', { query })); }
+    catch (error) { setFriendsError(localizeError(String(error))); }
+    finally { setFriendsLoading(false); }
+  };
+  const friendAction = async (command: string, userId: string) => {
+    setFriendsError('');
+    try { await invoke(command, { userId }); await loadFriends(); if (command === 'friends_request' || command === 'friends_block') setFriendsResults((current) => current.filter((item) => item.id !== userId)); }
+    catch (error) { setFriendsError(localizeError(String(error))); }
+  };
+  const openPeerProfile = async () => {
+    if (!peer?.id) return;
+    setPeerProfileError(''); setPeerProfile({ id: peer.id, username: peer.username, displayName: peerName, status: peer.status, bio: '', lastSeenAt: peer.lastSeenAt ?? null });
+    try { const profile = await invoke<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null }>('profile_get', { userId: peer.id }); setPeerProfile(profile); }
+    catch (error) { setPeerProfileError(localizeError(String(error))); }
+  };
+  const sendSticker = (emoji: string) => {
+    if (voiceCall.call.status !== 'connected' || !peer?.id || !conversationId || !voiceCall.call.callId) return;
+    const now = Date.now();
+    stickerRateRef.current = stickerRateRef.current.filter((time) => now - time < 10_000);
+    if (stickerRateRef.current.length >= 5) { announce(t('stickers.rateLimited')); return; }
+    stickerRateRef.current.push(now);
+    const payload = { emoji, x: 0.25 + Math.random() * 0.5, y: 0.2 + Math.random() * 0.45, size: 48, durationMs: 4000, nonce: crypto.randomUUID() };
+    void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType: 'sticker', payload })
+      .catch((error) => announce(String(error)));
+  };
+  const send = async () => {
+    if (sending || sendingClipboardImage || uploading) return;
+    const text = draft.trim();
+    if (!text && clipboardImage) { await sendClipboardImage(); return; }
+    if (!text || !conversationId) return;
+    setSending(true);
+    setMessagesError('');
+    const replyId = replyTarget?.id ?? null;
+    const sendKey = `${conversationId}|${replyId ?? ''}|${text}`;
+    // Reuse the same idempotency key when the user retries the same logical
+    // send after a network/API error, so the server cannot create a duplicate.
+    if (!pendingSendRef.current || pendingSendRef.current.key !== sendKey) {
+      pendingSendRef.current = { key: sendKey, clientId: crypto.randomUUID() };
+    }
+    const clientId = pendingSendRef.current.clientId;
+    try {
+      const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyId, clientId });
+      messageIdsRef.current.add(sent.id);
+      setMessages((items) => items.some((item) => item.id === sent.id) ? items : [...items, {
+        id: sent.id,
+        text: sent.content,
+        time: formatMessageTime(sent.createdAt),
+        mine: true,
+        createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: replyTarget ? (replyTarget.mine ? authUser.displayName : peerName) : null, replyToContent: replyTarget ? messagePreview(replyTarget) : null, reactions: [], receipts: [],
+      }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+      setDraft('');
+      setReplyTarget(null);
+      pendingSendRef.current = null;
+      playSound('messageOutgoing');
+      requestAnimationFrame(() => { inputRef.current?.focus(); });
+    } catch (error) {
+      if (isOfflineError(error)) {
+        // Offline queue: persist the logical message keyed by clientId and show
+        // it as pending; it will be retried idempotently after reconnect.
+        const entry: OutboxEntry = {
+          clientId, conversationId, content: text, replyToMessageId: replyId,
+          replyToAuthor: replyId ? (replyTarget ? (replyTarget.mine ? authUser.displayName : peerName) : null) : null,
+          replyToContent: replyId ? (replyTarget ? messagePreview(replyTarget) : null) : null,
+          createdAt: new Date().toISOString(),
+        };
+        const next = [...outboxRef.current.filter((item) => item.clientId !== clientId), entry];
+        outboxRef.current = next;
+        setOutbox(next);
+        messageIdsRef.current.add(clientId);
+        setMessages((current) => mergeOutboxMessages(current, [entry]));
+        setDraft(''); setReplyTarget(null); pendingSendRef.current = null;
+      } else {
+        playSound('sendError');
+        setMessagesError(String(error));
+        announce(String(error));
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+  const saveEdit = async () => {
+    if (!editingMessageId || !editingDraft.trim()) return;
+    try {
+      const updated = await invoke<ApiMessage>('messages_edit', { messageId: editingMessageId, content: editingDraft });
+      setMessages((current) => current.map((item) => item.id === updated.id ? { ...item, text: updated.content, editedAt: updated.editedAt } : item));
+      setEditingMessageId(null); setEditingDraft(''); announce(t('toast.messageEdited'));
+    } catch (error) { announce(String(error)); }
+  };
+  const deleteMessage = async (messageId: string) => {
+
+    try {
+      const deleted = await invoke<ApiMessage>('messages_delete', { messageId });
+      setMessages((current) => current.map((item) => item.id === deleted.id ? { ...item, text: deleted.content, deletedAt: deleted.deletedAt } : item));
+      setAttachmentsByMessage((current) => { const next = { ...current }; delete next[messageId]; return next; });
+      setMessageMenu(null); setDeleteConfirmMessageId(null); announce(t('toast.messageDeleted'));
+    } catch (error) { announce(String(error)); }
+  };
+  const openMessageMenuAt = (message: Message, x: number, y: number) => {
+    if (message.deletedAt) return;
+    setMessageMenu({
+      id: message.id,
+      x: Math.max(8, Math.min(x, window.innerWidth - 210)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 150)),
+      emojiOpen: false,
+    });
+  };
+  const openMessageMenu = (event: MouseEvent, message: Message) => {
+    event.preventDefault(); event.stopPropagation();
+    openMessageMenuAt(message, event.clientX, event.clientY);
+  };
+  const cancelMessageLongPress = () => {
+    if (longPressRef.current !== null) {
+      window.clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+  const moveMessageLongPress = (event: ReactPointerEvent<HTMLElement>) => {
+    const origin = longPressOriginRef.current;
+    if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 12) cancelMessageLongPress();
+  };
+  // Telegram's Android gesture: press and hold a bubble to reveal reactions
+  // and message actions instead of relying on desktop hover controls.
+  const startMessageLongPress = (event: ReactPointerEvent<HTMLElement>, message: Message) => {
+    if (!isAndroidRuntime || (event.pointerType !== 'touch' && event.pointerType !== 'pen')) return;
+    if ((event.target as HTMLElement).closest('button, a, input, textarea')) return;
+    cancelMessageLongPress();
+    const pointerY = event.clientY;
+    longPressOriginRef.current = { x: event.clientX, y: event.clientY };
+    longPressRef.current = window.setTimeout(() => {
+      longPressRef.current = null;
+      longPressOriginRef.current = null;
+      // The release that follows a long-press would otherwise click straight
+      // through the freshly opened sheet and close it again.
+      suppressClickUntilRef.current = performance.now() + 700;
+      if (typeof navigator.vibrate === 'function') navigator.vibrate(8);
+      openMessageMenuAt(message, window.innerWidth - 180, pointerY);
+    }, 430);
+  };
+  const dismissNotifyPrompt = () => {
+    setNotifyPromptDismissed(true);
+    try { localStorage.setItem('opencord.notifyPromptDismissed', '1'); } catch { /* session only */ }
+  };
+  const markNotificationsRead = () => setNotifications((items) => items.map((item) => ({ ...item, read: true })));
+  const openNotifications = () => {
+    dismissNotifyPrompt();
+    setPreferencesOpen(false);
+    setAndroidDrawerOpen(false);
+    setInboxOpen(false);
+    setActiveView('notifications');
+  };
+  const toggleNotifications = () => {
+    if (activeView === 'notifications') { setActiveView('chat'); return; }
+    openNotifications();
+  };
+
+  const toggleReaction = async (message: Message, emoji: string) => {
+    const existing = message.reactions.some((reaction) => reaction.userId === authUser?.id && reaction.emoji === emoji);
+    try {
+      if (existing) await invoke('messages_reaction_remove', { messageId: message.id, emoji });
+      else await invoke('messages_reaction_add', { messageId: message.id, emoji });
+      const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
+      setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions } : item));
+    } catch (error) { announce(t('toast.reactionFailed', { error: String(error) })); }
+  };
+  const beginReply = (message: Message) => { setReplyTarget(message); setMessageMenu(null); requestAnimationFrame(() => inputRef.current?.focus()); };
+  const messagePreview = (message: Message) => messagePreviewText(message);
+  const clearClipboardImage = () => { if (!sendingClipboardImage) setClipboardImage(null); };
+  const insertEmoji = (emoji: string) => {
+    setDraft((current) => current + emoji);
+    setEmojiPickerOpen(false);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+  const handleClipboardPaste = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'));
+    if (!imageItem) return; // Regular text paste is handled by the textarea.
+    event.preventDefault();
+    if (sendingClipboardImage) { announce(t('toast.waitClipboard')); return; }
+    const file = imageItem.getAsFile();
+    if (!file) { announce(t('toast.clipboardReadFailed')); return; }
+    if (!(CLIPBOARD_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+      announce(t('toast.formatUnsupported', { mime: file.type || '—' }));
+      return;
+    }
+    if (file.size === 0) { announce(t('toast.clipboardEmpty')); return; }
+    if (file.size > MAX_CLIPBOARD_IMAGE_BYTES) {
+      announce(t('toast.imageTooLarge', { size: formatBytes(file.size) }));
+      return;
+    }
+    try {
+      const dataBase64 = await readFileAsBase64(file);
+      const name = `clipboard-${new Date().toISOString().replace(/[:.]/g, '-')}.${clipboardExtension(file.type)}`;
+      setClipboardImage({ name, mimeType: file.type, sizeBytes: file.size, dataBase64, previewUrl: URL.createObjectURL(file) });
+      setEmojiPickerOpen(false);
+      announce(t('toast.imagePasted'));
+    } catch (error) {
+      announce(error instanceof Error ? error.message : t('toast.imagePasteFailed'));
+    }
+  };
+
+  const applyUploadedAttachment = async (result: AttachmentUploadResult) => {
+    const item = result.message;
+    if (!messageIdsRef.current.has(item.id)) {
+      messageIdsRef.current.add(item.id);
+      setMessages((current) => [...current, {
+        id: item.id,
+        text: item.content,
+        time: formatMessageTime(item.createdAt),
+        mine: true,
+        createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId, reactions: [], receipts: [],
+      }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+    }
+    setAttachmentsByMessage((current) => ({ ...current, [item.id]: [result.attachment] }));
+    if ((result.attachment.mimeType.startsWith('image/') || result.attachment.mimeType.startsWith('video/')) && result.attachment.sizeBytes <= 20 * 1024 * 1024) {
+      try {
+        const preview = await invoke<string>('attachments_preview', { attachmentId: result.attachment.id, mimeType: result.attachment.mimeType });
+        setAttachmentPreviews((current) => ({ ...current, [result.attachment.id]: preview }));
+      } catch {
+        // Keep the downloadable attachment card if preview generation is unavailable.
+      }
+    }
+    announce(t('toast.fileSent', { name: result.attachment.originalFilename }));
+    playSound('fileSuccess');
+  };
+
+  const sendClipboardImage = async () => {
+    if (!clipboardImage || !conversationId || sendingClipboardImage) return;
+    setSendingClipboardImage(true);
+    setMessagesError('');
+    try {
+      const result = await invoke<AttachmentUploadResult>('attachments_upload_clipboard', {
+        conversationId,
+        filename: clipboardImage.name,
+        mimeType: clipboardImage.mimeType,
+        dataBase64: clipboardImage.dataBase64,
+      });
+      await applyUploadedAttachment(result);
+      setClipboardImage(null);
+    } catch (error) {
+      playSound('sendError');
+      announce(t('toast.imageSendFailed', { error: String(error) }));
+    } finally {
+      setSendingClipboardImage(false);
+    }
+  };
+
+  const toggleCallChat = () => {
+    setCallChatOpen((open) => {
+      const next = !open;
+      if (next) setCallChatUnread(0);
+      return next;
+    });
+    setPreferencesOpen(false); setActiveView((view) => view === 'notifications' ? 'chat' : view); setEmojiPickerOpen(false);
+  };
+
+  const beginCallChatResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = callChatWidth;
+    setCallChatResizing(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      setCallChatWidth(Math.min(620, Math.max(280, Math.round(startWidth + (startX - moveEvent.clientX)))));
+    };
+    const onUp = () => {
+      setCallChatResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.classList.remove('oc-call-chat-resizing');
+    };
+    document.body.classList.add('oc-call-chat-resizing');
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const onCallChatResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') { event.preventDefault(); setCallChatWidth((width) => Math.min(620, width + 16)); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); setCallChatWidth((width) => Math.max(280, width - 16)); }
+    else if (event.key === 'Home') { event.preventDefault(); setCallChatWidth(280); }
+    else if (event.key === 'End') { event.preventDefault(); setCallChatWidth(620); }
+  };
+
+  const uploadAttachment = async () => {
+    if (!conversationId || uploading) return;
+    setUploading(true);
+    setUploadProgress(0);
+    let unlistenProgress: (() => void) | undefined;
+    try {
+      unlistenProgress = await listen<number>('attachment-upload-progress', (event) => setUploadProgress(event.payload));
+      let result: AttachmentUploadResult | null;
+      if (isAndroidRuntime) {
+        const file = await pickAndroidAttachment();
+        if (!file) return;
+        result = await uploadAndroidAttachment(file, conversationId, setUploadProgress);
+      } else {
+        result = await invoke<AttachmentUploadResult | null>('attachments_upload', { conversationId });
+      }
+      if (!result) return;
+      await applyUploadedAttachment(result);
+    } catch (error) {
+      playSound('sendError');
+      announce(String(error));
+    } finally {
+      unlistenProgress?.();
+      setUploading(false);
+      setUploadProgress(0);
+    }
+  };
+
+  const downloadAttachment = async (attachment: Attachment) => {
+    try {
+      const saved = await invoke<boolean>('attachments_download', {
+        attachmentId: attachment.id,
+        filename: attachment.originalFilename,
+      });
+      if (saved) announce(t('toast.fileSaved', { name: attachment.originalFilename }));
+    } catch (error) {
+      announce(String(error));
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape') { setEmojiPickerOpen(false); return; }
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(); }
+  };
+  const peerName = peer?.displayName || peer?.username || t('peer.connecting');
+  const peerStatus = peer?.status === 'dnd' ? 'do-not-disturb' : peer?.status === 'playing' ? 'playing' : peer?.status === 'online' ? 'online' : 'offline';
+  const peerStatusLabel = peerStatus === 'do-not-disturb' ? t('peer.dnd') : peerStatus === 'playing' ? t('peer.playing') : peerStatus === 'online' ? t('peer.online') : t('peer.offline');
+  const peerStatusPip = peerStatus === 'online' ? 'presence-pip' : peerStatus === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : peerStatus === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline';
+  const peerLastSeenLabel = peerStatus === 'online' || !peer?.lastSeenAt ? '' : formatLastSeen(peer.lastSeenAt, locale);
+  const lastMessage = messages[messages.length - 1];
+  const filtered = peerName.toLowerCase().includes(query.toLowerCase());
+
+  const renderChatComposer = () => <div className="composer-zone">
+    {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
+    {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
+      <img src={clipboardImage.previewUrl} alt={t('composer.clipboardAlt')} />
+      <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} · {clipboardImage.mimeType}</span></div>
+      <div className="composer-clipboard-preview-actions">
+        <button type="button" className="is-send" title={t('composer.sendImage')} aria-label={t('composer.sendImage')} disabled={!conversationId || sendingClipboardImage || uploading} onClick={() => void sendClipboardImage()}>{sendingClipboardImage ? <LoaderCircle size={15} className="attachment-spinner" /> : <Send size={15} />}</button>
+        <button type="button" title={t('composer.removeImage')} aria-label={t('composer.removeImageTitle')} disabled={sendingClipboardImage} onClick={clearClipboardImage}><X size={15} /></button>
+      </div>
+    </div>}
+    <div className="composer-shell">
+      <div className="composer-tools">
+        <button type="button" className="composer-tool" aria-label={t('composer.attach')} title={t('composer.attach')} onClick={() => void uploadAttachment()} disabled={!conversationId || uploading || sendingClipboardImage}>{uploading ? <LoaderCircle size={17} className="attachment-spinner" /> : <Paperclip size={17} />}</button>
+        <span className="composer-emoji-wrap">
+          <button type="button" className="composer-tool" aria-label={t('composer.chooseEmoji')} title={t('composer.emojiTitle')} aria-expanded={emojiPickerOpen} onClick={() => setEmojiPickerOpen((open) => !open)}><Smile size={17} /></button>
+          {emojiPickerOpen && <div className="composer-emoji-picker" role="dialog" aria-label={t('composer.emojiPicker')}>{EMOJI_CHOICES.map((emoji) => <button type="button" key={emoji} aria-label={t('composer.emojiLabel', { emoji })} onClick={() => insertEmoji(emoji)}>{emoji}</button>)}</div>}
+        </span>
+      </div>
+      <textarea ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} onPaste={(event) => void handleClipboardPaste(event)} placeholder={compactPlaceholder ? t('composer.placeholderCompact') : t('composer.placeholder')} rows={1} aria-label={t('composer.aria')} />
+      <button type="button" className="composer-send" disabled={(!draft.trim() && !clipboardImage) || sending || sendingClipboardImage || uploading || !conversationId} aria-label={t('composer.sendAria')} onClick={() => void send()}><Send size={16} /><span>{sending || sendingClipboardImage ? t('composer.sending') : t('common.send')}</span></button>
+    </div>
+    {uploading && <div className="attachment-upload-progress" role="status"><div><span>{t('composer.uploading')}</span><strong>{uploadProgress}%</strong></div><i><b style={{ width: `${uploadProgress}%` }} /></i></div>}
+    <div className="composer-footnote"><span>{t('composer.footnoteEnter')}</span><span>{t('composer.footnoteShift')}</span><span className="composer-lock"><ShieldCheck size={12} /> {t('composer.footnotePrivate')}</span></div>
+  </div>;
+
+  const showNotifyPrompt = !isAndroidRuntime && !notifyPromptDismissed && activeView === 'chat' && !audioVideoSettingsOpen && !updatesOpen && !safetyOpen && !preferencesOpen;
+  return <main className={`oc-workspace${infoOpen && !callChatVisible && !featureViewOpen ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}${featureViewOpen ? ' oc-workspace--feature-view' : ''} ${isAndroidRuntime ? `oc-runtime--android android-screen--${androidSurface}${androidDrawerOpen ? ' android-drawer-open' : ''}` : 'oc-runtime--desktop'}`} data-android-screen={isAndroidRuntime ? androidSurface : undefined} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => { if (messageMenu && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }}>
+    <WindowChrome />
+    {preferencesOpen && <Modal
+      title={t('account.title')}
+      eyebrow="OPENCORD / ACCOUNT"
+      description={t('account.subtitle')}
+      closeLabel={t('common.close')}
+      onClose={() => setPreferencesOpen(false)}
+      size="xl"
+      className="oc-dialog--account"
+      padded={false}
+      icon={<Settings2 size={20} />}
+      titleDot={false}
+    >
+      <div className="account-window">
+        <div className="account-main">
+          <section className="account-hero">
+            <div className="account-banner" style={ownBannerUrl ? { backgroundImage: `url(${ownBannerUrl})` } : undefined} />
+            <div className="account-identity">
+              <Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} size="xl" />
+              <div><strong>{authUser.displayName}</strong><DevBadge username={authUser.username} /><small>@{authUser.username}</small></div>
+              <div className="account-media-actions">
+                <button type="button" className="oc-btn" disabled={avatarUploading} onClick={() => void uploadAvatar()}>{avatarUploading ? t('common.loading') : t('profile.changeAvatar')}</button>
+                <button type="button" className="oc-btn" disabled={bannerUploading} onClick={() => void uploadBanner()}>{bannerUploading ? t('common.loading') : t('profile.changeBanner')}</button>
+              </div>
+            </div>
+          </section>
+          <div className="account-columns">
+            <div className="account-column">
+              <form className="account-card" onSubmit={(event) => { event.preventDefault(); void saveProfile(); }}>
+                <div className="account-card-head"><strong>{t('account.profileSection')}</strong><small>{t('account.profileHint')}</small></div>
+                <label className="account-field"><span>{t('profile.displayName')}</span><input value={profileDraft} maxLength={64} onChange={(event) => setProfileDraft(event.target.value)} placeholder={t('profile.displayName')} /></label>
+                <label className="account-field"><span>{t('profile.bio')}</span><textarea rows={3} maxLength={500} value={profileBioDraft} onChange={(event) => setProfileBioDraft(event.target.value)} placeholder={t('profile.bio')} /></label>
+                <button type="submit" className="oc-btn oc-btn--primary" disabled={profileSaving || !profileDraft.trim() || (profileDraft.trim() === authUser.displayName && profileBioDraft.trim() === (authUser.bio ?? '') && showBioDraft === (authUser.showBio ?? true) && showAvatarDraft === (authUser.showAvatar ?? true) && showBannerDraft === (authUser.showBanner ?? true) && showLastSeenDraft === (authUser.showLastSeen ?? true))}>{profileSaving ? t('common.loading') : t('profile.save')}</button>
+                {profileError && <p className="presence-error">{profileError}</p>}
+              </form>
+              <section className="account-card">
+                <div className="account-card-head"><strong>{t('account.privacy')}</strong><small>{t('account.privacyHint')}</small></div>
+                <div className="account-privacy-grid">
+                  <label className="account-check"><input type="checkbox" checked={showBioDraft} onChange={(event) => setShowBioDraft(event.target.checked)} /><span>{t('profile.showBio')}</span></label>
+                  <label className="account-check"><input type="checkbox" checked={showAvatarDraft} onChange={(event) => setShowAvatarDraft(event.target.checked)} /><span>{t('profile.showAvatar')}</span></label>
+                  <label className="account-check"><input type="checkbox" checked={showBannerDraft} onChange={(event) => setShowBannerDraft(event.target.checked)} /><span>{t('profile.showBanner')}</span></label>
+                  <label className="account-check"><input type="checkbox" checked={showLastSeenDraft} onChange={(event) => setShowLastSeenDraft(event.target.checked)} /><span>{t('profile.showLastSeen')}</span></label>
+                </div>
+              </section>
+            </div>
+            <div className="account-column">
+              <section className="account-card account-links">
+                <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); setPasswordOpen(true); setPasswordError(''); setPasswordDone(false); setRecoveryCodes([]); setRecoveryError(''); }}>
+                  <span className="account-link-icon"><LockKeyhole size={17} /></span>
+                  <span><strong>{t('password.change')}</strong><small>{t('account.passwordHint')}</small></span>
+                  <ChevronRight size={16} />
+                </button>
+                <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); void openAudit(); }}>
+                  <span className="account-link-icon"><ShieldCheck size={17} /></span>
+                  <span><strong>{t('audit.title')}</strong><small>{t('account.auditHint')}</small></span>
+                  <ChevronRight size={16} />
+                </button>
+                <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); openNotifications(); }}>
+                  <span className="account-link-icon"><Bell size={17} /></span>
+                  <span><strong>{t('presence.notificationSettings')}</strong><small>{t('account.notificationsHint')}</small></span>
+                  <ChevronRight size={16} />
+                </button>
+                <div className="account-link account-language-row">
+                  <span className="account-link-icon"><Settings2 size={17} /></span>
+                  <span><strong>{t('language.label')}</strong></span>
+                  <LanguageSwitch />
+                </div>
+              </section>
+              <button type="button" className="account-signout" onClick={() => { setPreferencesOpen(false); void signOut(); }}><LogOut size={16} /> {t('nav.signOut')}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Modal>}
+    <div className={`oc-sheet-scrim${inboxDrawerOpen ? ' is-open' : ''}`} aria-hidden="true" onClick={() => { if (inboxDrawerOpen) setInboxOpen(false); }} />
+    <div className={`oc-sheet-scrim${detailsDrawerOpen ? ' is-open' : ''}`} aria-hidden="true" onClick={() => { if (detailsDrawerOpen) setInfoOpen(false); }} />
+    {isAndroidRuntime && androidSurface === 'list' && <header className="android-appbar">
+      <button ref={androidMenuButtonRef} type="button" className="android-appbar-button" aria-label={t('android.openMenu')} aria-controls="oc-primary-rail" aria-expanded={androidDrawerOpen} onClick={() => { setActiveView('chat'); setPreferencesOpen(false); setAndroidDrawerOpen(true); }}><Menu size={22} /></button>
+      <div className="android-appbar-title"><span>{t('android.chats')}</span><small>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</small></div>
+      <button type="button" className="android-appbar-button android-appbar-bell" aria-label={t('nav.notifications')} aria-expanded={notificationsOpen} onClick={toggleNotifications}><Bell size={20} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
+    </header>}
+    {isAndroidRuntime && androidDrawerOpen && <div className="android-drawer-scrim" aria-hidden="true" onClick={() => setAndroidDrawerOpen(false)} />}
+    {audioVideoSettingsOpen && <AudioVideoSettings devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
+    {auditOpen && <AuditModal entries={auditEntries} loading={auditLoading} error={auditError} currentUserId={authUser.id} onClose={() => setAuditOpen(false)} />}
+    {passwordOpen && <PasswordModal current={passwordCurrent} next={passwordNew} saving={passwordSaving} error={passwordError} done={passwordDone} busy={recoveryBusy} recoveryError={recoveryError} recoveryCodes={recoveryCodes} onCurrent={setPasswordCurrent} onNext={setPasswordNew} onSubmit={() => void changePassword()} onGenerate={() => void generateRecoveryCodes()} onClose={() => setPasswordOpen(false)} />}
+    {updatesOpen && <UpdatesModal loading={updateLoading} error={updateError} check={updateCheck} downloading={updateDownloading} downloadPath={updateDownloadPath} downloadError={updateDownloadError} onCheck={() => void checkUpdates()} onDownload={() => void downloadUpdate()} onLaunch={() => void launchUpdate()} onClose={() => setUpdatesOpen(false)} />}
+    {safetyOpen && <SafetyModal loading={safetyLoading} error={safetyError} code={safetyCode} protocol={safetyProtocol} onReset={() => void resetE2eeSession()} onClose={() => setSafetyOpen(false)} />}
+    <nav ref={androidRailRef} tabIndex={-1} id="oc-primary-rail" className="icon-rail" aria-label={t('nav.main')} aria-hidden={isAndroidRuntime && !androidDrawerOpen ? true : undefined} inert={isAndroidRuntime && !androidDrawerOpen ? true : undefined} onClick={(event) => { if (isAndroidRuntime && (event.target as HTMLElement).closest('button')) setAndroidDrawerOpen(false); }}>
+      <div className="rail-brand" role="img" aria-label="OpenCord"><img className="oc-logo-img" src="/opencord-icon.png" alt="" /></div>
+      <div className="rail-group">
+        <button type="button" className={`rail-item${activeView === 'chat' ? ' rail-item--active' : ''}`} aria-label={t('nav.messages')} title={t('nav.messages')} aria-current={activeView === 'chat' ? 'page' : undefined} onClick={() => { setActiveView('chat'); if (isAndroidRuntime) { setInfoOpen(false); setAndroidScreen('list'); setAndroidDrawerOpen(false); } else if (inboxSheetModal) { setInfoOpen(false); setInboxOpen(true); } }}><MessageCircle size={19} /><i /></button>
+        <button type="button" className={`rail-item${notificationsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.notifications')} title={t('nav.notifications')} aria-expanded={notificationsOpen} onClick={toggleNotifications}><Bell size={19} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
+      </div>
+      <div className="rail-bottom">
+        <button type="button" className={`rail-item${activeView === 'friends' ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
+        <button type="button" className={`rail-item${updatesOpen ? ' rail-item--active' : ''}`} aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button>
+        <button type="button" className={`rail-item${safetyOpen ? ' rail-item--active' : ''}`} aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button>
+        <button type="button" className={`rail-item${audioVideoSettingsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
+        <div className="rail-statuses" role="group" aria-label={t('presence.myStatus')}>
+          {[
+            { id: 'online', label: t('presence.online'), hint: t('presence.available') },
+            { id: 'busy', label: t('presence.busy'), hint: t('presence.muteNotifications') },
+            { id: 'offline', label: t('presence.invisible'), hint: t('presence.showOffline') },
+          ].map((item) => <button type="button" key={item.id} className={`rail-status rail-status--${item.id}${presence === item.id ? ' is-active' : ''}`} aria-label={item.label} aria-pressed={presence === item.id} title={`${item.label} — ${item.hint}`} onClick={() => void changePresence(item.id)}><i aria-hidden="true" /><span>{item.label}</span></button>)}
+        </div>
+        <span className="rail-divider" aria-hidden="true" />
+        <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => setPreferencesOpen((value) => !value)}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>
+        <button type="button" className="rail-item" aria-label={t('nav.signOut')} title={t('nav.signOut')} disabled={authBusy} onClick={signOut}><LogOut size={17} /></button>
+      </div>
+    </nav>
+
+    <aside ref={inboxPanelRef} id="oc-inbox-panel" tabIndex={-1} className={`inbox-panel oc-sheet${inboxSheetModal ? ' oc-sheet--overlay' : ''}${inboxOpen ? ' inbox-panel--open' : ''}`} aria-label={t('inbox.conversations')} aria-hidden={inboxSheetModal && !inboxOpen ? true : undefined} inert={inboxSheetModal && !inboxOpen ? true : undefined}>
+      {inboxSheetModal && <button type="button" className="oc-sheet-close" aria-label={t('common.close')} title={t('common.close')} onClick={() => setInboxOpen(false)}><X size={16} /></button>}
+      {inboxSheetModal && <div className="oc-sheet-grip oc-sheet-grip--inbox" aria-hidden="true" title={t('sheet.dragToClose')} {...inboxDrag} />}
+      {!isAndroidRuntime && <div className="pc-sidebar-head">
+        <div className="pc-sidebar-workspace">
+          <img className="pc-sidebar-logo" src="/opencord-icon.png" alt="" />
+          <div><strong>OpenCord</strong><small>{t('inbox.privateWorkspace')}</small></div>
+          <ChevronDown size={15} aria-hidden="true" />
+        </div>
+        <div className="pc-channel-title"><span aria-hidden="true">#</span><strong>{t('inbox.directMessages')}</strong></div>
+      </div>}
+      <label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('inbox.search')} aria-label={t('inbox.search')} /></label>
+      <div className="conversation-list-label"><span>{t('inbox.recent')}</span><span>01</span></div>
+      {filtered ? <button className="conversation-card conversation-card--active" aria-current="page" onClick={() => { setActiveView('chat'); if (inboxSheetModal) setInboxOpen(false); if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); } }}>
+        <div className="conversation-card-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div>
+        <div className="conversation-card-main"><div className="conversation-card-title"><strong>{peerName}</strong><DevBadge username={peer?.username} /><time>{lastMessage?.time || ""}</time></div><p>{lastMessage?.text || t('inbox.noMessages')}</p><div className="conversation-card-status"><span className={peerStatusPip} />{peerStatusLabel}</div></div>
+        
+      </button> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}
+      {showNotifyPrompt && <section className="pc-notify-prompt" aria-label={t('onboarding.notifyTitle')}>
+        <div className="pc-notify-icon"><Bell size={17} /></div>
+        <div className="pc-notify-copy"><strong>{t('onboarding.notifyTitle')}</strong><p>{t('onboarding.notifyBody')}</p></div>
+        <div className="pc-notify-actions">
+          <button type="button" className="pc-notify-skip" onClick={dismissNotifyPrompt}>{t('onboarding.notifyLater')}</button>
+          <button type="button" className="pc-notify-allow" onClick={() => { dismissNotifyPrompt(); openNotifications(); }}>{t('onboarding.notifySettings')}</button>
+        </div>
+        <Hand size={26} className="pc-notify-hand" aria-hidden="true" />
+      </section>}
+      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><button type="button" className="footer-user" title={t('account.open')} aria-label={t('account.open')} onClick={() => setPreferencesOpen(true)}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><DevBadge username={authUser.username} /><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></button></div>
+    </aside>
+
+    <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
+      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
+      <header className="stage-header">
+        {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
+        {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
+        {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
+      </header>
+      {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
+        <div className="call-stage-main">
+          <CallPanel contactName={peerName} isAndroidRuntime={isAndroidRuntime} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} />
+        </div>
+        {!isAndroidRuntime && voiceCall.call.status === 'connected' && <div className="remote-control-bar">
+          {remotePhase === 'idle' && !remoteIncoming && <button type="button" className="remote-control-btn" onClick={() => void requestRemoteControl()}>{t('remote.request')}</button>}
+          {remotePhase === 'requesting' && <><span className="remote-control-status">{t('remote.requesting')}</span><button type="button" className="remote-control-btn" onClick={() => void stopRemoteControl()}>{t('remote.cancel')}</button></>}
+          {(remotePhase === 'active-controller' || remotePhase === 'active-owner') && <><span className="remote-control-status">{t('remote.active')}: {REMOTE_PERMISSIONS.filter((key) => remoteGranted?.[key]).map((key) => t(('remote.perm.' + key) as MessageKey)).join(', ')}</span><button type="button" className="remote-control-btn" onClick={stopRemoteControl}>{t('remote.stop')}</button>{remotePhase === 'active-controller' && remoteGranted?.files && <button type="button" className="remote-control-btn" disabled={uploading} onClick={() => void uploadAttachment()}>{uploading ? t('common.loading') : t('remote.sendFile')}</button>}</>}
+        </div>}
+        {!isAndroidRuntime && remotePhase === 'active-controller' && (remoteGranted?.mouse || remoteGranted?.keyboard) && <div className="remote-input-surface" tabIndex={0} aria-label={t('remote.inputSurface')} onContextMenu={(event) => event.preventDefault()}
+          onPointerMove={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseMove', x, y }); }}
+          onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: true, x, y }); }}
+          onPointerUp={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: false, x, y }); }}
+          onWheel={(event) => { event.preventDefault(); sendRemoteInput({ kind: 'mouseWheel', delta: event.deltaY > 0 ? -120 : 120 }); }}
+          onKeyDown={(event) => { const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); sendRemoteInput({ kind: 'key', vk, up: false }); } }}
+          onKeyUp={(event) => { const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); sendRemoteInput({ kind: 'key', vk, up: true }); } }} />}
+        {!isAndroidRuntime && remoteIncoming && <div className="remote-consent-overlay" role="dialog" aria-modal="true" aria-labelledby="remote-consent-title"><div className="remote-consent"><h3 id="remote-consent-title">{t('remote.consentTitle')}</h3><p>{t('remote.consentHint')}</p>{REMOTE_PERMISSIONS.map((key) => <label key={key}><input type="checkbox" disabled={!remoteIncoming.permissions[key]} checked={remoteSelection[key]} onChange={(event) => setRemoteSelection((current) => ({ ...current, [key]: event.target.checked }))} />{t(('remote.perm.' + key) as MessageKey)}</label>)}<div className="remote-consent-actions"><button type="button" className="remote-control-btn" onClick={() => void grantRemoteControl()} disabled={!REMOTE_PERMISSIONS.some((key) => remoteSelection[key])}>{t('remote.allow')}</button><button type="button" className="remote-control-btn" onClick={() => void denyRemoteControl() }>{t('remote.deny')}</button></div></div></div>}
+        {voiceCall.call.status === 'connected' && <div className="sticker-palette" role="group" aria-label={t('stickers.palette')}>{STICKER_CATALOG.map((emoji) => <button type="button" key={emoji} className="sticker-palette-btn" aria-label={t('stickers.send', { emoji })} onClick={() => sendSticker(emoji)}>{emoji}</button>)}</div>}
+        {callChatOpen && <>
+          <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
+          <CallChatPanel contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={scrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+        </>}
+      </div> : <>
+        <div className="stage-scroll" ref={scrollRef} aria-live="polite">
+          <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
+          <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
+          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
+            <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
+            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <DevBadge username={message.mine ? authUser.username : peer?.username} /> <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
+              const isImage = attachment.mimeType.startsWith('image/');
+              const isVideo = attachment.mimeType.startsWith('video/');
+              const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
+              const preview = attachmentPreviews[attachment.id];
+              return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
+                {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
+                  <img src={preview} alt={attachment.originalFilename} loading="lazy" />
+                </button> : preview && isVideo ? <video className="attachment-video-preview" src={preview} controls preload="metadata" /> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
+                <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
+                <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
+              </div>;
+            })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{message.text}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
+              <div className={`message-hover-actions${dismissedHoverActionsFor === message.id ? ' message-hover-actions--dismissed' : ''}`}><button title={t('chat.reply')} aria-label={t('chat.reply')} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); beginReply(message); }}><Reply size={13}/></button>{['👍','❤️','😂'].map((emoji) => <button key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); void toggleReaction(message, emoji); }}>{emoji}</button>)}</div>
+              <div className="stream-meta"><time>{message.time}</time>{message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}{message.mine && !message.deletedAt && (message.pending ? <span className="message-receipt-state">{t('chat.pending')}</span> : <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>)}</div></div>
+          </article>)}</div>
+        </div>
+        {renderChatComposer()}
+      </>}
+    </section>
+
+    {peerProfile && <PeerProfileModal profile={peerProfile} avatarUrl={peerAvatarUrl} bannerUrl={peerBannerUrl} error={peerProfileError} onClose={() => setPeerProfile(null)} />}
+    <aside ref={detailsPanelRef} id="oc-details-panel" tabIndex={-1} className={`context-panel oc-sheet${detailsModal ? ' oc-sheet--overlay' : ''}${infoOpen ? ' context-panel--open' : ''}`} role={detailsModal ? 'dialog' : undefined} aria-modal={detailsModal && infoOpen && !callChatVisible ? true : undefined} aria-label={t('chat.details')} aria-hidden={!infoOpen} inert={!infoOpen ? true : undefined}>
+      {detailsModal && <div className="oc-sheet-grip oc-sheet-grip--details" aria-hidden="true" title={t('sheet.dragToClose')} {...detailsDrag} />}
+      <div className="context-scroll">
+      <div className="context-header"><span>{t('chat.details')}</span><button className="plain-icon" aria-label={t('common.close')} onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
+      <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName} <DevBadge username={peer?.username} /></h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
+      <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
+      <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
+      <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>
+      </div>
+    </aside>
+    {messageMenu && (() => {
+      const selected = messages.find((item) => item.id === messageMenu.id);
+      if (!selected) return null;
+      const closeMenuThenReact = (emoji: string) => { setMessageMenu(null); void toggleReaction(selected, emoji); };
+      return <>
+        {isAndroidRuntime && <div className="message-menu-scrim" aria-hidden="true" onClick={() => { if (performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }} />}
+        <div className={`message-context-menu${isAndroidRuntime ? ' message-context-menu--sheet' : ''}${messageMenu.emojiOpen ? ' is-emoji-open' : ''}`} style={isAndroidRuntime ? undefined : { left: messageMenu.x, top: messageMenu.y }} onClick={(event) => event.stopPropagation()} role="menu" aria-label={t('chat.messageActions')}>
+          {isAndroidRuntime && <span className="message-menu-grip" aria-hidden="true" />}
+          <div className="message-menu-reactions" role="group" aria-label={t('chat.quickReactions')}>
+            {['👍', '❤️', '🔥', '😂', '🎉', '👀'].map((emoji) => <button type="button" key={emoji} className="message-menu-reaction" aria-label={t('chat.reactionLabel', { emoji })} autoFocus={emoji === '👍'} onClick={() => closeMenuThenReact(emoji)}>{emoji}</button>)}
+            <button type="button" className="message-menu-reaction message-menu-more" aria-label={t('chat.moreReactions')} aria-expanded={messageMenu.emojiOpen} onClick={() => setMessageMenu((current) => current ? { ...current, emojiOpen: !current.emojiOpen } : current)}><Smile size={16} /></button>
+          </div>
+          {messageMenu.emojiOpen && <div className="message-menu-emoji-grid" role="group" aria-label={t('chat.moreReactions')}>
+            {EMOJI_CHOICES.map((emoji) => <button type="button" key={emoji} aria-label={t('chat.reactionLabel', { emoji })} onClick={() => closeMenuThenReact(emoji)}>{emoji}</button>)}
+          </div>}
+          <div className="message-menu-actions">
+            <button type="button" role="menuitem" onClick={() => beginReply(selected)}><Reply size={15} /> {t('chat.reply')}</button>
+            {selected.mine && (attachmentsByMessage[selected.id]?.length ?? 0) === 0 && <button type="button" role="menuitem" onClick={() => { setEditingMessageId(selected.id); setEditingDraft(selected.text); setMessageMenu(null); }}><Pencil size={15} /> {t('chat.edit')}</button>}
+            {selected.mine && <button type="button" role="menuitem" className="message-context-delete" onClick={() => { setDeleteConfirmMessageId(selected.id); setMessageMenu(null); }}><Trash2 size={15} /> {t('chat.delete')}</button>}
+            <button type="button" role="menuitem" className="message-menu-cancel" onClick={() => setMessageMenu(null)}>{t('common.cancel')}</button>
+          </div>
+        </div>
+      </>;
+    })()}
+    {deleteConfirmMessageId && <ConfirmDeleteModal onCancel={() => setDeleteConfirmMessageId(null)} onConfirm={() => void deleteMessage(deleteConfirmMessageId)} />}
+    {selectedPreview && <div className="attachment-lightbox" role="dialog" aria-modal="true" aria-label={selectedPreview.name} onClick={() => setSelectedPreview(null)}>
+      <button className="attachment-lightbox-close" aria-label={t('chat.closePreview')} onClick={() => setSelectedPreview(null)}><X size={20} /></button>
+      <img src={selectedPreview.url} alt={selectedPreview.name} onClick={(event) => event.stopPropagation()} />
+      <span>{selectedPreview.name}</span>
+    </div>}
+    <div className="toast" role="status" aria-live="polite" data-visible={Boolean(notice)}>{notice}</div>
+  </main>;
+}

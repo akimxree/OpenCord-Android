@@ -1,0 +1,306 @@
+use axum::{body::Body, extract::{Path, State}, http::{header::{AUTHORIZATION, CONTENT_TYPE}, HeaderMap, HeaderValue, StatusCode}, response::IntoResponse, Json};
+use rand::RngCore;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{auth::{generate_session_token, hash_password, hash_session_token, verify_password}, error::AppError, state::AppState};
+
+const SESSION_DAYS: i64 = 30;
+
+#[derive(Deserialize)]
+pub struct LoginRequest { pub username: String, pub password: String }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String, pub bio: String, pub show_bio: bool, pub show_avatar: bool, pub show_banner: bool, pub show_last_seen: bool }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicProfileDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String, pub bio: String, pub last_seen_at: Option<chrono::DateTime<chrono::Utc>> }
+#[derive(Serialize)]
+pub struct LoginResponse { pub token: String, pub expires_at: String, pub user: UserDto }
+
+fn bearer(headers: &HeaderMap) -> Result<&str, AppError> {
+    let value = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()).ok_or(AppError::Unauthorized)?;
+    value.strip_prefix("Bearer ").filter(|v| !v.is_empty()).ok_or(AppError::Unauthorized)
+}
+
+pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<LoginRequest>) -> Result<Json<LoginResponse>, AppError> {
+    if input.username.trim().is_empty() || input.password.is_empty() || input.username.len() > 64 || input.password.len() > 1024 { return Err(AppError::BadRequest); }
+    let limiter_key = input.username.trim().to_lowercase();
+    if !state.login_limiter.try_acquire(&limiter_key) {
+        tracing::warn!("login rate limit reached for a username");
+        return Err(AppError::TooManyRequests);
+    }
+    let row = sqlx::query("SELECT id, username, display_name, bio, show_bio, show_avatar, show_banner, show_last_seen, password_hash, status_preference AS status FROM users WHERE lower(username) = lower($1)")
+        .bind(input.username.trim()).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "login query failed"); AppError::Internal })?;
+    let Some(row) = row else { return Err(AppError::Unauthorized); };
+    let password_hash: String = row.try_get("password_hash").map_err(|_| AppError::Internal)?;
+    if !verify_password(&input.password, &password_hash) { return Err(AppError::Unauthorized); }
+
+    let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
+    let device_row_id = match super::devices::upsert_current_device(&state, user_id, &headers).await {
+        Ok(id) => id,
+        Err(error) => { tracing::warn!(error = %error, "device registration failed"); None }
+    };
+
+    let token = generate_session_token();
+    let token_hash = hash_session_token(&token);
+    let session_id = Uuid::new_v4();
+    let expires_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("INSERT INTO sessions (id, user_id, token_hash, expires_at, device_id) VALUES ($1, $2, $3, now() + make_interval(days => $4), $5) RETURNING expires_at")
+        .bind(session_id).bind(user_id).bind(token_hash).bind(SESSION_DAYS as i32).bind(device_row_id)
+        .fetch_one(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session creation failed"); AppError::Internal })?;
+    let user = UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)?, bio: row.try_get("bio").map_err(|_| AppError::Internal)?, show_bio: row.try_get("show_bio").map_err(|_| AppError::Internal)?, show_avatar: row.try_get("show_avatar").map_err(|_| AppError::Internal)?, show_banner: row.try_get("show_banner").map_err(|_| AppError::Internal)?, show_last_seen: row.try_get("show_last_seen").map_err(|_| AppError::Internal)? };
+    state.login_limiter.reset(&limiter_key);
+    Ok(Json(LoginResponse { token, expires_at: expires_at.to_rfc3339(), user }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterRequest { pub username: String, pub password: String, pub display_name: String }
+
+pub async fn register(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<RegisterRequest>) -> Result<Json<LoginResponse>, AppError> {
+    if !state.registration_limiter.try_acquire("registration:global") { return Err(AppError::TooManyRequests); }
+    let username = input.username.trim().to_string();
+    let display_name = input.display_name.trim().to_string();
+    if username.chars().count() < 3 || username.chars().count() > 32
+        || !username.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-') {
+        return Err(AppError::BadRequest);
+    }
+    if display_name.is_empty() || display_name.chars().count() > 64 || display_name.chars().any(|ch| ch.is_control()) { return Err(AppError::BadRequest); }
+    if input.password.chars().count() < 12 || input.password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE lower(username)=lower($1))").bind(&username).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if exists { return Err(AppError::BadRequest); }
+    let hashed = hash_password(&input.password).map_err(|_| AppError::Internal)?;
+    let result = sqlx::query("INSERT INTO users (id, username, display_name, password_hash) VALUES ($1,$2,$3,$4)")
+        .bind(Uuid::new_v4()).bind(&username).bind(&display_name).bind(hashed).execute(&state.db).await;
+    if result.is_err() { return Err(AppError::BadRequest); }
+    login(State(state), headers, Json(LoginRequest { username, password: input.password })).await
+}
+
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserDto>, AppError> {
+    let token_hash = hash_session_token(bearer(&headers)?);
+    let row = sqlx::query("SELECT u.id, u.username, u.display_name, u.bio, u.show_bio, u.show_avatar, u.show_banner, u.show_last_seen, u.status_preference AS status FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()")
+        .bind(&token_hash).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session lookup failed"); AppError::Internal })?
+        .ok_or(AppError::Unauthorized)?;
+    let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
+    if let Ok(Some(device_id)) = super::devices::upsert_current_device(&state, user_id, &headers).await {
+        let _ = sqlx::query("UPDATE sessions SET device_id=$1 WHERE token_hash=$2 AND device_id IS DISTINCT FROM $1")
+            .bind(device_id).bind(&token_hash).execute(&state.db).await;
+    }
+    Ok(Json(UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)?, bio: row.try_get("bio").map_err(|_| AppError::Internal)?, show_bio: row.try_get("show_bio").map_err(|_| AppError::Internal)?, show_avatar: row.try_get("show_avatar").map_err(|_| AppError::Internal)?, show_banner: row.try_get("show_banner").map_err(|_| AppError::Internal)?, show_last_seen: row.try_get("show_last_seen").map_err(|_| AppError::Internal)? }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileUpdate { #[serde(default)] pub display_name: Option<String>, #[serde(default)] pub bio: Option<String>, #[serde(default)] pub show_bio: Option<bool>, #[serde(default)] pub show_avatar: Option<bool>, #[serde(default)] pub show_banner: Option<bool>, #[serde(default)] pub show_last_seen: Option<bool> }
+
+pub async fn update_profile(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ProfileUpdate>) -> Result<Json<UserDto>, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    if let Some(display_name) = input.display_name {
+        let display_name = display_name.trim().to_string();
+        if display_name.is_empty() || display_name.chars().count() > 64 || display_name.chars().any(|ch| ch.is_control()) { return Err(AppError::BadRequest); }
+        sqlx::query("UPDATE users SET display_name=$1 WHERE id=$2").bind(&display_name).bind(user_id).execute(&state.db).await
+            .map_err(|error| { tracing::error!(error = %error, "display name update failed"); AppError::Internal })?;
+    }
+    if let Some(bio) = input.bio {
+        let bio = bio.trim().to_string();
+        if bio.chars().count() > 500 || bio.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t') { return Err(AppError::BadRequest); }
+        sqlx::query("UPDATE users SET bio=$1 WHERE id=$2").bind(&bio).bind(user_id).execute(&state.db).await
+            .map_err(|error| { tracing::error!(error = %error, "bio update failed"); AppError::Internal })?;
+    }
+    if input.show_bio.is_some() || input.show_avatar.is_some() || input.show_banner.is_some() || input.show_last_seen.is_some() {
+        sqlx::query("UPDATE users SET show_bio=COALESCE($1,show_bio), show_avatar=COALESCE($2,show_avatar), show_banner=COALESCE($3,show_banner), show_last_seen=COALESCE($4,show_last_seen) WHERE id=$5")
+            .bind(input.show_bio).bind(input.show_avatar).bind(input.show_banner).bind(input.show_last_seen).bind(user_id).execute(&state.db).await
+            .map_err(|error| { tracing::error!(error = %error, "profile privacy update failed"); AppError::Internal })?;
+    }
+    let row = sqlx::query("SELECT id, username, display_name, bio, show_bio, show_avatar, show_banner, show_last_seen, status_preference AS status FROM users WHERE id=$1").bind(user_id).fetch_one(&state.db).await
+        .map_err(|error| { tracing::error!(error = %error, "profile reload failed"); AppError::Internal })?;
+    Ok(Json(UserDto {
+        id: row.try_get("id").map_err(|_| AppError::Internal)?,
+        username: row.try_get("username").map_err(|_| AppError::Internal)?,
+        display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?,
+        status: row.try_get("status").map_err(|_| AppError::Internal)?,
+        bio: row.try_get("bio").map_err(|_| AppError::Internal)?,
+        show_bio: row.try_get("show_bio").map_err(|_| AppError::Internal)?,
+        show_avatar: row.try_get("show_avatar").map_err(|_| AppError::Internal)?,
+        show_banner: row.try_get("show_banner").map_err(|_| AppError::Internal)?,
+        show_last_seen: row.try_get("show_last_seen").map_err(|_| AppError::Internal)?,
+    }))
+}
+
+pub async fn profile_by_id(State(state): State<AppState>, Path(user_id): Path<Uuid>, headers: HeaderMap) -> Result<Json<PublicProfileDto>, AppError> {
+    let _requester = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let row = sqlx::query("SELECT id, username, display_name, bio, show_bio, status, last_seen_at, show_last_seen FROM users WHERE id=$1")
+        .bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?.ok_or(AppError::NotFound)?;
+    let show_bio: bool = row.try_get("show_bio").map_err(|_| AppError::Internal)?;
+    let bio: String = if show_bio { row.try_get("bio").map_err(|_| AppError::Internal)? } else { String::new() };
+    Ok(Json(PublicProfileDto {
+        id: row.try_get("id").map_err(|_| AppError::Internal)?,
+        username: row.try_get("username").map_err(|_| AppError::Internal)?,
+        display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?,
+        status: row.try_get("status").map_err(|_| AppError::Internal)?,
+        bio,
+        last_seen_at: if row.try_get::<bool, _>("show_last_seen").map_err(|_| AppError::Internal)? { row.try_get("last_seen_at").map_err(|_| AppError::Internal)? } else { None },
+    }))
+}
+
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+
+fn avatar_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) { Some("image/png") }
+    else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { Some("image/jpeg") }
+    else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { Some("image/webp") }
+    else { None }
+}
+
+pub async fn upload_avatar(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Result<StatusCode, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let bytes = axum::body::to_bytes(body, MAX_AVATAR_BYTES + 1).await.map_err(|_| AppError::BadRequest)?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES || avatar_mime(&bytes).is_none() { return Err(AppError::BadRequest); }
+    let dir = state.storage_dir.join("avatars");
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| AppError::Internal)?;
+    let path = dir.join(user_id.to_string());
+    let temp = dir.join(format!(".{user_id}.part"));
+    tokio::fs::write(&temp, &bytes).await.map_err(|_| AppError::Internal)?;
+    tokio::fs::rename(&temp, &path).await.map_err(|_| AppError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_avatar(State(state): State<AppState>, Path(user_id): Path<Uuid>, headers: HeaderMap) -> Result<impl IntoResponse, AppError> {
+    let requester = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let show: Option<bool> = sqlx::query_scalar("SELECT show_avatar FROM users WHERE id=$1").bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
+    if show.is_none() || (show == Some(false) && requester != user_id) { return Err(AppError::NotFound); }
+    let path = state.storage_dir.join("avatars").join(user_id.to_string());
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound),
+        Err(_) => return Err(AppError::Internal),
+    };
+    let mime = avatar_mime(&bytes).ok_or(AppError::Internal)?;
+    let mut response = bytes.into_response();
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+    Ok(response)
+}
+
+const MAX_BANNER_BYTES: usize = 4 * 1024 * 1024;
+
+pub async fn upload_banner(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Result<StatusCode, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let bytes = axum::body::to_bytes(body, MAX_BANNER_BYTES + 1).await.map_err(|_| AppError::BadRequest)?;
+    if bytes.is_empty() || bytes.len() > MAX_BANNER_BYTES || avatar_mime(&bytes).is_none() { return Err(AppError::BadRequest); }
+    let dir = state.storage_dir.join("banners");
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| AppError::Internal)?;
+    let path = dir.join(user_id.to_string());
+    let temp = dir.join(format!(".{user_id}.part"));
+    tokio::fs::write(&temp, &bytes).await.map_err(|_| AppError::Internal)?;
+    tokio::fs::rename(&temp, &path).await.map_err(|_| AppError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_banner(State(state): State<AppState>, Path(user_id): Path<Uuid>, headers: HeaderMap) -> Result<impl IntoResponse, AppError> {
+    let requester = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let show: Option<bool> = sqlx::query_scalar("SELECT show_banner FROM users WHERE id=$1").bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
+    if show.is_none() || (show == Some(false) && requester != user_id) { return Err(AppError::NotFound); }
+    let path = state.storage_dir.join("banners").join(user_id.to_string());
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound),
+        Err(_) => return Err(AppError::Internal),
+    };
+    let mime = avatar_mime(&bytes).ok_or(AppError::Internal)?;
+    let mut response = bytes.into_response();
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordChange { pub current_password: String, pub new_password: String }
+
+pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<PasswordChange>) -> Result<StatusCode, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let new_password = input.new_password;
+    if new_password.chars().count() < 8 || new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    let stored: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1").bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
+    let Some(stored) = stored else { return Err(AppError::Unauthorized); };
+    let limiter_key = format!("password:{user_id}");
+    if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
+    if !verify_password(&input.current_password, &stored) { return Err(AppError::Unauthorized); }
+    if verify_password(&new_password, &stored) { return Err(AppError::BadRequest); }
+    let hashed = hash_password(&new_password).map_err(|_| AppError::Internal)?;
+    let current_hash = hash_session_token(bearer(&headers)?);
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND token_hash<>$2 RETURNING id")
+        .bind(user_id).bind(&current_hash).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if !revoked.is_empty() {
+        sqlx::query("DELETE FROM presence_connections WHERE session_id = ANY($1)").bind(&revoked).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    }
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    state.password_limiter.reset(&limiter_key);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn normalize_recovery_code(code: &str) -> String { code.trim().replace('-', "").to_uppercase() }
+
+fn new_recovery_code() -> String {
+    let mut bytes = [0u8; 9];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    format!("{}-{}-{}", &raw[0..4], &raw[4..8], &raw[8..12])
+}
+
+pub async fn generate_recovery_codes(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let limiter_key = format!("recovery_generate:{user_id}");
+    if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
+    let codes: Vec<String> = (0..10).map(|_| new_recovery_code()).collect();
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id=$1").bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    for code in &codes {
+        let hash = hash_session_token(&normalize_recovery_code(code));
+        sqlx::query("INSERT INTO recovery_codes (id, user_id, code_hash) VALUES ($1,$2,$3)")
+            .bind(Uuid::new_v4()).bind(user_id).bind(hash).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    }
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "codes": codes })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoverRequest { pub username: String, pub code: String, pub new_password: String }
+
+pub async fn recover(State(state): State<AppState>, Json(input): Json<RecoverRequest>) -> Result<StatusCode, AppError> {
+    let username = input.username.trim().to_string();
+    if username.is_empty() || input.new_password.chars().count() < 12 || input.new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    let limiter_key = format!("recover:{}", username.to_lowercase());
+    if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    let user_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE lower(username)=lower($1)").bind(&username).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let Some(user_id) = user_id else { return Err(AppError::BadRequest); };
+    let code_hash = hash_session_token(&normalize_recovery_code(&input.code));
+    let code_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM recovery_codes WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL")
+        .bind(user_id).bind(&code_hash).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let Some(code_id) = code_id else { return Err(AppError::BadRequest); };
+    let hashed = hash_password(&input.new_password).map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE recovery_codes SET used_at=now() WHERE id=$1").bind(code_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL RETURNING id")
+        .bind(user_id).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if !revoked.is_empty() {
+        sqlx::query("DELETE FROM presence_connections WHERE session_id = ANY($1)").bind(&revoked).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    }
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    state.password_limiter.reset(&limiter_key);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, AppError> {
+    let token_hash = hash_session_token(bearer(&headers)?);
+    let revoked = super::presence::revoke_session(&state, &token_hash)
+        .await
+        .map_err(|error| { tracing::error!(error = %error, "session revocation failed"); AppError::Internal })?;
+    if !revoked { return Err(AppError::Unauthorized); }
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -1,0 +1,1016 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
+
+type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
+type CallMedia = 'audio' | 'video';
+type CallSignalEvent = {
+  event: 'call.signal';
+  callId: string;
+  conversationId: string;
+  fromUserId: string;
+  signalType: CallSignalType;
+  payload: Record<string, unknown>;
+};
+type CallStatus = 'idle' | 'outgoing' | 'incoming' | 'connecting' | 'connected' | 'error';
+type CallState = { callId: string; status: CallStatus; error: string; media: CallMedia };
+
+type Options = { peerId: string | undefined; conversationId: string | null };
+type DeviceChoices = { audioInputs: MediaDeviceInfo[]; audioOutputs: MediaDeviceInfo[]; videoInputs: MediaDeviceInfo[] };
+type AudioProcessing = { echoCancellation: boolean; noiseSuppression: boolean; autoGainControl: boolean };
+type VideoQuality = '720p' | '1080p' | '480p';
+
+const SETTINGS_KEY = 'opencord.call.settings.v1';
+type PersistedCallSettings = {
+  audioInputId: string; audioOutputId: string; videoInputId: string;
+  remoteVolume: number; audioProcessing: AudioProcessing; videoQuality: VideoQuality;
+  callSoundsEnabled: boolean; callSoundsVolume: number; remoteScreenVolume: number;
+};
+const DEFAULT_CALL_SETTINGS: PersistedCallSettings = {
+  audioInputId: '', audioOutputId: '', videoInputId: '', remoteVolume: 1,
+  audioProcessing: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  videoQuality: '720p', callSoundsEnabled: true, callSoundsVolume: 0.75, remoteScreenVolume: 0.8,
+};
+function loadCallSettings(): PersistedCallSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return DEFAULT_CALL_SETTINGS;
+    const value = JSON.parse(raw) as Partial<PersistedCallSettings>;
+    return {
+      audioInputId: typeof value.audioInputId === 'string' ? value.audioInputId : '',
+      audioOutputId: typeof value.audioOutputId === 'string' ? value.audioOutputId : '',
+      videoInputId: typeof value.videoInputId === 'string' ? value.videoInputId : '',
+      remoteVolume: typeof value.remoteVolume === 'number' && Number.isFinite(value.remoteVolume) ? Math.max(0, Math.min(1, value.remoteVolume)) : 1,
+      audioProcessing: {
+        echoCancellation: value.audioProcessing?.echoCancellation ?? true,
+        noiseSuppression: value.audioProcessing?.noiseSuppression ?? true,
+        autoGainControl: value.audioProcessing?.autoGainControl ?? true,
+      },
+      videoQuality: value.videoQuality === '480p' || value.videoQuality === '1080p' ? value.videoQuality : '720p',
+      callSoundsEnabled: value.callSoundsEnabled !== false,
+      callSoundsVolume: typeof value.callSoundsVolume === 'number' && Number.isFinite(value.callSoundsVolume) ? Math.max(0, Math.min(1, value.callSoundsVolume)) : 0.75,
+      remoteScreenVolume: typeof value.remoteScreenVolume === 'number' && Number.isFinite(value.remoteScreenVolume) ? Math.max(0, Math.min(1, value.remoteScreenVolume)) : 0.8,
+    };
+  } catch { return DEFAULT_CALL_SETTINGS; }
+}
+
+const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
+type IceConfigResponse = { iceServers?: RTCIceServer[]; expiresAt?: number; turnConfigured?: boolean };
+async function loadIceServers(): Promise<RTCIceServer[]> {
+  try {
+    const config = await invoke<IceConfigResponse>('call_ice_config');
+    if (Array.isArray(config.iceServers) && config.iceServers.length > 0) return config.iceServers;
+  } catch (error) {
+    console.warn('OpenCord ICE config unavailable; using public STUN fallback.', error);
+  }
+  return FALLBACK_ICE_SERVERS;
+}
+
+export function useVoiceCall({ peerId, conversationId }: Options) {
+  const [call, setCall] = useState<CallState>({ callId: '', status: 'idle', error: '', media: 'audio' });
+  const [muted, setMuted] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(true);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const [remoteHasVideo, setRemoteHasVideo] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [screenSharing, setScreenSharing] = useState(false);
+  const [screenAudioEnabled, setScreenAudioEnabled] = useState(true);
+  const [screenAudioVolume, setScreenAudioVolume] = useState(0.8);
+  const [screenAudioAvailable, setScreenAudioAvailable] = useState(false);
+  const [screenAudioWarning, setScreenAudioWarning] = useState('');
+  const [screenQualityLabel, setScreenQualityLabel] = useState('1080p · 60 FPS');
+  const [devices, setDevices] = useState<DeviceChoices>({ audioInputs: [], audioOutputs: [], videoInputs: [] });
+  const [initialSettings] = useState(loadCallSettings);
+  const [audioInputId, setAudioInputId] = useState(initialSettings.audioInputId);
+  const [audioOutputId, setAudioOutputId] = useState(initialSettings.audioOutputId);
+  const [videoInputId, setVideoInputId] = useState(initialSettings.videoInputId);
+  const [remoteVolume, setRemoteVolume] = useState(initialSettings.remoteVolume);
+  const [remoteScreenVolume, setRemoteScreenVolume] = useState(initialSettings.remoteScreenVolume);
+  const [remoteScreenAudioActive, setRemoteScreenAudioActive] = useState(false);
+  const [audioProcessing, setAudioProcessing] = useState<AudioProcessing>(initialSettings.audioProcessing);
+  const [videoQuality, setVideoQuality] = useState<VideoQuality>(initialSettings.videoQuality);
+  const [callSoundsEnabled, setCallSoundsEnabled] = useState(initialSettings.callSoundsEnabled);
+  const [callSoundsVolume, setCallSoundsVolume] = useState(initialSettings.callSoundsVolume);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteScreenAudioStream, setRemoteScreenAudioStream] = useState<MediaStream | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const remoteScreenAudioRef = useRef<HTMLAudioElement>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement>(null);
+  const localVideoRef = useRef<HTMLVideoElement>(null);
+  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const screenStatsTimerRef = useRef<number | null>(null);
+  const screenSenderParametersRef = useRef<RTCRtpSendParameters | null>(null);
+  const screenStatsPreviousRef = useRef<{ timestamp: number; bytesSent: number } | null>(null);
+  const screenAudioSenderRef = useRef<RTCRtpSender | null>(null);
+  const cameraVideoSenderRef = useRef<RTCRtpSender | null>(null);
+  const screenAudioContextRef = useRef<AudioContext | null>(null);
+  const screenAudioGainRef = useRef<GainNode | null>(null);
+  const screenQualityLevelRef = useRef(0);
+  const screenBadSamplesRef = useRef(0);
+  const screenGoodSamplesRef = useRef(0);
+  const screenAdaptationBusyRef = useRef(false);
+  const remoteCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const callRef = useRef(call);
+  const cameraEnabledRef = useRef(cameraEnabled);
+  cameraEnabledRef.current = cameraEnabled;
+  const callSoundsEnabledRef = useRef(callSoundsEnabled);
+  const callSoundsVolumeRef = useRef(callSoundsVolume);
+  callSoundsEnabledRef.current = callSoundsEnabled;
+  callSoundsVolumeRef.current = callSoundsVolume;
+  const mountedRef = useRef(true);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectingRef = useRef(false);
+  callRef.current = call;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+        audioInputId, audioOutputId, videoInputId, remoteVolume, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume,
+      } satisfies PersistedCallSettings));
+    } catch { /* Settings remain usable for this session if storage is unavailable. */ }
+  }, [audioInputId, audioOutputId, videoInputId, remoteVolume, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume]);
+
+
+
+  const setStatus = (status: CallStatus, error = '') => {
+    if (mountedRef.current) setCall((current) => ({ ...current, status, error }));
+  };
+
+  const sendSignal = useCallback(async (
+    targetUserId: string, callId: string, signalType: CallSignalType,
+    payload: Record<string, unknown> = {},
+  ) => {
+    if (!conversationId) throw new Error('Диалог ещё не готов.');
+    await invoke('call_signal', { callId, conversationId, targetUserId, signalType, payload });
+  }, [conversationId]);
+
+  const closeMedia = useCallback(() => {
+    if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
+    reconnectAttemptsRef.current = 0;
+    reconnectingRef.current = false;
+    peerConnectionRef.current?.close();
+    peerConnectionRef.current = null;
+    if (screenStatsTimerRef.current !== null) window.clearInterval(screenStatsTimerRef.current);
+    screenStatsTimerRef.current = null;
+    screenStatsPreviousRef.current = null;
+    screenSenderParametersRef.current = null;
+    screenAudioSenderRef.current = null;
+    cameraVideoSenderRef.current = null;
+    screenAudioGainRef.current = null;
+    if (screenAudioContextRef.current) void screenAudioContextRef.current.close().catch(() => undefined);
+    screenAudioContextRef.current = null;
+    screenStreamRef.current?.getTracks().forEach((track) => track.stop());
+    screenStreamRef.current = null;
+    localStreamRef.current?.getTracks().forEach((track) => track.stop());
+    localStreamRef.current = null;
+    remoteCandidatesRef.current = [];
+    setRemoteStream(null);
+    setRemoteScreenAudioStream(null);
+    setRemoteScreenAudioActive(false);
+    setLocalStream(null);
+    setMuted(false);
+    setSpeakerEnabled(true);
+    setCameraEnabled(false);
+    setRemoteHasVideo(false);
+    setCameraError('');
+    setScreenSharing(false);
+    setScreenAudioAvailable(false);
+    setScreenAudioWarning('');
+    setScreenQualityLabel('1080p · 60 FPS');
+    screenQualityLevelRef.current = 0;
+    screenBadSamplesRef.current = 0;
+    screenGoodSamplesRef.current = 0;
+  }, []);
+
+  const refreshDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const list = await navigator.mediaDevices.enumerateDevices();
+    setDevices({
+      audioInputs: list.filter((d) => d.kind === 'audioinput'),
+      audioOutputs: list.filter((d) => d.kind === 'audiooutput'),
+      videoInputs: list.filter((d) => d.kind === 'videoinput'),
+    });
+  }, []);
+
+  const audioConstraints = useCallback((): MediaTrackConstraints => ({
+    ...(audioInputId ? { deviceId: { exact: audioInputId } } : {}),
+    echoCancellation: audioProcessing.echoCancellation,
+    noiseSuppression: audioProcessing.noiseSuppression,
+    autoGainControl: audioProcessing.autoGainControl,
+  }), [audioInputId, audioProcessing]);
+
+  const videoConstraints = useCallback((): MediaTrackConstraints => {
+    const size = videoQuality === '1080p' ? [1920, 1080] : videoQuality === '480p' ? [640, 480] : [1280, 720];
+    return { ...(videoInputId ? { deviceId: { exact: videoInputId } } : {}), width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: 30, max: 30 } };
+  }, [videoInputId, videoQuality]);
+
+  const acquireMedia = useCallback(async (media: CallMedia) => {
+    if (localStreamRef.current) return localStreamRef.current;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('WebRTC или доступ к устройствам недоступен в текущем WebView.');
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: audioConstraints(),
+      video: media === 'video' ? videoConstraints() : false,
+    });
+    localStreamRef.current = stream;
+    setLocalStream(stream);
+    await refreshDevices();
+    return stream;
+  }, [audioConstraints, refreshDevices, videoConstraints]);
+
+  const flushRemoteCandidates = useCallback(async (pc: RTCPeerConnection) => {
+    const queued = remoteCandidatesRef.current.splice(0);
+    for (const candidate of queued) await pc.addIceCandidate(new RTCIceCandidate(candidate));
+  }, []);
+
+  const createPeerConnection = useCallback(async (callId: string) => {
+    if (peerConnectionRef.current) return peerConnectionRef.current;
+    // Every call starts as an audio call. A reserved video transceiver lets
+    // either side add or remove its camera later without a second call mode.
+    const stream = await acquireMedia('audio');
+    const iceServers = await loadIceServers();
+    const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
+    peerConnectionRef.current = pc;
+    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    let videoSender = pc.getSenders().find((sender) => sender.track?.kind === 'video');
+    if (!videoSender) {
+      videoSender = pc.addTransceiver('video', { direction: 'sendrecv' }).sender;
+    }
+    cameraVideoSenderRef.current = videoSender;
+    // Reserve a second audio m-line during initial negotiation. This lets us
+    // attach captured system audio later without renegotiating an active call.
+    screenAudioSenderRef.current = pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
+    pc.onicecandidate = (event) => {
+      if (!event.candidate || !peerId) return;
+      void sendSignal(peerId, callId, 'ice', { candidate: event.candidate.toJSON() })
+        .catch((error) => setStatus('error', `Не удалось передать ICE-кандидат: ${String(error)}`));
+    };
+    pc.ontrack = (event) => {
+      // The main microphone track is sent with a MediaStream (addTrack), but
+      // the reserved transceiver for captured system audio is created without
+      // a stream. Browsers only play one audio track per <audio> element, so
+      // the screen-audio track must go to its own element and volume control.
+      if (event.track.kind === 'audio' && event.streams.length === 0) {
+        setRemoteScreenAudioStream(new MediaStream([event.track]));
+        return;
+      }
+      const incoming = event.streams[0] ?? new MediaStream([event.track]);
+      setRemoteStream((current) => {
+        if (!current) return incoming;
+        const tracks = current.getTracks();
+        if (!tracks.some((track) => track.id === event.track.id)) tracks.push(event.track);
+        return new MediaStream(tracks);
+      });
+    };
+    const attemptIceRestart = async () => {
+      if (reconnectingRef.current || pc.signalingState !== 'stable' || !peerId || callRef.current.status === 'idle') return;
+      if (reconnectAttemptsRef.current >= 2) {
+        setStatus('error', 'Не удалось восстановить соединение. Проверьте сеть; возможно, потребуется TURN-сервер.');
+        return;
+      }
+      reconnectingRef.current = true;
+      reconnectAttemptsRef.current += 1;
+      setStatus('connecting', `Восстанавливаем соединение… (${reconnectAttemptsRef.current}/2)`);
+      try {
+        const offer = await pc.createOffer({ iceRestart: true });
+        await pc.setLocalDescription(offer);
+        await sendSignal(peerId, callId, 'offer', { type: offer.type, sdp: offer.sdp });
+      } catch (error) {
+        setStatus('error', `Не удалось перезапустить ICE: ${String(error)}`);
+      } finally {
+        window.setTimeout(() => { reconnectingRef.current = false; }, 1500);
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') {
+        reconnectAttemptsRef.current = 0;
+        reconnectingRef.current = false;
+        if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+        setStatus('connected');
+      }
+      if (pc.connectionState === 'failed') void attemptIceRestart();
+      if (pc.connectionState === 'disconnected') {
+        setStatus('connecting', 'Связь прервалась. Пытаемся восстановить…');
+        if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = window.setTimeout(() => {
+          if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'failed') void attemptIceRestart();
+        }, 3000);
+      }
+      if (pc.connectionState === 'closed' && callRef.current.status !== 'idle') setStatus('idle');
+    };
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed') void attemptIceRestart();
+      if (pc.iceConnectionState === 'disconnected' && reconnectTimerRef.current === null) {
+        reconnectTimerRef.current = window.setTimeout(() => {
+          reconnectTimerRef.current = null;
+          if (pc.iceConnectionState === 'disconnected') void attemptIceRestart();
+        }, 3000);
+      }
+    };
+    return pc;
+  }, [acquireMedia, peerId, sendSignal]);
+
+  const finishCall = useCallback(async (signalType?: 'end' | 'reject') => {
+    const current = callRef.current;
+    if (callSoundsEnabled && current.status !== 'idle') playCallTone(signalType === 'reject' ? 'rejected' : 'ended', callSoundsVolume);
+    if (signalType && current.callId && peerId) {
+      try { await sendSignal(peerId, current.callId, signalType); } catch { /* Local teardown must still complete. */ }
+    }
+    closeMedia();
+    if (mountedRef.current) setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
+  }, [callSoundsEnabled, callSoundsVolume, closeMedia, peerId, sendSignal]);
+
+  const start = useCallback(async () => {
+    if (!peerId || !conversationId || callRef.current.status !== 'idle') return;
+    const callId = crypto.randomUUID();
+    remoteCandidatesRef.current = [];
+    reconnectAttemptsRef.current = 0;
+    setCameraEnabled(false);
+    setRemoteHasVideo(false);
+    setCameraError('');
+    // Unified call model: always negotiate audio first; camera is optional.
+    setCall({ callId, status: 'connecting', error: '', media: 'audio' });
+    try {
+      await acquireMedia('audio');
+      await sendSignal(peerId, callId, 'invite', { media: 'audio', unified: true });
+      setStatus('outgoing');
+    } catch (error) {
+      closeMedia();
+      setCall({ callId: '', status: 'error', error: error instanceof Error ? error.message : String(error), media: 'audio' });
+    }
+  }, [acquireMedia, closeMedia, conversationId, peerId, sendSignal]);
+
+  const accept = useCallback(async () => {
+    const current = callRef.current;
+    if (!current.callId || !peerId) return;
+    if (callSoundsEnabled) playCallTone('accepted', callSoundsVolume);
+    try {
+      // Legacy video invites are accepted as a unified call too: the remote
+      // video track arrives on the reserved transceiver.
+      await acquireMedia('audio');
+      await createPeerConnection(current.callId);
+      setStatus('connecting');
+      await sendSignal(peerId, current.callId, 'accept');
+    } catch (error) {
+      // Let the caller stop ringing even when local media acquisition failed.
+      if (current.callId) await sendSignal(peerId, current.callId, 'reject').catch(() => undefined);
+      setStatus('error', error instanceof Error ? error.message : String(error));
+    }
+  }, [acquireMedia, callSoundsEnabled, callSoundsVolume, createPeerConnection, peerId, sendSignal]);
+
+  const replaceMediaTrack = useCallback(async (kind: 'audio' | 'video', constraints: MediaTrackConstraints) => {
+    const current = localStreamRef.current;
+    if (!current) return;
+    const fresh = await navigator.mediaDevices.getUserMedia({ audio: kind === 'audio' ? constraints : false, video: kind === 'video' ? constraints : false });
+    const nextTrack = kind === 'audio' ? fresh.getAudioTracks()[0] : fresh.getVideoTracks()[0];
+    if (!nextTrack) { fresh.getTracks().forEach((track) => track.stop()); throw new Error('Устройство не вернуло медиапоток.'); }
+    const sender = peerConnectionRef.current?.getSenders().find((item) => item.track?.kind === kind);
+    if (sender) await sender.replaceTrack(nextTrack);
+    const oldTracks = current.getTracks().filter((track) => track.kind === kind);
+    if (oldTracks.length) nextTrack.enabled = oldTracks[0].enabled;
+    oldTracks.forEach((track) => { current.removeTrack(track); track.stop(); });
+    current.addTrack(nextTrack);
+    fresh.getTracks().filter((track) => track !== nextTrack).forEach((track) => track.stop());
+    setLocalStream(new MediaStream(current.getTracks()));
+    await refreshDevices();
+  }, [refreshDevices]);
+
+  useEffect(() => {
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.addEventListener) return;
+    const handleDeviceChange = () => {
+      void refreshDevices().then(() => {
+        void (async () => {
+          const list = await mediaDevices.enumerateDevices();
+          const available = new Set(list.map((device) => device.deviceId));
+          if (audioInputId && !available.has(audioInputId)) {
+            setAudioInputId('');
+            if (localStreamRef.current?.getAudioTracks().length) {
+              await replaceMediaTrack('audio', {
+                echoCancellation: audioProcessing.echoCancellation,
+                noiseSuppression: audioProcessing.noiseSuppression,
+                autoGainControl: audioProcessing.autoGainControl,
+              }).catch((error) => setStatus('error', `Микрофон отключён. Не удалось переключиться на устройство по умолчанию: ${String(error)}`));
+            }
+          }
+          if (videoInputId && !available.has(videoInputId)) {
+            setVideoInputId('');
+            if (!screenStreamRef.current && localStreamRef.current?.getVideoTracks().length) {
+              await replaceMediaTrack('video', { width: { ideal: 1280 }, height: { ideal: 720 } })
+                .catch((error) => setStatus('error', `Камера отключена. Не удалось переключиться на устройство по умолчанию: ${String(error)}`));
+            }
+          }
+          if (audioOutputId && !available.has(audioOutputId)) {
+            setAudioOutputId('');
+            const audio = remoteAudioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
+            if (audio?.setSinkId) await audio.setSinkId('').catch(() => undefined);
+          }
+        })();
+      }).catch(() => undefined);
+    };
+    mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+  }, [audioInputId, audioOutputId, audioProcessing, refreshDevices, replaceMediaTrack, videoInputId]);
+
+  const selectAudioInput = useCallback(async (id: string) => {
+    setAudioInputId(id);
+    if (localStreamRef.current) await replaceMediaTrack('audio', { ...(id ? { deviceId: { exact: id } } : {}), echoCancellation: audioProcessing.echoCancellation, noiseSuppression: audioProcessing.noiseSuppression, autoGainControl: audioProcessing.autoGainControl });
+  }, [audioProcessing, replaceMediaTrack]);
+
+  const selectCamera = useCallback(async (id: string) => {
+    if (screenStreamRef.current) throw new Error('Сначала остановите демонстрацию экрана, затем смените камеру.');
+    setVideoInputId(id);
+    if (localStreamRef.current?.getVideoTracks().length) await replaceMediaTrack('video', { ...(id ? { deviceId: { exact: id } } : {}), width: { ideal: videoQuality === '1080p' ? 1920 : videoQuality === '480p' ? 640 : 1280 }, height: { ideal: videoQuality === '1080p' ? 1080 : videoQuality === '480p' ? 480 : 720 }, frameRate: { ideal: 30, max: 30 } });
+  }, [replaceMediaTrack, videoQuality]);
+
+  const selectAudioOutput = useCallback(async (id: string) => {
+    setAudioOutputId(id);
+    const audio = remoteAudioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
+    if (audio?.setSinkId) await audio.setSinkId(id);
+    const screenAudio = remoteScreenAudioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
+    if (screenAudio?.setSinkId) await screenAudio.setSinkId(id).catch(() => undefined);
+  }, []);
+
+  const changeRemoteVolume = useCallback((value: number) => {
+    const volume = Math.max(0, Math.min(1, value));
+    setRemoteVolume(volume);
+    if (remoteAudioRef.current) remoteAudioRef.current.volume = volume;
+  }, []);
+
+  const changeRemoteScreenVolume = useCallback((value: number) => {
+    const volume = Math.max(0, Math.min(1, value));
+    setRemoteScreenVolume(volume);
+    if (remoteScreenAudioRef.current) remoteScreenAudioRef.current.volume = volume;
+  }, []);
+
+  const updateAudioProcessing = useCallback(async (key: keyof AudioProcessing, value: boolean) => {
+    const next = { ...audioProcessing, [key]: value };
+    setAudioProcessing(next);
+    if (localStreamRef.current?.getAudioTracks().length) {
+      await replaceMediaTrack('audio', { ...(audioInputId ? { deviceId: { exact: audioInputId } } : {}), echoCancellation: next.echoCancellation, noiseSuppression: next.noiseSuppression, autoGainControl: next.autoGainControl });
+    }
+  }, [audioInputId, audioProcessing, replaceMediaTrack]);
+
+  const changeVideoQuality = useCallback(async (quality: VideoQuality) => {
+    setVideoQuality(quality);
+    const track = localStreamRef.current?.getVideoTracks()[0];
+    if (track && !screenStreamRef.current) {
+      const size = quality === '1080p' ? [1920, 1080] : quality === '480p' ? [640, 480] : [1280, 720];
+      await track.applyConstraints({ width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: 30, max: 30 } });
+    }
+  }, []);
+
+  const changeScreenAudioVolume = useCallback((value: number) => {
+    const volume = Math.max(0, Math.min(1, value));
+    setScreenAudioVolume(volume);
+    if (screenAudioGainRef.current) screenAudioGainRef.current.gain.setTargetAtTime(volume, screenAudioGainRef.current.context.currentTime, 0.015);
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const next = !muted;
+    localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
+    setMuted(next);
+  }, [muted]);
+
+  const toggleSpeaker = useCallback(() => setSpeakerEnabled((enabled) => !enabled), []);
+  const toggleCamera = useCallback(async () => {
+    if (callRef.current.status === 'idle') return;
+    const current = localStreamRef.current;
+    if (!current) return;
+    if (cameraEnabled) {
+      // Stop the capture track to release the camera device; the negotiated
+      // transceiver stays alive so the camera can be enabled again later.
+      current.getVideoTracks().forEach((track) => { track.enabled = false; track.stop(); current.removeTrack(track); });
+      if (!screenStreamRef.current && cameraVideoSenderRef.current) {
+        await cameraVideoSenderRef.current.replaceTrack(null).catch(() => undefined);
+      }
+      setLocalStream(new MediaStream(current.getTracks()));
+      setCameraEnabled(false);
+      setCameraError('');
+      return;
+    }
+    let acquiredTrack: MediaStreamTrack | null = null;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Доступ к камере недоступен в текущем WebView.');
+      const fresh = await navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints() });
+      const track = fresh.getVideoTracks()[0];
+      if (!track) { fresh.getTracks().forEach((item) => item.stop()); throw new Error('Камера не вернула видеопоток.'); }
+      acquiredTrack = track;
+      current.addTrack(track);
+      setLocalStream(new MediaStream(current.getTracks()));
+      if (!screenStreamRef.current) {
+        if (cameraVideoSenderRef.current) await cameraVideoSenderRef.current.replaceTrack(track);
+        else if (peerConnectionRef.current) peerConnectionRef.current.addTrack(track, current);
+      }
+      setCameraEnabled(true);
+      setCameraError('');
+      await refreshDevices();
+    } catch (error) {
+      // A missing/busy camera must not drop the audio connection.
+      if (acquiredTrack) {
+        acquiredTrack.stop();
+        current.removeTrack(acquiredTrack);
+        setLocalStream(new MediaStream(current.getTracks()));
+        if (!screenStreamRef.current) await cameraVideoSenderRef.current?.replaceTrack(null).catch(() => undefined);
+      }
+      setCameraError(error instanceof Error ? error.message : String(error));
+    }
+  }, [cameraEnabled, refreshDevices, videoConstraints]);
+
+  const stopScreenShare = useCallback(async () => {
+    const screenStream = screenStreamRef.current;
+    if (!screenStream) return;
+    if (screenStatsTimerRef.current !== null) window.clearInterval(screenStatsTimerRef.current);
+    screenStatsTimerRef.current = null;
+    screenStatsPreviousRef.current = null;
+    screenStream.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+    screenStreamRef.current = null;
+    const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
+    const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
+    if (videoSender) {
+      await videoSender.replaceTrack(cameraEnabledRef.current ? cameraTrack : null);
+      const previous = screenSenderParametersRef.current;
+      if (previous) {
+        try { await videoSender.setParameters(previous); } catch (error) { console.warn('OpenCord could not restore video sender parameters.', error); }
+      }
+    }
+    if (screenAudioSenderRef.current) await screenAudioSenderRef.current.replaceTrack(null).catch(() => undefined);
+    screenAudioGainRef.current = null;
+    if (screenAudioContextRef.current) await screenAudioContextRef.current.close().catch(() => undefined);
+    screenAudioContextRef.current = null;
+    screenSenderParametersRef.current = null;
+    screenQualityLevelRef.current = 0;
+    screenBadSamplesRef.current = 0;
+    screenGoodSamplesRef.current = 0;
+    setScreenAudioAvailable(false);
+    setScreenAudioWarning('');
+    setScreenQualityLabel('1080p · 60 FPS');
+    setScreenSharing(false);
+    if (callRef.current.callId && peerId) {
+      // Soft presence signal: lets the remote controller auto-stop when the
+      // owner ends the share (it does not grant or execute anything).
+      void sendSignal(peerId, callRef.current.callId, 'screen_state', { sharing: false }).catch(() => undefined);
+    }
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+      void localVideoRef.current.play().catch(() => undefined);
+    }
+  }, [peerId, sendSignal]);
+
+  const startScreenShare = useCallback(async () => {
+    if (callRef.current.status !== 'connected') {
+      throw new Error('Демонстрация экрана доступна во время активного звонка.');
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('Захват экрана недоступен в текущей версии WebView2.');
+    }
+    const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
+    if (!videoSender) throw new Error('Видеоканал ещё не готов. Попробуйте через несколько секунд.');
+    // Create/resume the Web Audio graph while the click still has user
+    // activation. Otherwise the system-audio graph can stay suspended after
+    // the screen picker closes and the remote side receives silence.
+    const preparedAudioContext = screenAudioEnabled ? new AudioContext() : null;
+    if (preparedAudioContext) {
+      try {
+        if (preparedAudioContext.state === 'suspended') await preparedAudioContext.resume();
+      } catch { /* Retried from the next pointer/key gesture below. */ }
+    }
+    type ExtendedDisplayMediaOptions = DisplayMediaStreamOptions & {
+      systemAudio?: 'include' | 'exclude';
+      monitorTypeSurfaces?: 'include' | 'exclude';
+    };
+    let displayStream: MediaStream;
+    try {
+      const displayOptions: ExtendedDisplayMediaOptions = {
+        video: {
+          width: { ideal: 1920, max: 1920 },
+          height: { ideal: 1080, max: 1080 },
+          frameRate: { ideal: 60, max: 60 },
+        },
+        audio: screenAudioEnabled
+          ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } as MediaTrackConstraints
+          : false,
+        systemAudio: screenAudioEnabled ? 'include' : 'exclude',
+        monitorTypeSurfaces: 'include',
+      };
+      displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+    } catch (error) {
+      if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+      throw error;
+    }
+    const displayTrack = displayStream.getVideoTracks()[0];
+    if (!displayTrack) {
+      displayStream.getTracks().forEach((track) => track.stop());
+      if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+      throw new Error('Не удалось получить видеопоток экрана.');
+    }
+    try {
+      if (preparedAudioContext) screenAudioContextRef.current = preparedAudioContext;
+      displayTrack.contentHint = 'motion';
+      const senderParameters = videoSender.getParameters();
+      screenSenderParametersRef.current = structuredClone(senderParameters);
+      const encodings = senderParameters.encodings?.length ? senderParameters.encodings : [{}];
+      senderParameters.encodings = encodings.map((encoding) => ({
+        ...encoding,
+        maxBitrate: 8_000_000,
+        maxFramerate: 60,
+        scaleResolutionDownBy: 1,
+      }));
+      // Prefer preserving motion smoothness; the browser can still adapt bitrate to congestion.
+      (senderParameters as RTCRtpSendParameters & { degradationPreference?: 'maintain-framerate' | 'maintain-resolution' | 'balanced' }).degradationPreference = 'maintain-framerate';
+      await videoSender.setParameters(senderParameters);
+      await videoSender.replaceTrack(displayTrack);
+      screenStreamRef.current = displayStream;
+      const displayAudioTrack = displayStream.getAudioTracks()[0];
+      if (screenAudioEnabled && displayAudioTrack && screenAudioSenderRef.current && screenAudioContextRef.current) {
+        const audioContext = screenAudioContextRef.current;
+        if (audioContext.state === 'suspended') {
+          try { await audioContext.resume(); } catch { /* Unlocked by the next gesture. */ }
+          if (audioContext.state === 'suspended') {
+            const unlock = () => { void audioContext.resume().catch(() => undefined); };
+            window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+            window.addEventListener('keydown', unlock, { once: true });
+          }
+        }
+        const source = audioContext.createMediaStreamSource(new MediaStream([displayAudioTrack]));
+        const gain = audioContext.createGain();
+        const destination = audioContext.createMediaStreamDestination();
+        gain.gain.value = screenAudioVolume;
+        source.connect(gain);
+        gain.connect(destination);
+        const outgoingAudioTrack = destination.stream.getAudioTracks()[0];
+        if (!outgoingAudioTrack) throw new Error('Не удалось подготовить системный звук для передачи.');
+        await screenAudioSenderRef.current.replaceTrack(outgoingAudioTrack);
+        screenAudioGainRef.current = gain;
+        setScreenAudioAvailable(true);
+        setScreenAudioWarning('');
+      } else {
+        setScreenAudioAvailable(false);
+        setScreenAudioWarning(screenAudioEnabled
+          ? 'Windows не предоставила звук для выбранного источника. В окне выбора экрана включите «Поделиться системным звуком» или выберите весь экран.'
+          : '');
+      }
+      displayTrack.onended = () => { void stopScreenShare(); };
+      setScreenSharing(true);
+      if (callRef.current.callId && peerId) {
+        void sendSignal(peerId, callRef.current.callId, 'screen_state', { sharing: true }).catch(() => undefined);
+      }
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = displayStream;
+        void localVideoRef.current.play().catch(() => undefined);
+      }
+
+      // Sample sender/ICE statistics for diagnosis without flooding the console.
+      screenStatsTimerRef.current = window.setInterval(() => {
+        const pc = peerConnectionRef.current;
+        if (!pc || !screenStreamRef.current) return;
+        void pc.getStats().then(async (report) => {
+          // Keep the diagnostics compatible with the DOM typings shipped by the
+          // project's TypeScript version. Some WebRTC stats interfaces are not
+          // exposed consistently across TypeScript/lib.dom releases.
+          type ScreenOutboundStats = RTCOutboundRtpStreamStats & {
+            kind?: string;
+            bytesSent?: number;
+            framesPerSecond?: number;
+            framesEncoded?: number;
+            qualityLimitationReason?: string;
+          };
+          type ScreenRemoteInboundStats = RTCStats & {
+            kind?: string;
+            packetsLost?: number;
+            fractionLost?: number;
+          };
+          type ScreenCandidateStats = RTCStats & { candidateType?: string };
+          let outbound: ScreenOutboundStats | undefined;
+          let remoteInbound: ScreenRemoteInboundStats | undefined;
+          let selectedPair: RTCIceCandidatePairStats | undefined;
+          report.forEach((stat) => {
+            if (stat.type === 'outbound-rtp') {
+              const videoStat = stat as ScreenOutboundStats;
+              if (videoStat.kind === 'video') outbound = videoStat;
+            }
+            if (stat.type === 'remote-inbound-rtp') {
+              const videoStat = stat as ScreenRemoteInboundStats;
+              if (videoStat.kind === 'video') remoteInbound = videoStat;
+            }
+            if (stat.type === 'candidate-pair') {
+              const pair = stat as RTCIceCandidatePairStats;
+              if (pair.state === 'succeeded' && pair.nominated) selectedPair = pair;
+            }
+          });
+          if (!outbound) return;
+          const previous = screenStatsPreviousRef.current;
+          const bytesSent = outbound.bytesSent ?? 0;
+          const qualityTiers = [
+            { width: 1920, height: 1080, fps: 60, scale: 1, bitrate: 8_000_000, label: '1080p · 60 FPS' },
+            { width: 1920, height: 1080, fps: 45, scale: 1, bitrate: 6_000_000, label: '1080p · 45 FPS' },
+            { width: 1920, height: 1080, fps: 30, scale: 1, bitrate: 5_000_000, label: '1080p · 30 FPS' },
+            { width: 1280, height: 720, fps: 30, scale: 1.5, bitrate: 3_500_000, label: '720p · 30 FPS' },
+            { width: 960, height: 540, fps: 24, scale: 2, bitrate: 2_200_000, label: '540p · 24 FPS' },
+          ];
+          const currentTier = qualityTiers[screenQualityLevelRef.current] ?? qualityTiers[0];
+          const observedFps = outbound.framesPerSecond ?? 0;
+          const cpuLimited = outbound.qualityLimitationReason === 'cpu'
+            || (outbound.framesPerSecond != null && observedFps < currentTier.fps * 0.72);
+          if (cpuLimited) {
+            screenBadSamplesRef.current += 1;
+            screenGoodSamplesRef.current = 0;
+          } else if (outbound.qualityLimitationReason === 'none' || (observedFps >= currentTier.fps * 0.88)) {
+            screenGoodSamplesRef.current += 1;
+            screenBadSamplesRef.current = 0;
+          } else {
+            screenBadSamplesRef.current = Math.max(0, screenBadSamplesRef.current - 1);
+            screenGoodSamplesRef.current = 0;
+          }
+          let nextLevel = screenQualityLevelRef.current;
+          if (screenBadSamplesRef.current >= 2 && nextLevel < qualityTiers.length - 1) nextLevel += 1;
+          else if (screenGoodSamplesRef.current >= 7 && nextLevel > 0) nextLevel -= 1;
+          if (nextLevel !== screenQualityLevelRef.current && !screenAdaptationBusyRef.current) {
+            screenAdaptationBusyRef.current = true;
+            screenQualityLevelRef.current = nextLevel;
+            screenBadSamplesRef.current = 0;
+            screenGoodSamplesRef.current = 0;
+            const tier = qualityTiers[nextLevel];
+            setScreenQualityLabel(tier.label);
+            const sender = pc.getSenders().find((item) => item.track?.kind === 'video');
+            if (sender) {
+              try {
+                const parameters = sender.getParameters();
+                parameters.encodings = (parameters.encodings?.length ? parameters.encodings : [{}]).map((encoding) => ({
+                  ...encoding, maxBitrate: tier.bitrate, maxFramerate: tier.fps, scaleResolutionDownBy: tier.scale,
+                }));
+                await sender.setParameters(parameters);
+                const activeTrack = screenStreamRef.current?.getVideoTracks()[0];
+                if (activeTrack) await activeTrack.applyConstraints({ frameRate: { ideal: tier.fps, max: tier.fps } }).catch(() => undefined);
+              } catch (adaptError) {
+                console.warn('OpenCord adaptive screen quality update failed.', adaptError);
+              }
+            }
+            screenAdaptationBusyRef.current = false;
+          }
+          const elapsedSeconds = previous ? (outbound.timestamp - previous.timestamp) / 1000 : 0;
+          const bitrateKbps = previous && elapsedSeconds > 0 ? Math.max(0, (bytesSent - previous.bytesSent) * 8 / elapsedSeconds / 1000) : 0;
+          screenStatsPreviousRef.current = { timestamp: outbound.timestamp, bytesSent };
+          const localCandidate = selectedPair ? report.get(selectedPair.localCandidateId) as ScreenCandidateStats | undefined : undefined;
+          const remoteCandidate = selectedPair ? report.get(selectedPair.remoteCandidateId) as ScreenCandidateStats | undefined : undefined;
+          console.debug('[OpenCord screen-share]', {
+            fps: outbound.framesPerSecond ?? null,
+            adaptiveQuality: screenQualityLevelRef.current,
+            bitrateKbps: Math.round(bitrateKbps),
+            framesEncoded: outbound.framesEncoded ?? null,
+            qualityLimitation: outbound.qualityLimitationReason ?? 'unknown',
+            remotePacketsLost: remoteInbound?.packetsLost ?? null,
+            remoteFractionLost: remoteInbound?.fractionLost ?? null,
+            candidateRoute: localCandidate?.candidateType && remoteCandidate?.candidateType ? `${localCandidate.candidateType} → ${remoteCandidate.candidateType}` : 'unknown',
+            rttMs: selectedPair?.currentRoundTripTime != null ? Math.round(selectedPair.currentRoundTripTime * 1000) : null,
+          });
+        }).catch((error) => console.debug('OpenCord screen-share stats unavailable.', error));
+      }, 3000);
+    } catch (error) {
+      const previous = screenSenderParametersRef.current;
+      if (previous) {
+        try { await videoSender.setParameters(previous); } catch (restoreError) { console.warn('OpenCord could not roll back screen-share sender parameters.', restoreError); }
+      }
+      if (screenAudioSenderRef.current) await screenAudioSenderRef.current.replaceTrack(null).catch(() => undefined);
+      screenAudioGainRef.current = null;
+      if (screenAudioContextRef.current) await screenAudioContextRef.current.close().catch(() => undefined);
+      screenAudioContextRef.current = null;
+      screenStreamRef.current = null;
+      setScreenAudioAvailable(false);
+      setScreenAudioWarning('');
+      screenSenderParametersRef.current = null;
+      displayStream.getTracks().forEach((track) => track.stop());
+      // A failure after replaceTrack must not leave the peer looking at a
+      // stopped screen track: restore the camera track (or silence) first.
+      const cameraTrack = cameraEnabledRef.current ? localStreamRef.current?.getVideoTracks()[0] ?? null : null;
+      try { await videoSender.replaceTrack(cameraTrack); } catch (restoreError) { console.warn('OpenCord could not restore camera after failed screen share.', restoreError); }
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+        void localVideoRef.current.play().catch(() => undefined);
+      }
+      throw error;
+    }
+  }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, peerId, sendSignal]);
+
+
+  useEffect(() => {
+    const unlock = () => unlockCallAudio();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!callSoundsEnabled) {
+      stopCallLoop();
+      return;
+    }
+    if (call.status === 'incoming') startCallLoop('incoming', callSoundsVolume);
+    else if (call.status === 'outgoing') startCallLoop('outgoing', callSoundsVolume);
+    else {
+      stopCallLoop();
+      if (call.status === 'error') playCallTone('error', callSoundsVolume);
+    }
+    return () => stopCallLoop();
+  }, [call.status, callSoundsEnabled, callSoundsVolume]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    let unlisten: (() => void) | undefined;
+    void listen<CallSignalEvent>('call-event', ({ payload }) => {
+      if (payload.event !== 'call.signal' || payload.conversationId !== conversationId) return;
+      if (peerId && payload.fromUserId !== peerId) return;
+      const current = callRef.current;
+      if (payload.signalType === 'invite') {
+        if (current.status !== 'idle') {
+          void sendSignal(payload.fromUserId, payload.callId, 'reject', { reason: 'busy' });
+          return;
+        }
+        const invitePayload = payload.payload as { media?: CallMedia };
+        const media: CallMedia = invitePayload.media === 'video' ? 'video' : 'audio';
+        remoteCandidatesRef.current = [];
+        reconnectAttemptsRef.current = 0;
+        setCall({ callId: payload.callId, status: 'incoming', error: '', media });
+        return;
+      }
+      if (!current.callId || payload.callId !== current.callId) return;
+      void (async () => {
+        try {
+          const pc = peerConnectionRef.current;
+          switch (payload.signalType) {
+            case 'accept': {
+              if (current.status !== 'outgoing') return;
+              if (callSoundsEnabledRef.current) playCallTone('accepted', callSoundsVolumeRef.current);
+              const connection = await createPeerConnection(payload.callId);
+              const offer = await connection.createOffer();
+              await connection.setLocalDescription(offer);
+              await sendSignal(payload.fromUserId, payload.callId, 'offer', { type: offer.type, sdp: offer.sdp });
+              setStatus('connecting');
+              break;
+            }
+            case 'reject':
+            case 'end':
+              if (callSoundsEnabledRef.current) playCallTone(payload.signalType === 'reject' ? 'rejected' : 'ended', callSoundsVolumeRef.current);
+              closeMedia();
+              setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
+              break;
+            case 'offer': {
+              const connection = pc ?? await createPeerConnection(payload.callId);
+              const sdp = payload.payload as { type?: RTCSdpType; sdp?: string };
+              if (!sdp.sdp || !sdp.type) throw new Error('Получено некорректное SDP-предложение.');
+              await connection.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: sdp.sdp }));
+              await flushRemoteCandidates(connection);
+              const answer = await connection.createAnswer();
+              await connection.setLocalDescription(answer);
+              await sendSignal(payload.fromUserId, payload.callId, 'answer', { type: answer.type, sdp: answer.sdp });
+              setStatus('connecting');
+              break;
+            }
+            case 'answer': {
+              if (!pc) return;
+              const sdp = payload.payload as { type?: RTCSdpType; sdp?: string };
+              if (!sdp.sdp || !sdp.type) throw new Error('Получен некорректный SDP-ответ.');
+              await pc.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: sdp.sdp }));
+              await flushRemoteCandidates(pc);
+              break;
+            }
+            case 'ice': {
+              const ice = payload.payload as { candidate?: RTCIceCandidateInit };
+              if (!ice.candidate) return;
+              if (pc?.remoteDescription) await pc.addIceCandidate(new RTCIceCandidate(ice.candidate));
+              else remoteCandidatesRef.current.push(ice.candidate);
+              break;
+            }
+          }
+        } catch (error) {
+          setStatus('error', error instanceof Error ? error.message : String(error));
+        }
+      })();
+    }).then((stop) => { unlisten = stop; }).catch((error) => {
+      setStatus('error', `Не удалось подписаться на события звонков: ${String(error)}`);
+    });
+    return () => {
+      unlisten?.();
+      const current = callRef.current;
+      if (current.status !== 'idle') {
+        if (current.callId && peerId) void sendSignal(peerId, current.callId, 'end').catch(() => undefined);
+        closeMedia();
+        // Reset even when the peer/conversation changes without a component
+        // unmount (logout, switching a private conversation, etc.).
+        setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
+        callRef.current = { callId: '', status: 'idle', error: '', media: 'audio' };
+      }
+      mountedRef.current = false;
+    };
+  }, [closeMedia, conversationId, createPeerConnection, flushRemoteCandidates, peerId, sendSignal]);
+
+  useEffect(() => {
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = remoteStream;
+      remoteAudioRef.current.muted = !speakerEnabled;
+      remoteAudioRef.current.volume = remoteVolume;
+      const audioElement = remoteAudioRef.current as HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
+      if (audioOutputId && audioElement.setSinkId) void audioElement.setSinkId(audioOutputId).catch(() => undefined);
+      if (remoteStream) void remoteAudioRef.current.play().catch(() => {
+        setStatus('error', 'Браузер заблокировал воспроизведение звука.');
+      });
+    }
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = remoteStream;
+      // The dedicated <audio> element owns playback and volume; the video
+      // element must stay muted to avoid double audio and ignored mute.
+      remoteVideoRef.current.muted = true;
+      if (remoteStream?.getVideoTracks().length) void remoteVideoRef.current.play().catch(() => undefined);
+    }
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = screenStreamRef.current ?? localStream;
+      if (localStream?.getVideoTracks().length) void localVideoRef.current.play().catch(() => undefined);
+    }
+  }, [audioOutputId, localStream, remoteStream, remoteVolume, speakerEnabled]);
+
+  useEffect(() => {
+    const tracks = remoteStream?.getVideoTracks() ?? [];
+    const update = () => setRemoteHasVideo(tracks.some((track) => track.readyState === 'live' && !track.muted));
+    update();
+    tracks.forEach((track) => {
+      track.addEventListener('mute', update);
+      track.addEventListener('unmute', update);
+      track.addEventListener('ended', update);
+    });
+    return () => tracks.forEach((track) => {
+      track.removeEventListener('mute', update);
+      track.removeEventListener('unmute', update);
+      track.removeEventListener('ended', update);
+    });
+  }, [remoteStream]);
+
+  // Captured system audio arrives on the reserved second audio transceiver.
+  // It is played by its own hidden <audio> element with an independent
+  // playback volume, so the remote microphone track cannot mask it.
+  useEffect(() => {
+    const audio = remoteScreenAudioRef.current;
+    if (!audio) return;
+    audio.srcObject = remoteScreenAudioStream;
+    audio.volume = remoteScreenVolume;
+    const sinkAudio = audio as HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
+    if (audioOutputId && sinkAudio.setSinkId) void sinkAudio.setSinkId(audioOutputId).catch(() => undefined);
+    if (remoteScreenAudioStream) void audio.play().catch(() => undefined);
+  }, [audioOutputId, remoteScreenAudioStream, remoteScreenVolume]);
+
+  useEffect(() => {
+    const tracks = remoteScreenAudioStream?.getAudioTracks() ?? [];
+    const update = () => setRemoteScreenAudioActive(tracks.some((track) => track.readyState === 'live' && !track.muted));
+    update();
+    tracks.forEach((track) => {
+      track.addEventListener('mute', update);
+      track.addEventListener('unmute', update);
+      track.addEventListener('ended', update);
+    });
+    return () => tracks.forEach((track) => {
+      track.removeEventListener('mute', update);
+      track.removeEventListener('unmute', update);
+      track.removeEventListener('ended', update);
+    });
+  }, [remoteScreenAudioStream]);
+
+  useEffect(() => () => { closeMedia(); disposeCallAudio(); }, [closeMedia]);
+
+  // Do not ring forever: an unanswered outgoing invitation ends after 45 s.
+  useEffect(() => {
+    if (call.status !== 'outgoing') return;
+    const timer = window.setTimeout(() => {
+      const current = callRef.current;
+      if (current.status !== 'outgoing') return;
+      if (current.callId && peerId) void sendSignal(peerId, current.callId, 'end').catch(() => undefined);
+      closeMedia();
+      if (mountedRef.current) setCall({ callId: '', status: 'error', error: 'Собеседник не ответил. Вызов отменён.', media: 'audio' });
+    }, 45_000);
+    return () => window.clearTimeout(timer);
+  }, [call.status, closeMedia, peerId, sendSignal]);
+
+  return {
+    call, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
+    start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
+    toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,
+    screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,
+    remoteScreenAudioActive, remoteScreenVolume, changeRemoteScreenVolume,
+    devices, audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality,
+    callSoundsEnabled, callSoundsVolume, setCallSoundsEnabled, setCallSoundsVolume,
+    refreshDevices, selectAudioInput, selectAudioOutput, selectCamera, changeRemoteVolume, updateAudioProcessing, changeVideoQuality,
+  };
+}

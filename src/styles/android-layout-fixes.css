@@ -1,0 +1,192 @@
+/* Android/mobile composition fixes.
+   Loaded after the legacy designer and premium layers so old desktop floors
+   cannot reintroduce horizontal overflow on phone-sized viewports. */
+
+html,
+body,
+#root {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+/* The designer layer still declares an 800px auth-screen floor. */
+@media (max-width: 620px) {
+  .auth-screen {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: var(--oc-viewport-height, 100dvh) !important;
+    height: var(--oc-viewport-height, 100dvh) !important;
+    padding: calc(20px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)) !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+  }
+
+  .auth-card {
+    box-sizing: border-box;
+    width: min(100%, 440px) !important;
+    max-width: 100%;
+    padding: 28px 24px !important;
+    margin: auto;
+  }
+
+
+  /* The keyboard reduces the visual viewport. Keep the form top-anchored and
+     scrollable instead of vertically centering it into the keyboard area. */
+  .auth-screen:has(.auth-card input:focus) {
+    place-items: start center !important;
+    align-content: start !important;
+    padding-top: calc(12px + env(safe-area-inset-top)) !important;
+    padding-bottom: calc(18px + env(safe-area-inset-bottom)) !important;
+    scroll-padding-block: 16px;
+  }
+
+  .auth-screen:has(.auth-card input:focus) .auth-card {
+    margin-block: 0 auto !important;
+  }
+
+  .auth-screen .auth-card input {
+    scroll-margin-block: 18px;
+  }
+
+  .auth-brand { margin-bottom: 22px !important; }
+  .auth-card > p { margin-bottom: 22px !important; }
+  .auth-field { margin: 14px 0 !important; }
+
+  /* Full-height phone dialogs respect both system bars. */
+  .oc-modal-backdrop {
+    box-sizing: border-box;
+    align-items: stretch;
+    padding: calc(6px + env(safe-area-inset-top)) 8px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .oc-dialog--av {
+    box-sizing: border-box;
+    width: 100% !important;
+    height: calc(var(--oc-viewport-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 12px);
+    max-height: none !important;
+    min-height: 0;
+  }
+
+  .oc-dialog--av .oc-dialog__header {
+    padding: 16px 16px 12px 18px;
+  }
+
+  .oc-dialog--av .av-dialog__body-wrap {
+    display: block;
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .oc-dialog--av .av-dialog__body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px 16px 22px;
+  }
+
+  .oc-dialog--av .av-settings__column { gap: 12px; }
+  .oc-dialog--av .av-settings__section { padding: 14px; }
+
+  .oc-dialog--av .oc-dialog__footer {
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .oc-dialog--av .oc-dialog__footer .oc-btn {
+    min-height: 44px;
+  }
+
+  .notifications-layout {
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .oc-dialog--account {
+    height: calc(var(--oc-viewport-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 12px) !important;
+    max-height: none !important;
+  }
+
+  .oc-dialog--account .account-main {
+    padding-bottom: calc(18px + env(safe-area-inset-bottom));
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* Also protect compact desktop windows from clipped dialog content. */
+@media (max-height: 660px) {
+  .oc-dialog--av {
+    max-height: calc(100dvh - 16px) !important;
+  }
+  .oc-dialog--av .av-dialog__body-wrap {
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 620px) {
+  .oc-workspace.oc-runtime--android .stage-scroll {
+    scroll-padding-bottom: 24px;
+  }
+}
+
+/* Stabilize the first chat mount. WebView can initially report the previous
+   screen's content height during the list -> chat transition; a zero-basis
+   flex scroller makes the header/composer determine the remaining space. */
+.oc-workspace.oc-runtime--android > .conversation-stage {
+  min-height: 0 !important;
+  height: 100% !important;
+}
+.oc-workspace.oc-runtime--android .conversation-stage > .stage-header {
+  flex: 0 0 auto !important;
+}
+.oc-workspace.oc-runtime--android .conversation-stage > .stage-scroll {
+  box-sizing: border-box !important;
+  flex: 1 1 0% !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.oc-workspace.oc-runtime--android .conversation-stage > .composer-zone {
+  flex: 0 0 auto !important;
+}
+.oc-workspace.oc-runtime--android .stage-scroll > .message-stream {
+  flex: 0 0 auto !important;
+  min-height: min-content;
+}
+
+/* Android: remove desktop minimum dimensions from the application shell. */
+@media (max-width: 620px) {
+  html,
+  body,
+  #root {
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .oc-workspace {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    height: var(--oc-viewport-height, 100dvh) !important;
+    grid-template-columns: 56px minmax(0, 1fr) !important;
+    overflow: hidden !important;
+  }
+
+  .auth-screen {
+    min-width: 0 !important;
+  }
+}

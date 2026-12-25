@@ -28,7 +28,7 @@ keyring = { version = "4.2", default-features = false, features = ["v1", "cli"] 
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 futures-util = "0.3"
 mime_guess = "2"
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 uuid = { version = "1", features = ["v4", "serde"] }

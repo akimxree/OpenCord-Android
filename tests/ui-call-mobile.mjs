@@ -116,7 +116,7 @@ function stubDisplayMedia() {
   };
 }
 
-const browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+const browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
 let passed = 0;
 const check = (name, condition, detail = '') => { assert.ok(condition, name + ' ' + detail); passed += 1; console.log('PASS ' + name); };
 
@@ -168,13 +168,13 @@ try {
     a: await a.evaluate(() => ({
       text: document.body.innerText.slice(-500),
       events: window.__eventNames?.() ?? [],
-      connections: window.__peerConnections.map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
+      connections: (window.__peerConnections ?? []).map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
       calls: window.__mockCalls.filter((call) => call.cmd.includes('call')).map((call) => ({ cmd: call.cmd, type: call.args.signalType })),
     })),
     b: await b.evaluate(() => ({
       text: document.body.innerText.slice(-500),
       events: window.__eventNames?.() ?? [],
-      connections: window.__peerConnections.map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
+      connections: (window.__peerConnections ?? []).map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
       calls: window.__mockCalls.filter((call) => call.cmd.includes('call')).map((call) => ({ cmd: call.cmd, type: call.args.signalType })),
     })),
     errors,
@@ -222,7 +222,7 @@ try {
     return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
   }, null, { timeout: 25000 }).catch(async (error) => {
     console.error('android screen-share diagnostics', JSON.stringify({
-      bConnections: await b.evaluate(() => window.__peerConnections.map((connection) => ({
+      bConnections: await b.evaluate(() => (window.__peerConnections ?? []).map((connection) => ({
         state: connection.connectionState,
         senders: connection.getSenders().map((sender) => ({ kind: sender.track?.kind, enabled: sender.track?.enabled, muted: sender.track?.muted })),
         transceivers: connection.getTransceivers().map((transceiver) => ({ mid: transceiver.mid, direction: transceiver.direction, currentDirection: transceiver.currentDirection, kind: transceiver.receiver.track.kind, senderTrack: transceiver.sender.track?.kind })),
@@ -288,7 +288,7 @@ try {
           expanded: document.body.classList.contains('oc-call-expanded'),
           tracks: video?.srcObject?.getVideoTracks?.().map((track) => ({ readyState: track.readyState, muted: track.muted, enabled: track.enabled })) ?? [],
           video: video ? { paused: video.paused, readyState: video.readyState, width: video.videoWidth, height: video.videoHeight } : null,
-          connections: window.__peerConnections.map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, receivers: connection.getReceivers().map((receiver) => ({ kind: receiver.track.kind, readyState: receiver.track.readyState, muted: receiver.track.muted })) })),
+          connections: (window.__peerConnections ?? []).map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, receivers: connection.getReceivers().map((receiver) => ({ kind: receiver.track.kind, readyState: receiver.track.readyState, muted: receiver.track.muted })) })),
         };
       }),
       errors,

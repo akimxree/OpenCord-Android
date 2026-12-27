@@ -153,7 +153,7 @@ public/                  Static icons and web assets
 | [Release engineering](docs/RELEASING.md) | Versioning, signing, update manifests, GitHub releases and verification |
 | [FAQ](docs/FAQ.md) | Common product, privacy and operational questions |
 | [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Guild configuration, self-host and P2P design record |
-| [Release checklist 0.4.5](docs/RELEASE_CHECKLIST.md) | Snapshot of the current release verification |
+| [Release checklist 0.4.6](docs/RELEASE_CHECKLIST.md) | Snapshot of the current release verification |
 | [Security policy](SECURITY.md) | Responsible vulnerability reporting |
 | [Contributing](CONTRIBUTING.md) | Feedback and contribution policy |
 | [Support](SUPPORT.md) | Where to ask for help |
@@ -161,7 +161,7 @@ public/                  Static icons and web assets
 
 ### Current status
 
-- **Current application version:** 0.4.5
+- **Current application version:** 0.4.6
 - **Current server version:** 0.4.1
 - **License:** MIT
 - **Other client:** [OpenCord for Windows](https://github.com/akimxree/OpenCord-Windows)
@@ -314,7 +314,7 @@ public/                  статические иконки и веб-ресу�
 | [Релизный процесс](docs/RELEASING.md) | Версии, подпись, манифесты обновлений, GitHub Releases и проверка артефактов |
 | [FAQ](docs/FAQ.md) | Частые вопросы о продукте, приватности и эксплуатации |
 | [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Проектное решение по гильдиям, self-host и P2P |
-| [Чек-лист релиза 0.4.5](docs/RELEASE_CHECKLIST.md) | Снимок проверки текущего релиза |
+| [Чек-лист релиза 0.4.6](docs/RELEASE_CHECKLIST.md) | Снимок проверки текущего релиза |
 | [Политика безопасности](SECURITY.md) | Приватное сообщение об уязвимостях |
 | [Участие в проекте](CONTRIBUTING.md) | Порядок обратной связи и предложений |
 | [Поддержка](SUPPORT.md) | Куда обращаться за помощью |
@@ -322,7 +322,7 @@ public/                  статические иконки и веб-ресу�
 
 ### Текущий статус
 
-- **Версия приложения:** 0.4.5
+- **Версия приложения:** 0.4.6
 - **Версия сервера:** 0.4.1
 - **Лицензия:** MIT
 - **Другая платформа:** [OpenCord для Windows](https://github.com/akimxree/OpenCord-Windows)

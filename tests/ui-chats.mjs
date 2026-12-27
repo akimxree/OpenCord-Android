@@ -148,7 +148,14 @@ try {
   check('friends view opens with the server overview', (await onlineTab.locator('b').innerText()).trim() === '1', await onlineTab.innerText());
   await page.waitForTimeout(400);
   check('friends list shows avatars for every friend', (await page.locator('.friends-panel .friend-card .oc-avatar img').count()) === 3, 'count=' + (await page.locator('.friends-panel .friend-card .oc-avatar img').count()));
-  check('friend card shows the offline indicator', (await page.locator('.friend-card').filter({ hasText: 'Alice' }).locator('.oc-status--offline').count()) === 1);
+  check('friend card shows the offline icon beside the name', (await page.locator('.friend-card').filter({ hasText: 'Alice' }).locator('.friend-card-presence .oc-status--offline').count()) === 1);
+
+  // Do Not Disturb must have the Discord-style red minus icon everywhere, not
+  // only a text label. The inbox and Friends list receive the same event.
+  await page.evaluate(() => window.__emit('presence-updated', { event: 'presence.updated', userId: 'u-bob', status: 'dnd', lastSeenAt: null }));
+  await cards.filter({ hasText: 'Bob' }).locator('.conversation-card-status .oc-status--do-not-disturb').waitFor({ timeout: 5000 });
+  check('DND icon appears in the conversation list', true);
+  check('DND icon appears with the friend card label', (await page.locator('.friend-card').filter({ hasText: 'Bob' }).locator('.friend-card-presence .oc-status--do-not-disturb').count()) === 1);
 
   // Adding a friend: search results carry the avatar as well.
   await page.locator('.friends-search-panel input').fill('dave');
@@ -161,7 +168,7 @@ try {
   await page.evaluate(() => window.__emit('presence-updated', { event: 'presence.updated', userId: 'u-bob', status: 'online', lastSeenAt: null }));
   await page.waitForTimeout(300);
   check('friend coming online increases the online counter', (await onlineTab.locator('b').innerText()).trim() === '2', await onlineTab.innerText());
-  check('friend card switches to the online indicator', (await page.locator('.friend-card').filter({ hasText: 'Bob' }).locator('.oc-status--online').count()) === 1);
+  check('friend card switches to the online indicator', (await page.locator('.friend-card').filter({ hasText: 'Bob' }).locator('.friend-card-presence .oc-status--online').count()) === 1);
   await onlineTab.click();
   await page.locator('.friends-panel .friend-card').filter({ hasText: 'Bob' }).waitFor({ timeout: 5000 });
   check('newly online friend appears in the online tab', true);

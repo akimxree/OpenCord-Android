@@ -65,6 +65,7 @@ export function CallPanel({
 }: CallPanelProps) {
   useLocale();
   const [elapsed, setElapsed] = useState(0);
+  const [shareExpanded, setShareExpanded] = useState(false);
   useEffect(() => {
     if (status !== 'connected') {
       setElapsed(0);
@@ -79,27 +80,25 @@ export function CallPanel({
     : status === 'outgoing' ? t('call.calling')
       : status === 'connected' ? t('call.connectedCaps')
         : status === 'error' ? t('call.errorCaps') : t('call.connectingCaps');
-  // A fullscreen <video> must never outlive its stream: leaving the call or losing
-  // the remote track closes the fullscreen layer instead of holding a dead frame.
   useEffect(() => {
-    const video = remoteVideoRef.current;
-    if (!video) return;
-    const onFullscreenChange = () => {
-      if (document.fullscreenElement !== video) return;
-      if (!remoteHasVideo || status !== 'connected' || !video.srcObject) {
-        void document.exitFullscreen().catch(() => undefined);
-      }
-    };
-    onFullscreenChange();
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
-  }, [remoteHasVideo, status, remoteVideoRef]);
+    if (!shareExpanded) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setShareExpanded(false); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shareExpanded]);
+  useEffect(() => {
+    document.body.classList.toggle('oc-call-expanded', shareExpanded);
+    return () => document.body.classList.remove('oc-call-expanded');
+  }, [shareExpanded]);
+  useEffect(() => {
+    if (!screenSharing && !remoteHasVideo) setShareExpanded(false);
+  }, [screenSharing, remoteHasVideo]);
   const isPending = status === 'incoming' || status === 'outgoing' || status === 'connecting';
   const isVideoSurface = (status === 'connected' || status === 'error') && (remoteHasVideo || cameraEnabled || screenSharing);
   const selfTileVisible = cameraEnabled || screenSharing;
 
   return (
-    <section className={`video-call-panel call-panel${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label={t('call.aria')}>
+    <section className={`video-call-panel call-panel${shareExpanded ? ' video-call-panel--expanded' : ''}${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label={t('call.aria')}>
       <audio ref={remoteAudioRef} autoPlay playsInline />
       {/* Separate playback path for captured system audio from the remote share. */}
       <audio ref={remoteScreenAudioRef} autoPlay playsInline />
@@ -139,11 +138,7 @@ export function CallPanel({
           {!cameraEnabled && !screenSharing && <div className="video-call-self-avatar"><VideoOff size={20} /></div>}
           <div className="video-call-self-meta"><span>{screenSharing ? t('call.yourScreen') : t('call.you')}</span>{muted && <MicOff size={12} />}</div>
         </div>}
-        {remoteHasVideo && status === 'connected' && <button type="button" className="video-call-expand" aria-label={t('call.expandVideo')} title={t('call.expandVideo')} onClick={() => {
-          const video = remoteVideoRef.current;
-          if (!remoteHasVideo || status !== 'connected' || !video?.srcObject) return;
-          if (video.requestFullscreen) void video.requestFullscreen().catch(() => undefined);
-        }}><Maximize2 size={16} /></button>}
+        {(remoteHasVideo || screenSharing) && <button type="button" className="video-call-expand" aria-label={shareExpanded ? 'Свернуть демонстрацию' : t('call.expandVideo')} title={shareExpanded ? 'Свернуть демонстрацию' : t('call.expandVideo')} onClick={() => setShareExpanded((value) => !value)}><Maximize2 size={16} /></button>}
       </div>
 
       <div className="video-call-bottom">

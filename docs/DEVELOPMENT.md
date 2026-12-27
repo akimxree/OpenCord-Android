@@ -1,6 +1,6 @@
 # OpenCord Developer Guide (Android)
 
-This guide describes Android development, the shared Rust/React core, device testing and local validation for OpenCord 0.4.6.
+This guide describes Android development, the shared Rust/React core, device testing and local validation for OpenCord 0.4.7.
 
 ## Toolchain
 

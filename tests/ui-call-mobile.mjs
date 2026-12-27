@@ -303,6 +303,32 @@ try {
   await b.locator('.call-control[title="Выключить камеру"]').click();
   await a.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
   check('turning the remote camera off removes the stale video control', true);
+  await a.locator('.call-control[title="Включить камеру"]').tap();
+  await a.waitForFunction(() => {
+    const video = document.querySelector('.video-call-self-tile video');
+    return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
+  }, null, { timeout: 15000 }).catch(async (error) => {
+    console.error('android self preview diagnostics', JSON.stringify(await a.evaluate(() => {
+      const tile = document.querySelector('.video-call-self-tile');
+      const video = tile?.querySelector('video');
+      const rect = tile?.getBoundingClientRect();
+      return { tile: rect && [rect.x, rect.y, rect.width, rect.height], html: tile?.outerHTML.slice(0, 500) ?? null, src: !!video?.srcObject, tracks: video?.srcObject?.getVideoTracks?.().map((track) => ({ readyState: track.readyState, muted: track.muted, enabled: track.enabled })), readyState: video?.readyState, videoWidth: video?.videoWidth, panel: document.querySelector('.video-call-panel')?.className, text: document.body.innerText.slice(-600) };
+    })));
+    throw error;
+  });
+  const selfPreview = await a.evaluate(() => {
+    const tile = document.querySelector('.video-call-self-tile');
+    const video = tile?.querySelector('video');
+    const tileRect = tile?.getBoundingClientRect();
+    const videoRect = video?.getBoundingClientRect();
+    return { tile: tileRect ? [tileRect.width, tileRect.height] : null, video: videoRect ? [videoRect.width, videoRect.height] : null, width: video?.videoWidth ?? 0, paused: video?.paused, overflow: document.documentElement.scrollWidth > innerWidth + 1 };
+  });
+  check('Android shows its own live camera preview in the self tile',
+    selfPreview.tile && selfPreview.tile[0] > 50 && selfPreview.tile[1] > 35
+    && selfPreview.video && selfPreview.video[0] > 50 && selfPreview.video[1] > 35
+    && selfPreview.width > 0 && selfPreview.paused === false && !selfPreview.overflow, JSON.stringify(selfPreview));
+  await a.locator('.call-control[title="Выключить камеру"]').tap();
+  await a.locator('.video-call-self-tile').waitFor({ state: 'detached', timeout: 10000 });
   await a.locator('.call-control--hangup').tap();
   await b.locator('.video-call-panel').waitFor({ state: 'detached', timeout: 15000 });
   check('remote control and call can be stopped cleanly', true);

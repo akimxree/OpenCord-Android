@@ -113,6 +113,10 @@ fn token_entry() -> Result<Entry, String> {
         .map_err(|error| format!("Защищённое хранилище учётных данных недоступно: {error}"))
 }
 
+fn is_malformed_credential(error: &KeyringError) -> bool {
+    matches!(error, KeyringError::BadDataFormat(..))
+}
+
 static SESSION_TOKEN_CACHE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
 fn remember_session_token(token: &str) {
@@ -255,6 +259,13 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
     let token = match entry.get_password() {
         Ok(token) => token,
         Err(KeyringError::NoEntry) => return Ok(None),
+        Err(error) if is_malformed_credential(&error) => {
+            // Android backup can restore this ciphertext without the Keystore
+            // key that protects it. Drop only the unreadable session locally.
+            let _ = entry.delete_credential();
+            forget_session_token();
+            return Ok(None);
+        }
         Err(error) => return Err(format!("Не удалось прочитать сохранённую сессию: {error}")),
     };
     remember_session_token(&token);
@@ -527,6 +538,11 @@ async fn auth_logout() -> Result<(), String> {
     let token = match entry.get_password() {
         Ok(token) => token,
         Err(KeyringError::NoEntry) => return Ok(()),
+        Err(error) if is_malformed_credential(&error) => {
+            let _ = entry.delete_credential();
+            forget_session_token();
+            return Ok(());
+        }
         Err(error) => return Err(format!("Не удалось прочитать сессию: {error}")),
     };
 
@@ -1653,8 +1669,16 @@ fn read_session_token() -> Result<String, String> {
     if let Ok(cache) = SESSION_TOKEN_CACHE.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(token) = cache.as_ref() { return Ok(token.clone()); }
     }
-    let token = token_entry()?.get_password()
-        .map_err(|error| format!("Не удалось прочитать сохранённую сессию: {error}"))?;
+    let entry = token_entry()?;
+    let token = match entry.get_password() {
+        Ok(token) => token,
+        Err(error) if is_malformed_credential(&error) => {
+            let _ = entry.delete_credential();
+            forget_session_token();
+            return Err("Сессия истекла. Войдите в OpenCord снова.".to_string());
+        }
+        Err(error) => return Err(format!("Не удалось прочитать сохранённую сессию: {error}")),
+    };
     remember_session_token(&token);
     Ok(token)
 }
@@ -4072,6 +4096,19 @@ async fn websocket_loop(
             }
         }
         retry_seconds = (retry_seconds * 2).min(15);
+    }
+}
+
+#[cfg(test)]
+mod credential_recovery_tests {
+    use super::{is_malformed_credential, KeyringError};
+
+    #[test]
+    fn malformed_secure_storage_entry_is_recoverable() {
+        let cause = std::io::Error::new(std::io::ErrorKind::InvalidData, "decryption failed");
+        let malformed = KeyringError::BadDataFormat(Vec::new(), Box::new(cause));
+        assert!(is_malformed_credential(&malformed));
+        assert!(!is_malformed_credential(&KeyringError::NoEntry));
     }
 }
 

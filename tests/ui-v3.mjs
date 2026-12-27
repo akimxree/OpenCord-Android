@@ -137,7 +137,7 @@ async function run() {
       const peerBox = await peer.boundingBox();
       const ownBox = await own.boundingBox();
       assert.ok(Math.abs(peerBox.width - ownBox.width) < 2, 'both authors sit in full-width flat rows');
-      assert.ok(Math.abs(peerBox.x - ownBox.x) < 2);
+      assert.ok(Math.abs(peerBox.x - ownBox.x) < 2, `message row x mismatch: peer=${JSON.stringify(peerBox)} own=${JSON.stringify(ownBox)}`);
       const ownAvatar = await own.locator('.stream-avatar').boundingBox();
       const ownBody = await own.locator('.stream-message-body').boundingBox();
       assert.ok(ownAvatar.x < ownBody.x, 'own message keeps the avatar column on the left');

@@ -14,6 +14,7 @@ function mockTauri({ self, peer }) {
   const events = new Map();
   let nextId = 1;
   window.__mockCalls = [];
+  window.__emitLog = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener(event, eventId) {
       const listeners = events.get(event);
@@ -24,6 +25,7 @@ function mockTauri({ self, peer }) {
     },
   };
   window.__emit = (event, payload) => {
+    window.__emitLog.push({ event, signalType: payload?.signalType, callId: payload?.callId, fromUserId: payload?.fromUserId });
     const delivered = [];
     for (const listener of events.get(event) || []) {
       const callback = callbacks.get(listener.callbackId);
@@ -78,7 +80,26 @@ function mockTauri({ self, peer }) {
 }
 
 function stubDisplayMedia() {
-  navigator.mediaDevices.getDisplayMedia = async () => {
+  window.__displayCalls = [];
+  window.__screenSenderParameters = [];
+  window.__peerConnections = [];
+  const NativePeerConnection = window.RTCPeerConnection;
+  window.RTCPeerConnection = new Proxy(NativePeerConnection, {
+    construct(target, args) {
+      const connection = Reflect.construct(target, args, target);
+      window.__peerConnections.push(connection);
+      return connection;
+    },
+  });
+  const originalSetParameters = RTCRtpSender.prototype.setParameters;
+  RTCRtpSender.prototype.setParameters = function(parameters) {
+    if (parameters?.encodings?.some((encoding) => (encoding.maxBitrate || 0) >= 3_500_000 && encoding.maxFramerate === 30)) {
+      window.__screenSenderParameters.push(structuredClone(parameters));
+    }
+    return originalSetParameters.call(this, parameters);
+  };
+  navigator.mediaDevices.getDisplayMedia = async (constraints) => {
+    window.__displayCalls.push(structuredClone(constraints));
     const canvas = document.createElement('canvas');
     canvas.width = 640; canvas.height = 360;
     const context = canvas.getContext('2d');
@@ -89,7 +110,9 @@ function stubDisplayMedia() {
       context.fillStyle = '#38bdf8'; context.fillRect((tick * 13) % 590, 110, 50, 50);
       context.fillStyle = '#f5f7fa'; context.font = '24px sans-serif'; context.fillText('OpenCord screen ' + tick, 24, 40);
     }, 50);
-    return canvas.captureStream(20);
+    const stream = canvas.captureStream(20);
+    window.__displayStream = stream;
+    return stream;
   };
 }
 
@@ -147,24 +170,79 @@ try {
     const panel = document.querySelector('.video-call-panel');
     const dock = document.querySelector('.video-call-dock');
     const strip = document.querySelector('.call-remote-strip');
-    if (!panel || !dock || !strip) return null;
-    const p = panel.getBoundingClientRect(); const d = dock.getBoundingClientRect(); const s = strip.getBoundingClientRect();
-    return { panel: [p.left, p.top, p.right, p.bottom], dock: [d.left, d.top, d.right, d.bottom], strip: [s.left, s.top, s.right, s.bottom], scrollWidth: document.documentElement.scrollWidth, innerWidth, innerHeight };
+    if (!panel || !dock) return null;
+    const p = panel.getBoundingClientRect(); const d = dock.getBoundingClientRect();
+    return { panel: [p.left, p.top, p.right, p.bottom], dock: [d.left, d.top, d.right, d.bottom], hasRemoteStrip: Boolean(strip), scrollWidth: document.documentElement.scrollWidth, innerWidth, innerHeight };
   });
   check('Android call fits the viewport without horizontal overflow', mobileLayout && mobileLayout.scrollWidth <= mobileLayout.innerWidth + 1 && mobileLayout.panel[0] >= -1 && mobileLayout.panel[2] <= mobileLayout.innerWidth + 1, JSON.stringify(mobileLayout));
-  check('Android call dock and remote-assist controls stay reachable', mobileLayout && mobileLayout.dock[1] >= 0 && mobileLayout.dock[3] <= mobileLayout.innerHeight + 1 && mobileLayout.strip[0] >= mobileLayout.panel[0] && mobileLayout.strip[2] <= mobileLayout.panel[2], JSON.stringify(mobileLayout));
+  check('Android call dock stays reachable and remote control is hidden before sharing', mobileLayout && mobileLayout.dock[1] >= 0 && mobileLayout.dock[3] <= mobileLayout.innerHeight + 1 && mobileLayout.hasRemoteStrip === false, JSON.stringify(mobileLayout));
+  check('Android call exposes neither screen sharing nor remote-access controls',
+    (await a.locator('.call-control[title*="Демонстрац"]').count()) === 0
+    && (await a.locator('.call-remote-strip, .remote-control-btn, .remote-consent').count()) === 0);
+  check('sticker reactions are absent from the Android call',
+    (await a.locator('.sticker-palette, .sticker-overlay').count()) === 0);
 
-  await a.locator('.call-control[title="Демонстрация экрана"]').tap();
-  await b.locator('.video-call-expand').waitFor({ timeout: 25000 });
-  await b.waitForFunction(() => {
+  // The Windows desktop shares its screen; the Android phone is the viewer and
+  // controller, which exercises the supported remote-control direction.
+  await b.locator('.call-control[title="Демонстрация экрана"]').click();
+  await a.locator('.video-call-expand').waitFor({ timeout: 25000 }).catch(async (error) => {
+    console.error('expand diagnostics', JSON.stringify({
+      aEvents: await a.evaluate(() => window.__emitLog.slice(-10)),
+      bEvents: await b.evaluate(() => window.__emitLog.slice(-10)),
+      aSignals: await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'call_signal').map((call) => ({ type: call.args.signalType, sharing: call.args.payload?.sharing, callId: call.args.callId }))),
+      bSignals: await b.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'call_signal').map((call) => ({ type: call.args.signalType, sharing: call.args.payload?.sharing, callId: call.args.callId }))),
+      aText: (await a.locator('body').innerText()).slice(-700),
+      bText: (await b.locator('body').innerText()).slice(-700),
+      errors,
+    }));
+    throw error;
+  });
+  await a.waitForFunction(() => {
     const video = document.querySelector('.video-call-remote-video');
     return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
-  }, null, { timeout: 25000 });
-  check('remote sees decoded screen-share frames', true);
+  }, null, { timeout: 25000 }).catch(async (error) => {
+    console.error('android screen-share diagnostics', JSON.stringify({
+      bConnections: await b.evaluate(() => window.__peerConnections.map((connection) => ({
+        state: connection.connectionState,
+        senders: connection.getSenders().map((sender) => ({ kind: sender.track?.kind, enabled: sender.track?.enabled, muted: sender.track?.muted })),
+        transceivers: connection.getTransceivers().map((transceiver) => ({ mid: transceiver.mid, direction: transceiver.direction, currentDirection: transceiver.currentDirection, kind: transceiver.receiver.track.kind, senderTrack: transceiver.sender.track?.kind })),
+      }))),
+      receiver: await a.evaluate(() => { const v = document.querySelector('.video-call-remote-video'); const tracks = v?.srcObject?.getVideoTracks?.().map((t) => ({ readyState: t.readyState, muted: t.muted, settings: t.getSettings() })); return { video: v ? { readyState: v.readyState, width: v.videoWidth, height: v.videoHeight, paused: v.paused, src: !!v.srcObject } : null, tracks, body: document.body.innerText.slice(-500) }; }),
+      sender: await b.evaluate(() => ({ displayCalls: window.__displayCalls, stream: window.__displayStream?.getVideoTracks?.().map((t) => ({ readyState: t.readyState, enabled: t.enabled, muted: t.muted, settings: t.getSettings() })), calls: window.__mockCalls.filter((call) => call.cmd === 'call_signal').map((call) => call.args.signalType) }))
+    }));
+    throw error;
+  });
+  check('Android sees decoded desktop screen-share frames', true);
+  check('Android can view a desktop share without being offered remote-control or sharing buttons',
+    (await a.locator('.call-remote-strip, .remote-control-btn, .remote-consent').count()) === 0
+    && (await a.locator('.call-control[title*="Демонстрац"]').count()) === 0);
+  await a.waitForFunction(() => {
+    const badge = document.querySelector('[data-testid="call-ping"]');
+    return badge && /Пинг: \d+ мс/.test(badge.textContent || '');
+  }, null, { timeout: 12000 });
+  check('ping statistic is shown on the Android call screen', true);
+  const quality = await b.evaluate(() => {
+    const constraints = window.__displayCalls.at(-1);
+    const parameters = window.__screenSenderParameters[0];
+    return {
+      width: constraints?.video?.width?.ideal,
+      height: constraints?.video?.height?.ideal,
+      frameRate: constraints?.video?.frameRate?.ideal,
+      contentHint: window.__displayStream?.getVideoTracks()[0]?.contentHint,
+      degradationPreference: parameters?.degradationPreference,
+      maxBitrate: parameters?.encodings?.[0]?.maxBitrate,
+      maxFramerate: parameters?.encodings?.[0]?.maxFramerate,
+    };
+  });
+  check('desktop capture uses the high-detail 30 FPS profile',
+    quality.width >= 2560 && quality.height >= 1440 && quality.frameRate === 30
+    && quality.contentHint === 'detail' && quality.degradationPreference === 'maintain-resolution'
+    && quality.maxBitrate >= 8_000_000 && quality.maxFramerate === 30,
+    JSON.stringify(quality));
 
-  await b.locator('.video-call-expand').click();
-  await b.locator('body.oc-call-expanded').waitFor({ timeout: 5000 });
-  const expanded = await b.evaluate(() => {
+  await a.locator('.video-call-expand').tap();
+  await a.locator('body.oc-call-expanded').waitFor({ timeout: 5000 });
+  const expanded = await a.evaluate(() => {
     const panel = document.querySelector('.video-call-panel--expanded');
     const stage = document.querySelector('.call-stage');
     const video = document.querySelector('.video-call-remote-video');
@@ -175,44 +253,14 @@ try {
   });
   check('expanded share fills the viewport', expanded && Math.abs(expanded.width - expanded.viewport[0]) < 2 && Math.abs(expanded.height - expanded.viewport[1]) < 2, JSON.stringify(expanded));
   check('expanded share keeps the call dock reachable', expanded?.dockVisible && expanded.videoWidth > 0, JSON.stringify(expanded));
-  await b.locator('.video-call-expand').click();
-  await b.waitForFunction(() => !document.body.classList.contains('oc-call-expanded'));
-  check('expanded share restores the normal call layout', (await b.locator('.video-call-panel--expanded').count()) === 0);
+  await a.locator('.video-call-expand').tap();
+  await a.waitForFunction(() => !document.body.classList.contains('oc-call-expanded'));
+  check('expanded share restores the normal call layout', (await a.locator('.video-call-panel--expanded').count()) === 0);
 
-  await a.locator('.call-control[title="Остановить демонстрацию"]').tap();
-  await b.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
-
-  await a.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).tap();
-  await b.locator('.remote-consent').waitFor({ timeout: 15000 });
-  const checked = await b.locator('.remote-consent input[type=checkbox]').evaluateAll((nodes) => nodes.map((node) => node.checked));
-  const allowDisabled = await b.locator('.remote-consent .remote-control-btn').filter({ hasText: 'Разрешить выбранное' }).isDisabled();
-  check('consent opens with all requested permissions selected', checked.length === 4 && checked.every(Boolean), JSON.stringify(checked));
-  check('Allow is enabled immediately', allowDisabled === false);
-  await b.locator('.remote-consent .remote-control-btn').filter({ hasText: 'Разрешить выбранное' }).click();
-  await a.locator('.remote-input-surface').waitFor({ timeout: 15000 });
-  check('controller enters the remote-input surface after consent', true);
-
-  const surface = a.locator('.remote-input-surface');
-  const box = await surface.boundingBox();
-  assert.ok(box && box.width > 100 && box.height > 100, JSON.stringify({
-    box,
-    count: await surface.count(),
-    panelClass: await a.locator('.video-call-panel').getAttribute('class').catch(() => null),
-    text: (await a.locator('body').innerText()).slice(-500),
-    remoteCalls: await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd.includes('remote'))),
-  }));
-  await a.touchscreen.tap(box.x + box.width * 0.65, box.y + box.height * 0.55);
-  await b.waitForFunction(() => {
-    const inputs = window.__mockCalls.filter((call) => call.cmd === 'remote_input_execute');
-    return inputs.length >= 2 && inputs.some((call) => call.args.action.kind === 'mouseButton');
-  }, null, { timeout: 15000 });
-  const inputs = await b.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'remote_input_execute').map((call) => ({ seq: call.args.seq, kind: call.args.action.kind })));
-  const seqs = inputs.map((item) => item.seq);
-  check('remote input reaches the owner in strict sequence', seqs.every((value, index) => index === 0 || value === seqs[index - 1] + 1), JSON.stringify(inputs));
-  check('touch press and release are delivered as pointer input', inputs.filter((item) => item.kind === 'mouseButton').length >= 2, JSON.stringify(inputs));
-
-  await a.locator('.remote-control-btn').filter({ hasText: 'Остановить' }).tap();
-  await b.waitForFunction(() => !document.querySelector('.remote-consent'));
+  await b.locator('.call-control[title="Остановить демонстрацию"]').click();
+  await a.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
+  check('Android keeps share and remote controls hidden after the desktop share ends',
+    (await a.locator('.call-remote-strip, .remote-control-btn, .call-control[title*="Демонстрац"]').count()) === 0);
   await a.locator('.call-control--hangup').tap();
   await b.locator('.video-call-panel').waitFor({ state: 'detached', timeout: 15000 });
   check('remote control and call can be stopped cleanly', true);

@@ -227,6 +227,14 @@ async function run() {
       assert.equal(await page.locator('.presence-popover').count(), 0, 'old popover removed');
       // Presence switches now live only in the left rail, outside the account window.
       assert.equal(await page.locator('.icon-rail .rail-status').count(), 3);
+      const railStatusVisuals = await page.locator('.icon-rail .rail-status').evaluateAll((buttons) => buttons.map((button) => {
+        const icon = button.querySelector(':scope > .oc-status');
+        if (!icon) return null;
+        const rect = icon.getBoundingClientRect();
+        return { display: getComputedStyle(icon).display, width: rect.width, height: rect.height };
+      }));
+      assert.equal(railStatusVisuals.length, 3);
+      assert.ok(railStatusVisuals.every((item) => item && item.display !== 'none' && item.width > 0 && item.height > 0), JSON.stringify(railStatusVisuals));
       const busyRail = page.locator('.icon-rail .rail-status[aria-label="Do not disturb"]');
       assert.equal(await busyRail.getAttribute('aria-pressed'), 'false');
       await busyRail.click();
@@ -323,8 +331,23 @@ async function run() {
     // ------------------------------------------------------------ Android: Friends / Notifications / Account
     {
       const { context, page } = await openApp(browser, { width: 390, height: 844, touch: true, mobile: true, android: true });
+      const androidStatusShapes = await page.evaluate(() => ({
+        cardAvatarBadges: Array.from(document.querySelectorAll('.conversation-card-avatar')).map((el) => el.querySelectorAll('.oc-avatar__status').length),
+        cardInlineVisible: Array.from(document.querySelectorAll('.conversation-card-status')).filter((el) => getComputedStyle(el).display !== 'none').length,
+        headerAvatarBadges: document.querySelectorAll('.stage-header .stage-avatar .oc-avatar__status').length,
+        headerInline: document.querySelectorAll('.stage-presence .oc-status').length,
+      }));
+      assert.ok(androidStatusShapes.cardAvatarBadges.length > 0 && androidStatusShapes.cardAvatarBadges.every((count) => count === 1), 'Android chat list keeps one avatar status icon per peer: ' + JSON.stringify(androidStatusShapes.cardAvatarBadges));
+      assert.equal(androidStatusShapes.cardInlineVisible, 0, 'Android does not repeat the list status as a second line');
+      assert.equal(androidStatusShapes.headerAvatarBadges, 0, 'Android chat header omits the avatar status badge');
+      assert.equal(androidStatusShapes.headerInline, 1, 'Android chat header shows exactly one inline status icon');
       await page.locator('.android-appbar-button').first().tap();
       await page.waitForTimeout(320);
+      const brandIcon = await page.locator('#oc-primary-rail .rail-brand .oc-logo-img').evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return { width: box.width, height: box.height, clip: getComputedStyle(el).clipPath };
+      });
+      assert.ok(brandIcon.width >= 40 && brandIcon.height >= 40 && /circle/.test(brandIcon.clip), JSON.stringify(brandIcon));
       await page.locator('#oc-primary-rail').getByRole('button', { name: 'Friends', exact: true }).tap();
       await page.waitForSelector('.friends-view');
       await page.waitForTimeout(600);
@@ -362,6 +385,13 @@ async function run() {
       await page.locator('.android-appbar-button').first().tap();
       await page.waitForTimeout(320);
       assert.equal(await page.locator('#oc-primary-rail .rail-status').count(), 3, 'presence controls live in the Android drawer (same left rail)');
+      const drawerStatusVisuals = await page.locator('#oc-primary-rail .rail-status').evaluateAll((buttons) => buttons.map((button) => {
+        const icon = button.querySelector(':scope > .oc-status');
+        if (!icon) return null;
+        const rect = icon.getBoundingClientRect();
+        return { display: getComputedStyle(icon).display, width: rect.width, height: rect.height };
+      }));
+      assert.ok(drawerStatusVisuals.every((item) => item && item.display !== 'none' && item.width > 0 && item.height > 0), JSON.stringify(drawerStatusVisuals));
       await page.locator('#oc-primary-rail .rail-status[aria-label="Invisible"]').tap();
       await page.waitForTimeout(250);
       assert.equal(await page.evaluate(() => localStorage.getItem('opencord-presence')), 'offline');

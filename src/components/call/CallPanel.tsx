@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import {
-  Maximize2, MessageSquare, Mic, MicOff, Minimize2, Phone, PhoneOff,
+  Activity, Maximize2, MessageSquare, Mic, MicOff, Minimize2, Phone, PhoneOff,
   ScreenShare, ScreenShareOff, Settings2, ShieldCheck, Video, VideoOff, Volume2,
 } from 'lucide-react';
 import { t, useLocale, localizeCallError } from '../../localization';
@@ -25,11 +25,11 @@ export interface CallPanelProps {
   screenAudioAvailable: boolean;
   screenAudioWarning: string;
   screenQualityLabel: string;
+  pingMs: number | null;
+  remoteScreenActive: boolean;
   remoteScreenAudioActive: boolean;
   remoteScreenVolume: number;
   remoteScreenAudioRef: RefObject<HTMLAudioElement | null>;
-  stickers?: { id: string; emoji: string; x: number; y: number; size: number }[];
-  incomingStickersAllowed: boolean;
   chatOpen: boolean;
   unreadChatCount: number;
   remotePhase: RemotePhase;
@@ -50,7 +50,6 @@ export interface CallPanelProps {
   onScreenAudioEnabledChange: (enabled: boolean) => void;
   onScreenAudioVolumeChange: (volume: number) => void;
   onRemoteScreenVolumeChange: (volume: number) => void;
-  onIncomingStickersChange: (allowed: boolean) => void;
   onRemoteRequest: () => void;
   onRemoteStop: () => void;
   onRemoteSelectionChange: (key: RemotePermissionKey, enabled: boolean) => void;
@@ -85,12 +84,12 @@ export function formatCallDuration(seconds: number) {
 export function CallPanel({
   contactName, avatarUrl, isAndroidRuntime = false, status, error, muted, cameraEnabled,
   remoteHasVideo, cameraWarning, screenSharing, screenAudioEnabled, screenAudioVolume,
-  screenAudioAvailable, screenAudioWarning, screenQualityLabel, remoteScreenAudioActive,
+  screenAudioAvailable, screenAudioWarning, screenQualityLabel, pingMs, remoteScreenActive, remoteScreenAudioActive,
   remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
-  stickers, incomingStickersAllowed, chatOpen, unreadChatCount, remotePhase, remoteGranted,
+  chatOpen, unreadChatCount, remotePhase, remoteGranted,
   remoteIncoming, remoteSelection, remoteFileBusy, onAccept, onReject, onToggleMute,
   onToggleCamera, onToggleScreenShare, onToggleChat, onEndCall, onScreenAudioEnabledChange,
-  onScreenAudioVolumeChange, onRemoteScreenVolumeChange, onIncomingStickersChange,
+  onScreenAudioVolumeChange, onRemoteScreenVolumeChange,
   onRemoteRequest, onRemoteStop, onRemoteSelectionChange, onRemoteAllow, onRemoteDeny,
   onRemoteSendFile, onRemoteInput,
 }: CallPanelProps) {
@@ -173,16 +172,16 @@ export function CallPanel({
       </div>
       <div className="call-header-meta">
         {screenSharing && <span className="call-mode-badge"><ScreenShare size={13} />{t('call.screenSharingActive')}</span>}
+        {status === 'connected' && <span className={`video-call-ping${pingMs !== null && pingMs > 250 ? ' is-high' : ''}`} data-testid="call-ping" title={t('call.pingTitle')}><Activity size={13} />{pingMs === null ? t('call.pingMeasuring') : t('call.pingLatency', { value: pingMs })}</span>}
         {status === 'connected' && <span className="video-call-secure"><ShieldCheck size={13} />P2P · WebRTC</span>}
       </div>
     </header>
 
-    {status === 'connected' && <RemoteAssistStrip phase={remotePhase} granted={remoteGranted} incoming={remoteIncoming} uploading={remoteFileBusy} onRequest={onRemoteRequest} onStop={onRemoteStop} onSendFile={onRemoteSendFile} />}
+    {status === 'connected' && !isAndroidRuntime && <RemoteAssistStrip phase={remotePhase} granted={remoteGranted} incoming={remoteIncoming} uploading={remoteFileBusy} canRequest={remoteScreenActive} onRequest={onRemoteRequest} onStop={onRemoteStop} onSendFile={onRemoteSendFile} />}
 
     <div className="video-call-scene">
       <div className="video-call-main-tile">
         <video ref={remoteVideoRef} className="video-call-remote-video" autoPlay playsInline muted />
-        <div className="sticker-overlay" aria-hidden="true">{stickers?.map((sticker) => <span key={sticker.id} className="sticker-overlay-item" style={{ left: `${sticker.x * 100}%`, top: `${sticker.y * 100}%`, fontSize: `${sticker.size}px` }}>{sticker.emoji}</span>)}</div>
         {isPending && <div className="video-call-placeholder">
           <div className="video-call-scene-glow" />
           <div className="video-call-placeholder-avatar">{avatarUrl ? <img src={avatarUrl} alt="" /> : initials}</div>
@@ -207,8 +206,8 @@ export function CallPanel({
           onPointerUp={(event) => { const point = remotePoint(event); if (point) { lastRemotePointRef.current = point; onRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: false, ...point }); } }}
           onPointerCancel={() => { const point = lastRemotePointRef.current; if (point) onRemoteInput({ kind: 'mouseButton', left: true, down: false, ...point }); }}
           onWheel={(event) => { event.preventDefault(); onRemoteInput({ kind: 'mouseWheel', delta: event.deltaY > 0 ? -120 : 120 }); }}
-          onKeyDown={(event) => { const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); onRemoteInput({ kind: 'key', vk, up: false }); } }}
-          onKeyUp={(event) => { const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); onRemoteInput({ kind: 'key', vk, up: true }); } }} />}
+          onKeyDown={(event) => { if (event.code === 'Delete' || event.key === 'Delete') { event.preventDefault(); event.stopPropagation(); onRemoteStop(); return; } const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); onRemoteInput({ kind: 'key', vk, up: false }); } }}
+          onKeyUp={(event) => { if (event.code === 'Delete' || event.key === 'Delete') { event.preventDefault(); event.stopPropagation(); return; } const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); onRemoteInput({ kind: 'key', vk, up: true }); } }} />}
       </div>
 
       {selfTileVisible && <div className={`video-call-self-tile${!cameraEnabled && !screenSharing ? ' is-camera-off' : ''}`}>
@@ -227,8 +226,7 @@ export function CallPanel({
       </div> : <div className="video-call-dock-wrap">
         {showOptions && status === 'connected' && <div className="call-options-popover" role="dialog" aria-label={t('call.mediaOptions')}>
           <div className="call-options-heading"><span><Settings2 size={15} />{t('call.mediaOptions')}</span><button type="button" className="call-options-close" aria-label={t('common.close')} onClick={() => setShowOptions(false)}>×</button></div>
-          <label className="call-option-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} /><span>{t('call.shareSystemAudio')}</span></label>
-          <label className="call-option-toggle"><input type="checkbox" checked={incomingStickersAllowed} onChange={(event) => onIncomingStickersChange(event.target.checked)} /><span>{t('stickers.allowIncoming')}</span></label>
+          {!isAndroidRuntime && <label className="call-option-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} /><span>{t('call.shareSystemAudio')}</span></label>}
           {screenSharing && screenAudioAvailable && <label className="call-option-range"><span>{t('call.yourAudioVolume')}</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
           {remoteScreenAudioActive && <label className="call-option-range"><span><Volume2 size={12} /> {t('call.remoteScreenAudio')}</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label={t('call.remoteScreenAudio')} onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
           {screenSharing && <div className="call-option-quality"><i />{t('call.screenQuality', { label: screenQualityLabel })}</div>}
@@ -237,9 +235,9 @@ export function CallPanel({
         <div className="video-call-dock" aria-label={t('call.controls')}>
           <button type="button" className={`call-control${muted ? ' is-off' : ''}`} aria-pressed={!muted} aria-label={muted ? t('call.unmute') : t('call.mute')} title={muted ? t('call.unmute') : t('call.mute')} onClick={onToggleMute}>{muted ? <MicOff size={19} /> : <Mic size={19} />}</button>
           <button type="button" className={`call-control${cameraEnabled ? ' is-active' : ' is-off'}`} aria-pressed={cameraEnabled} aria-label={cameraEnabled ? t('call.cameraOff') : t('call.cameraOn')} title={cameraEnabled ? t('call.cameraOff') : t('call.cameraOn')} onClick={onToggleCamera}>{cameraEnabled ? <Video size={19} /> : <VideoOff size={19} />}</button>
-          <button type="button" className={`call-control${screenSharing ? ' is-active' : ''}`} aria-pressed={screenSharing} aria-label={screenSharing ? t('call.stopShare') : t('call.startShare')} title={screenSharing ? t('call.stopShareTitle') : canShareScreen ? t('call.shareTitle') : t('call.shareUnavailable')} onClick={onToggleScreenShare} disabled={status !== 'connected' || (!screenSharing && !canShareScreen)}>{screenSharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}</button>
+          {!isAndroidRuntime && <button type="button" className={`call-control${screenSharing ? ' is-active' : ''}`} aria-pressed={screenSharing} aria-label={screenSharing ? t('call.stopShare') : t('call.startShare')} title={screenSharing ? t('call.stopShareTitle') : canShareScreen ? t('call.shareTitle') : t('call.shareUnavailable')} onClick={onToggleScreenShare} disabled={status !== 'connected' || (!screenSharing && !canShareScreen)}>{screenSharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}</button>}
           <button type="button" className={`call-control call-control--chat${chatOpen ? ' is-active' : ''}`} aria-pressed={chatOpen} aria-label={chatOpen ? t('call.hideChat') : t('call.showChat')} title={chatOpen ? t('call.hideChat') : t('call.chatTitle')} onClick={onToggleChat}><MessageSquare size={19} />{!chatOpen && unreadChatCount > 0 && <span className="call-chat-badge" aria-label={t('call.newMessages', { count: unreadChatCount })}>{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}</button>
-          <button type="button" className={`call-control call-control--options${showOptions ? ' is-active' : ''}`} aria-pressed={showOptions} aria-label={t('call.mediaOptions')} title={t('call.mediaOptions')} onClick={() => setShowOptions((value) => !value)}><Settings2 size={19} /></button>
+          {(!isAndroidRuntime || remoteScreenAudioActive) && <button type="button" className={`call-control call-control--options${showOptions ? ' is-active' : ''}`} aria-pressed={showOptions} aria-label={t('call.mediaOptions')} title={t('call.mediaOptions')} onClick={() => setShowOptions((value) => !value)}><Settings2 size={19} /></button>}
           <span className="call-dock-divider" />
           <button type="button" className="call-control call-control--hangup" aria-label={t('call.end')} title={t('call.end')} onClick={onEndCall}><PhoneOff size={20} /></button>
         </div>
@@ -247,6 +245,6 @@ export function CallPanel({
       <span className="video-call-footnote">{t('call.footnote')}</span>
     </footer>
 
-    <RemoteConsentDialog incoming={remoteIncoming} selection={remoteSelection} onToggle={onRemoteSelectionChange} onAllow={onRemoteAllow} onDeny={onRemoteDeny} />
+    {!isAndroidRuntime && <RemoteConsentDialog incoming={remoteIncoming} selection={remoteSelection} onToggle={onRemoteSelectionChange} onAllow={onRemoteAllow} onDeny={onRemoteDeny} />}
   </section>;
 }

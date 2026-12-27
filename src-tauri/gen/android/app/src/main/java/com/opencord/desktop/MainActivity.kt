@@ -9,14 +9,19 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.content.Context
 import android.content.Intent
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import com.google.firebase.messaging.FirebaseMessaging
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : TauriActivity() {
+  private var webView: WebView? = null
+
   override fun onResume() {
     super.onResume()
     isForeground = true
+    notifyWebViewPushTokenAvailable()
   }
 
   override fun onPause() {
@@ -30,10 +35,15 @@ class MainActivity : TauriActivity() {
     // The WebView is resized by the system when the IME opens; the web shell follows
     // visualViewport so the header stays fixed and only the chat area shrinks.
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-    requestNotificationPermissionIfNeeded()
+    ensureNotificationChannel()
+    requestPushToken()
+  }
+
+  private fun requestPushToken() {
     FirebaseMessaging.getInstance().token
     .addOnSuccessListener { token ->
         saveFcmToken(token)
+        notifyWebViewPushTokenAvailable()
     }
     .addOnFailureListener { error ->
         android.util.Log.e("OpenCordPush", "FCM token retrieval failed", error)
@@ -58,33 +68,44 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    this.webView = webView
     webView.addJavascriptInterface(PushTokenBridge(this), "OpenCordPush")
   }
 
-  private class PushTokenBridge(private val context: Context) {
+  override fun onDestroy() {
+    webView = null
+    super.onDestroy()
+  }
+
+  private class PushTokenBridge(private val activity: MainActivity) {
+    @JavascriptInterface
+    fun requestNotificationPermission() {
+      activity.runOnUiThread { activity.requestNotificationPermissionIfNeeded() }
+    }
+
     @JavascriptInterface
     fun getDeviceLabel(): String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
     @JavascriptInterface
     fun clearConversationNotifications(conversationId: String) {
       if (conversationId.isBlank()) return
-      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+      val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       manager.cancel(conversationId.hashCode())
     }
 
     @JavascriptInterface
-    fun getToken(): String = context.getSharedPreferences(
+    fun getToken(): String = activity.getSharedPreferences(
       OpenCordFirebaseMessagingService.PREFS, Context.MODE_PRIVATE
     ).getString(OpenCordFirebaseMessagingService.KEY_FCM_TOKEN, "") ?: ""
 
     @JavascriptInterface
-    fun getPendingConversationId(): String = context.getSharedPreferences(
+    fun getPendingConversationId(): String = activity.getSharedPreferences(
       PREFS, Context.MODE_PRIVATE
     ).getString(KEY_PENDING_CONVERSATION_ID, "") ?: ""
 
     @JavascriptInterface
     fun clearPendingConversationId() {
-      context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         .edit().remove(KEY_PENDING_CONVERSATION_ID).apply()
     }
   }
@@ -114,5 +135,26 @@ class MainActivity : TauriActivity() {
     ).edit()
         .putString(OpenCordFirebaseMessagingService.KEY_FCM_TOKEN, token)
         .apply()
+  }
+
+  private fun ensureNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      val channel = NotificationChannel(
+        OpenCordFirebaseMessagingService.CHANNEL_ID,
+        "Сообщения",
+        NotificationManager.IMPORTANCE_HIGH
+      ).apply { description = "Новые личные сообщения OpenCord" }
+      manager.createNotificationChannel(channel)
+    }
+  }
+
+  private fun notifyWebViewPushTokenAvailable() {
+    webView?.post {
+      webView?.evaluateJavascript(
+        "window.dispatchEvent(new Event('opencord-push-token'))",
+        null
+      )
+    }
   }
 }

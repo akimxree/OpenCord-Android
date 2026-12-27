@@ -1,7 +1,7 @@
 {
   "name": "opencord",
   "private": true,
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "OpenCord for Android — privacy-first, end-to-end encrypted messaging, calls and communities built with Tauri, Rust and React.",
   "license": "MIT",
   "repository": {
@@ -12,7 +12,17 @@
   "bugs": {
     "url": "https://github.com/akimxree/OpenCord-Android/issues"
   },
-  "keywords": ["opencord", "messaging", "e2ee", "privacy", "tauri", "rust", "react", "webrtc", "android"],
+  "keywords": [
+    "opencord",
+    "messaging",
+    "e2ee",
+    "privacy",
+    "tauri",
+    "rust",
+    "react",
+    "webrtc",
+    "android"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,7 +30,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "test:ui": "node tests/ui-sheets.mjs && node tests/ui-v3.mjs && node tests/ui-v4.mjs && node tests/ui-v5.mjs && node tests/ui-v6.mjs && node tests/ui-p2p.mjs && node tests/ui-chats.mjs && node tests/ui-android-community.mjs && node tests/ui-call-mobile.mjs",
+    "test:ui": "node tests/ui-sheets.mjs && node tests/ui-v3.mjs && node tests/ui-v4.mjs && node tests/ui-android-regressions.mjs && node tests/ui-v5.mjs && node tests/ui-v6.mjs && node tests/ui-p2p.mjs && node tests/ui-chats.mjs && node tests/ui-android-community.mjs && node tests/ui-call-mobile.mjs",
     "test:ui:sheets": "node tests/ui-sheets.mjs",
     "test:ui:shells": "node tests/ui-v3.mjs",
     "test:ui:views": "node tests/ui-v4.mjs",

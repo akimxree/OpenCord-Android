@@ -10,6 +10,16 @@ body,
   overflow-x: clip;
 }
 
+/* The OpenCord tile is intentionally rounded on desktop. In the Android
+   navigation drawer it should read as a circular app mark, matching the other
+   round controls. The clip sits inside the tile's rounded corners so no
+   transparent wedges remain. */
+.oc-workspace.oc-runtime--android > .icon-rail .rail-brand .oc-logo-img {
+  width: 42px !important;
+  height: 42px !important;
+  clip-path: circle(44.5% at 50% 50%);
+}
+
 /* The designer layer still declares an 800px auth-screen floor. */
 @media (max-width: 620px) {
   .auth-screen {

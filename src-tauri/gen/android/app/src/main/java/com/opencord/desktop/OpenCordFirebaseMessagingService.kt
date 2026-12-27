@@ -74,6 +74,6 @@ class OpenCordFirebaseMessagingService : FirebaseMessagingService() {
     companion object {
         const val PREFS = "opencord_push"
         const val KEY_FCM_TOKEN = "fcm_token"
-        private const val CHANNEL_ID = "opencord_messages"
+        const val CHANNEL_ID = "opencord_messages"
     }
 }

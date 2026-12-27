@@ -22,6 +22,7 @@ ICONS = ROOT / "src-tauri" / "icons"
 PUBLIC = ROOT / "public"
 OUT = 1024
 S = OUT * 4  # supersampled working canvas
+ANDROID_RES = ROOT / "src-tauri" / "gen" / "android" / "app" / "src" / "main" / "res"
 
 
 def smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
@@ -178,6 +179,66 @@ def render() -> Image.Image:
     return img.resize((OUT, OUT), Image.Resampling.LANCZOS)
 
 
+def android_foreground(master: Image.Image, canvas: int) -> Image.Image:
+    """Build a transparent adaptive-icon foreground with a 60dp mark.
+
+    Android masks adaptive icons and only guarantees the central safe zone.
+    The desktop master is a full tile, so placing it unchanged in the
+    foreground made the mark look oversized and clipped under round masks.
+    Extract the luminous open-cord mark, keep its glow, and fit the mark into
+    the documented safe zone instead.
+    """
+    pixels = np.asarray(master.convert("RGBA"), dtype=np.float32)
+    rgb = pixels[..., :3]
+    high = rgb.max(axis=2)
+    low = rgb.min(axis=2)
+    chroma = high - low
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    warm = (r > g * 1.04) & (r > b * 1.12)
+    mint = (g > r * 1.12) & (g > b * 1.02)
+    # Keep the luminous stroke and its coloured halo while dropping the tile,
+    # hairline and other low-chroma neutral pixels.
+    opacity = np.clip((high - 50.0) / 55.0, 0.0, 1.0)
+    opacity *= ((chroma > 14.0) & (warm | mint)).astype(np.float32)
+    core = opacity > 0.58
+    ys, xs = np.where(core)
+    if not len(xs):
+        raise RuntimeError("OpenCord icon mark was not found in the rendered tile")
+    margin = int(max(xs.max() - xs.min(), ys.max() - ys.min()) * 0.055)
+    left = max(0, int(xs.min()) - margin)
+    top = max(0, int(ys.min()) - margin)
+    right = min(master.width, int(xs.max()) + margin + 1)
+    bottom = min(master.height, int(ys.max()) + margin + 1)
+    layer = np.dstack([rgb, opacity * 255.0]).astype(np.uint8)
+    mark = Image.fromarray(layer, "RGBA").crop((left, top, right, bottom))
+
+    # 60dp of the 108dp adaptive canvas stays inside the 66dp safe circle on
+    # every launcher mask (circle, squircle, teardrop and rounded square).
+    target = round(canvas * 60.0 / 108.0)
+    scale = min(target / mark.width, target / mark.height)
+    mark = mark.resize((max(1, round(mark.width * scale)), max(1, round(mark.height * scale))), Image.Resampling.LANCZOS)
+    result = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    result.alpha_composite(mark, ((canvas - mark.width) // 2, (canvas - mark.height) // 2))
+    return result
+
+
+def write_android_icons(master: Image.Image) -> None:
+    if not ANDROID_RES.exists():
+        return
+    densities = {
+        "mdpi": 108,
+        "hdpi": 162,
+        "xhdpi": 216,
+        "xxhdpi": 324,
+        "xxxhdpi": 432,
+    }
+    for density, canvas in densities.items():
+        target = ANDROID_RES / f"mipmap-{density}" / "ic_launcher_foreground.png"
+        if target.parent.exists():
+            android_foreground(master, canvas).save(target, optimize=True)
+    print("Android adaptive foreground icons updated in", ANDROID_RES)
+
+
 def main() -> None:
     ICONS.mkdir(parents=True, exist_ok=True)
     PUBLIC.mkdir(parents=True, exist_ok=True)
@@ -217,6 +278,7 @@ def main() -> None:
 
     # ---- In-app / web shell favicon -----------------------------------------
     master.resize((256, 256), Image.Resampling.LANCZOS).save(PUBLIC / "opencord-icon.png")
+    write_android_icons(master)
     print("OpenCord icon set generated in", ICONS)
 
 

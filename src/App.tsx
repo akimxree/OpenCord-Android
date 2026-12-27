@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { formatLastSeen } from './lib/formatLastSeen';
@@ -881,13 +881,22 @@ export default function App() {
     return () => { document.removeEventListener('visibilitychange', syncPush); window.removeEventListener('opencord-push-token', syncPush); };
   }, [isAndroidRuntime]);
 
-  // Android WebView can keep the visual viewport panned after the login
-  // keyboard closes. Reset it whenever authentication or the active screen
-  // changes so the first chat header is anchored exactly like later launches.
-  useEffect(() => {
+  // Android WebView can keep the visual viewport or the app shell panned after
+  // the login keyboard closes, or after focus leaves an off-screen drawer item.
+  // Reset before paint whenever authentication, the Android screen or the
+  // active feature view changes so the first header is immediately anchored.
+  useLayoutEffect(() => {
     if (!isAndroidRuntime || !authUser) return;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    const reset = () => window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    const reset = () => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      const workspace = document.querySelector<HTMLElement>('.oc-workspace');
+      if (workspace) {
+        workspace.scrollTop = 0;
+        workspace.scrollLeft = 0;
+      }
+    };
+    reset();
     let firstFrame = 0;
     let secondFrame = 0;
     firstFrame = window.requestAnimationFrame(() => {
@@ -896,7 +905,7 @@ export default function App() {
     });
     const settle = window.setTimeout(reset, 250);
     return () => { window.cancelAnimationFrame(firstFrame); window.cancelAnimationFrame(secondFrame); window.clearTimeout(settle); };
-  }, [authUser?.id, androidScreen, isAndroidRuntime]);
+  }, [authUser?.id, androidScreen, activeView, featureViewOpen, isAndroidRuntime]);
 
   useEffect(() => {
     let active = true;

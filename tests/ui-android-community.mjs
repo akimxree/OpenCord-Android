@@ -44,8 +44,23 @@ try {
   await page.getByRole('button', { name: 'Сообщества' }).tap();
   await page.getByTestId('p2p-overlay').waitFor({ timeout: 10000 });
 
-  const homeHeaderTop = await page.locator('.p2p-header').evaluate((node) => node.getBoundingClientRect().top);
-  assert.ok(homeHeaderTop >= 0 && homeHeaderTop < 130, 'community header stays inside the Android safe area');
+  const headerDiagnostics = await page.locator('.p2p-header').evaluate((node) => {
+    const ancestors = [];
+    for (let element = node.parentElement; element; element = element.parentElement) {
+      const rect = element.getBoundingClientRect();
+      ancestors.push({
+        className: typeof element.className === 'string' ? element.className : '',
+        scrollTop: element.scrollTop,
+        scrollHeight: element.scrollHeight,
+        clientHeight: element.clientHeight,
+        rectTop: rect.top,
+        overflowY: getComputedStyle(element).overflowY,
+      });
+    }
+    return { top: node.getBoundingClientRect().top, scrollY: window.scrollY, ancestors };
+  });
+  const homeHeaderTop = headerDiagnostics.top;
+  assert.ok(homeHeaderTop >= 0 && homeHeaderTop < 130, `community header stays inside the Android safe area: ${JSON.stringify(headerDiagnostics)}`);
 
   await page.locator('.p2p-home input').first().fill('Мобильное сообщество');
   await page.getByTestId('p2p-create').tap();

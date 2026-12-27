@@ -190,3 +190,4 @@ body,
     min-width: 0 !important;
   }
 }
+.jump-to-bottom { position: absolute; right: 16px; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); z-index: 6; padding: 8px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.16); background: rgba(24,24,34,.92); color: inherit; font: inherit; font-size: 12px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.35); }

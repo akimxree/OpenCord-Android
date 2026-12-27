@@ -3,10 +3,10 @@
 Repository: https://github.com/akimxree/OpenCord-Android
 
 ## Description
-Android communication app with messaging, voice and video calls, push notifications and real-time presence.
+OpenCord for Android — privacy-first, end-to-end encrypted messenger with calls, presence, push notifications, P2P rooms and self-hosted server support.
 
 ## Topics
-opencord, android, tauri, rust, react, typescript, messaging, webrtc, mobile-app
+opencord, android, mobile-app, messaging, encrypted-messaging, end-to-end-encryption, e2ee, tauri, rust, react, typescript, webrtc, voice-calls, video-calls, screen-sharing, push-notifications, self-hosted, p2p, privacy
 
 ## Recommended settings
 - Default branch: `stable`
@@ -22,4 +22,4 @@ Bug reports and feature suggestions are welcome. External code contributions are
 currently closed. Update CONTRIBUTING.md before changing this policy.
 
 ## Platform scope / Область репозитория
-Android client only. Windows is maintained in a separate repository. The shared backend source currently lives in the Windows repository; this client connects to the shared backend service.
+Android client and shared OpenCord backend source. Windows is maintained in a separate repository. Production secrets and user data are excluded.

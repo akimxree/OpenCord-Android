@@ -70,12 +70,13 @@ target/
 diagnostics.txt
 *.patch
 
-# Local documentation and development notes
-/*.md
-/*.txt
-/docs/
-/deploy/*.md
-/server/*.md
+# Generated UI-test screenshots; curated documentation images live in docs/screenshots
+/docs/screenshots/sheets/
+/docs/screenshots/v3/
+/docs/screenshots/v4/
+/docs/screenshots/v5/
+/docs/screenshots/v6/
+/docs/screenshots/visual/
 
 # Local release artifacts
 /opencord-backend-update.tar.gz
@@ -96,6 +97,3 @@ diagnostics.txt
 **/*backup*
 **/*.broken-backup
 **/*.pre-*
-
-# Local deployment environment
-/deploy/

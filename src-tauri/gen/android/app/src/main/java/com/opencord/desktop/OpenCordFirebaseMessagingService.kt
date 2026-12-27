@@ -29,7 +29,17 @@ class OpenCordFirebaseMessagingService : FirebaseMessagingService() {
             ?: data["body"]
             ?: data["message"]
             ?: return
-        showNotification(title, body, data["conversationId"] ?: data["conversation_id"])
+        val conversationId = data["conversationId"] ?: data["conversation_id"]
+        // The server already suppresses active dialogs; this foreground guard
+        // covers the short window before the heartbeat reaches the API.
+        if (MainActivity.isForeground || data["suppress"] == "true") {
+            conversationId?.let { id ->
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.cancel(id.hashCode())
+            }
+            return
+        }
+        showNotification(title, body, conversationId)
     }
 
     private fun showNotification(title: String, body: String, conversationId: String?) {

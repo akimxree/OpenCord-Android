@@ -31,25 +31,34 @@ function showWindowError(message: string) {
 window.addEventListener("error", (event) => showWindowError(`${event.message}\n${event.error?.stack ?? ""}`));
 window.addEventListener("unhandledrejection", (event) => showWindowError(`${String(event.reason)}\n${event.reason?.stack ?? ""}`));
 
-// Android WebView may resize its visual viewport when the software keyboard opens.
-// Keep the app shell tied to the actually visible area instead of the layout viewport.
-// Keep the Android app shell tied to the stable WebView window height.
+// Android WebView resizes its visible area when the software keyboard opens.
+// Tie the app shell to the actually visible area instead of the layout viewport.
+let maxLayoutHeight = 0;
 function syncVisibleViewport() {
   if (!/Android/i.test(navigator.userAgent)) return;
-
-  const height = window.innerHeight;
-  document.documentElement.style.setProperty(
-    "--oc-viewport-height",
-    `${Math.max(1, Math.round(height))}px`
-  );
+  const layoutHeight = window.innerHeight;
+  const visual = window.visualViewport;
+  const visualHeight = visual ? visual.height : layoutHeight;
+  const height = Math.max(1, Math.round(Math.min(layoutHeight, visualHeight)));
+  if (height > maxLayoutHeight) maxLayoutHeight = height;
+  const keyboardInset = Math.max(0, Math.round(maxLayoutHeight - height));
+  const root = document.documentElement;
+  root.style.setProperty('--oc-viewport-height', height + 'px');
+  root.style.setProperty('--oc-keyboard-inset', keyboardInset + 'px');
+  root.classList.toggle('oc-keyboard-open', keyboardInset > 80);
+  window.dispatchEvent(new CustomEvent('oc-viewport-change', { detail: { height, keyboardInset } }));
 }
 
 if (/Android/i.test(navigator.userAgent)) {
   syncVisibleViewport();
-
-  window.addEventListener("resize", syncVisibleViewport, { passive: true });
-  window.addEventListener("orientationchange", syncVisibleViewport, { passive: true });
-  window.addEventListener("pageshow", syncVisibleViewport, { passive: true });
+  window.addEventListener('resize', syncVisibleViewport, { passive: true });
+  window.addEventListener('orientationchange', syncVisibleViewport, { passive: true });
+  window.addEventListener('pageshow', syncVisibleViewport, { passive: true });
+  const viewport = window.visualViewport;
+  if (viewport) {
+    viewport.addEventListener('resize', syncVisibleViewport, { passive: true });
+    viewport.addEventListener('scroll', syncVisibleViewport, { passive: true });
+  }
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

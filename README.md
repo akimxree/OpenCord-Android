@@ -153,7 +153,7 @@ public/                  Static icons and web assets
 | [Release engineering](docs/RELEASING.md) | Versioning, signing, update manifests, GitHub releases and verification |
 | [FAQ](docs/FAQ.md) | Common product, privacy and operational questions |
 | [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Guild configuration, self-host and P2P design record |
-| [Release checklist 0.4.2](docs/RELEASE_CHECKLIST.md) | Snapshot of the current release verification |
+| [Release checklist 0.4.3](docs/RELEASE_CHECKLIST.md) | Snapshot of the current release verification |
 | [Security policy](SECURITY.md) | Responsible vulnerability reporting |
 | [Contributing](CONTRIBUTING.md) | Feedback and contribution policy |
 | [Support](SUPPORT.md) | Where to ask for help |
@@ -161,13 +161,13 @@ public/                  Static icons and web assets
 
 ### Current status
 
-- **Current application version:** 0.4.2
+- **Current application version:** 0.4.3
 - **Current server version:** 0.4.1
 - **License:** MIT
 - **Other client:** [OpenCord for Windows](https://github.com/akimxree/OpenCord-Windows)
 - **Default public server:** https://akimx.duckdns.org
 
-Known limitations are tracked transparently in the changelog, security model and release checklist. The Android APK can be updated in place only while its release signing certificate remains unchanged. Guild messages are disabled until group E2EE is available. P2P rooms provide encrypted text, small files, microphone voice and screen sharing, without camera video or a TURN relay.
+Known limitations are tracked transparently in the changelog, security model and release checklist. The Android APK can be updated in place only while its release signing certificate remains unchanged. Guild messages are disabled until group E2EE is available. P2P rooms provide encrypted text, small files, microphone voice and screen sharing, without camera video or a TURN relay. An Android client can control a Windows host remotely; remote input into Android itself is not supported yet.
 
 ### Contributing, support and security
 
@@ -314,7 +314,7 @@ public/                  статические иконки и веб-ресу�
 | [Релизный процесс](docs/RELEASING.md) | Версии, подпись, манифесты обновлений, GitHub Releases и проверка артефактов |
 | [FAQ](docs/FAQ.md) | Частые вопросы о продукте, приватности и эксплуатации |
 | [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Проектное решение по гильдиям, self-host и P2P |
-| [Чек-лист релиза 0.4.2](docs/RELEASE_CHECKLIST.md) | Снимок проверки текущего релиза |
+| [Чек-лист релиза 0.4.3](docs/RELEASE_CHECKLIST.md) | Снимок проверки текущего релиза |
 | [Политика безопасности](SECURITY.md) | Приватное сообщение об уязвимостях |
 | [Участие в проекте](CONTRIBUTING.md) | Порядок обратной связи и предложений |
 | [Поддержка](SUPPORT.md) | Куда обращаться за помощью |
@@ -322,13 +322,13 @@ public/                  статические иконки и веб-ресу�
 
 ### Текущий статус
 
-- **Версия приложения:** 0.4.2
+- **Версия приложения:** 0.4.3
 - **Версия сервера:** 0.4.1
 - **Лицензия:** MIT
 - **Другая платформа:** [OpenCord для Windows](https://github.com/akimxree/OpenCord-Windows)
 - **Публичный сервер по умолчанию:** https://akimx.duckdns.org
 
-Известные ограничения прозрачно перечислены в changelog, модели безопасности и чек-листе релиза. APK обновляется поверх прежней версии, пока сохраняется тот же сертификат подписи. Сообщения гильдий отключены до появления группового E2EE. P2P-комнаты поддерживают текст, небольшие файлы, голос с микрофона и демонстрацию экрана, но не камеру и не TURN-ретрансляцию.
+Известные ограничения прозрачно перечислены в changelog, модели безопасности и чек-листе релиза. APK обновляется поверх прежней версии, пока сохраняется тот же сертификат подписи. Сообщения гильдий отключены до появления группового E2EE. P2P-комнаты поддерживают текст, небольшие файлы, голос с микрофона и демонстрацию экрана, но не камеру и не TURN-ретрансляцию. Android может управлять Windows-компьютером; удалённый ввод в само Android-устройство пока не поддерживается.
 
 ### Обратная связь и безопасность
 

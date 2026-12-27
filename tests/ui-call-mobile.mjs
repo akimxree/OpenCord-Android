@@ -4,7 +4,7 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 
-const BASE_URL = process.env.OPENCORD_URL || 'http://127.0.0.1:1421/';
+const BASE_URL = process.env.OPENCORD_URL || 'http://127.0.0.1:1420/';
 const PAGE_URL = BASE_URL + '?platform=android';
 const DESKTOP_URL = BASE_URL + '?platform=desktop';
 const CHROME_PATH = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';

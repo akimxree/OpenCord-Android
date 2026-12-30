@@ -46,7 +46,7 @@ Do not generate a new key for an update to an already published OpenCord package
 
 ## 1. Choose versionName and versionCode
 
-Use semantic versioning for `versionName`. Keep the numeric Android `versionCode` strictly increasing; in this project patch releases use 4000 + the patch number, for example 0.4.2 becomes 4002 and 0.4.7 becomes 4005. After building, inspect:
+Use semantic versioning for `versionName`. Keep the numeric Android `versionCode` strictly increasing; in this project patch releases use 4000 + the patch number, for example 0.4.2 becomes 4002 and 0.4.8 becomes 4005. After building, inspect:
 
 ```text
 src-tauri/gen/android/app/tauri.properties
@@ -159,13 +159,13 @@ Sign the manifest for the exact final APK:
 
 ```powershell
 $date = Get-Date -Format yyyy-MM-dd
-$url = 'https://github.com/akimxree/OpenCord-Android/releases/download/v0.4.7/app-universal-release.apk'
-$notes = 'OpenCord 0.4.7: reliability and security fixes.'
+$url = 'https://github.com/akimxree/OpenCord-Android/releases/download/v0.4.8/app-universal-release.apk'
+$notes = 'OpenCord 0.4.8: reliability and security fixes.'
 
 node scripts/sign_update_manifest.mjs `
   C:\secure\opencord-update-key.pem `
   .\manifest.json `
-  0.4.7 `
+  0.4.8 `
   $url `
   $hash `
   $notes `
@@ -179,9 +179,9 @@ The argument order is `<private-key.pem> <out.json> <version> <url> <sha256> [no
 Commit the source and documentation on `stable`, push and wait for the validation workflow. Create a new annotated tag for a new version:
 
 ```powershell
-git tag -a v0.4.7 -m "OpenCord for Android v0.4.7"
+git tag -a v0.4.8 -m "OpenCord for Android v0.4.8"
 git push origin stable
-git push origin v0.4.7
+git push origin v0.4.8
 ```
 
 Do not rewrite historical release tags. If an already-published binary is defective, publish a higher patch version.
@@ -189,22 +189,22 @@ Do not rewrite historical release tags. If an already-published binary is defect
 Upload the final assets:
 
 ```powershell
-gh release upload v0.4.7 .\app-universal-release.apk .\SHA256SUMS .\manifest.json --clobber
-gh release edit v0.4.7 --notes-file RELEASE_NOTES.md
+gh release upload v0.4.8 .\app-universal-release.apk .\SHA256SUMS .\manifest.json --clobber
+gh release edit v0.4.8 --notes-file RELEASE_NOTES.md
 ```
 
-For a new release, use `gh release create v0.4.7 --title "OpenCord for Android 0.4.7" --notes-file RELEASE_NOTES.md` with the same assets.
+For a new release, use `gh release create v0.4.8 --title "OpenCord for Android 0.4.8" --notes-file RELEASE_NOTES.md` with the same assets.
 
 ## 7. Verify the published release
 
 Download the public assets into an empty directory and verify them independently from the build folder:
 
 ```powershell
-gh release download v0.4.7 --pattern app-universal-release.apk
-gh release download v0.4.7 --pattern SHA256SUMS
+gh release download v0.4.8 --pattern app-universal-release.apk
+gh release download v0.4.8 --pattern SHA256SUMS
 Get-FileHash .\app-universal-release.apk -Algorithm SHA256
 apksigner verify --verbose --print-certs .\app-universal-release.apk
-gh release view v0.4.7 --json tagName,assets,url,body
+gh release view v0.4.8 --json tagName,assets,url,body
 ```
 
 Install the downloaded APK over the prior version on a disposable test device. Verify the version, preserved encrypted history, updater detection, a direct message, a call and notification behavior. Check that no signed-in session is needed to download the release.

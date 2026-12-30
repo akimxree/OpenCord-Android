@@ -82,11 +82,28 @@ function mockTauri({ self, peer }) {
 function stubDisplayMedia() {
   window.__displayCalls = [];
   window.__screenSenderParameters = [];
+  window.__allSenderParameters = [];
+  window.__forceCpuLimit = false;
   window.__peerConnections = [];
   const NativePeerConnection = window.RTCPeerConnection;
   window.RTCPeerConnection = new Proxy(NativePeerConnection, {
     construct(target, args) {
       const connection = Reflect.construct(target, args, target);
+      const nativeGetStats = connection.getStats.bind(connection);
+      connection.getStats = async (...statsArgs) => {
+        const report = await nativeGetStats(...statsArgs);
+        if (!window.__forceCpuLimit) return report;
+        // Simulate a loaded PC: the encoder reports a continuous CPU limit.
+        const augmented = new Map();
+        report.forEach((stat, id) => {
+          if (stat.type === 'outbound-rtp' && (stat.kind === 'video' || stat.mediaType === 'video')) {
+            augmented.set(id, { ...stat, qualityLimitationReason: 'cpu' });
+          } else {
+            augmented.set(id, stat);
+          }
+        });
+        return augmented;
+      };
       window.__peerConnections.push(connection);
       return connection;
     },
@@ -95,6 +112,9 @@ function stubDisplayMedia() {
   RTCRtpSender.prototype.setParameters = function(parameters) {
     if (parameters?.encodings?.some((encoding) => (encoding.maxBitrate || 0) >= 3_500_000 && encoding.maxFramerate === 30)) {
       window.__screenSenderParameters.push(structuredClone(parameters));
+    }
+    if (parameters?.encodings?.some((encoding) => (encoding.maxBitrate || 0) >= 1_000_000)) {
+      window.__allSenderParameters.push(structuredClone(parameters));
     }
     return originalSetParameters.call(this, parameters);
   };
@@ -259,6 +279,15 @@ try {
     && quality.contentHint === 'detail' && quality.degradationPreference === 'maintain-resolution'
     && quality.maxBitrate >= 8_000_000 && quality.maxFramerate === 30,
     JSON.stringify(quality));
+
+  // A loaded PC must not keep a stuttering full-resolution share: once the
+  // encoder reports a CPU limitation the sender drops to the next tier
+  // (lower resolution AND frame rate) within a few seconds.
+  await b.evaluate(() => { window.__forceCpuLimit = true; });
+  await b.waitForFunction(() => window.__allSenderParameters.some((parameters) => parameters.encodings?.some((encoding) => encoding.maxFramerate === 24 && encoding.maxBitrate === 8_000_000)), null, { timeout: 12000 });
+  await b.evaluate(() => { window.__forceCpuLimit = false; });
+  const adapted = await b.evaluate(() => window.__allSenderParameters.at(-1)?.encodings?.[0]?.maxFramerate);
+  check('a CPU-limited encoder steps the desktop share down within seconds', adapted === 24, String(adapted));
 
   await a.locator('.video-call-expand').tap();
   await a.locator('body.oc-call-expanded').waitFor({ timeout: 5000 });

@@ -377,6 +377,7 @@ try {
   check('Granted Android click sends ordered button down/up through consent-gated native receiver',
     await b.evaluate(() => {const calls=window.__mockCalls.filter(item=>item.cmd==='remote_input_execute');return calls[0].args.seq===0 && calls[1].args.seq===1 && calls[0].args.action.down===true && calls[1].args.action.down===false;}));
   await a.locator('.mobile-remote-controls [aria-expanded]').tap();
+  check('legacy host offers no unsupported Russian keyboard', await a.locator('.mobile-remote-keyboard').getByRole('button',{name:'RU',exact:true}).isDisabled());
   await a.locator('.mobile-remote-keyboard button').filter({hasText:'Q'}).first().tap();
   await b.waitForFunction(() => window.__mockCalls.filter(item=>item.cmd==='remote_input_execute').length >= 4);
   check('Virtual keyboard sends a paired key press/release after consent',

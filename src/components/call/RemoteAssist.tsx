@@ -6,7 +6,7 @@ import { t, type MessageKey } from '../../localization';
 
 export const REMOTE_PERMISSIONS = ['view', 'mouse', 'keyboard', 'files'] as const;
 export type RemotePermissionKey = typeof REMOTE_PERMISSIONS[number];
-export type RemotePermissions = Record<RemotePermissionKey, boolean>;
+export type RemotePermissions = Record<RemotePermissionKey, boolean> & { unicodeKeyboard?: boolean };
 export type RemotePhase = 'idle' | 'requesting' | 'active-controller' | 'active-owner';
 export type RemoteIncoming = { fromUserId: string; permissions: RemotePermissions } | null;
 

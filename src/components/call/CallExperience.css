@@ -549,6 +549,9 @@ body.oc-call-expanded .call-stage-main { display: flex; width: 100%; height: 100
 .mobile-trackpad-buttons { display: flex; gap: 5px; }
 .mobile-trackpad-buttons button { flex: 1; min-height: 30px; padding: 3px 4px; white-space: normal; font-size: 11px; }
 .mobile-remote-keyboard > div { display: flex; justify-content: center; gap: 3px; margin-bottom: 3px; }
+.mobile-remote-keyboard-layout button[aria-pressed="true"] { background:#314a6e; border-color:#79a5e8; }
+.mobile-remote-keyboard-layout button:disabled {opacity:.45;cursor:not-allowed;}
+.mobile-remote-keyboard-hint {font-size:11px;line-height:1.35;color:#aab8cd;margin:4px 0 7px;}
 .mobile-remote-keyboard button { min-width: 0; flex: 1; padding: 6px 0; border-radius: 5px; border: 1px solid #4d596e; color: #eff5ff; background: #1c2431; font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .oc-runtime--android .stream-message { transition: none; } }
 

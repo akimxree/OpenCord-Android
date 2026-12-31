@@ -896,7 +896,7 @@ export default function App() {
         } else if (payload.signalType === 'remote_consent') {
           if (remotePhaseRef.current !== 'requesting') return;
           const raw = data.permissions as Partial<RemotePermissions> | undefined;
-          const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true };
+          const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true, unicodeKeyboard: raw?.keyboard === true && data.unicodeKeyboard === true };
           if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) {
             const generation=remoteNativeGeneration.current;void invoke('remote_input_grant', { callId: payload.callId, permissions: granted,generation }).then(() => { if (!active || signalEpoch !== remoteInputEpochRef.current || remotePhaseRef.current !== 'requesting') { void invoke('remote_input_stop', { callId: payload.callId,generation }).catch(() => undefined); return; } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; remotePhaseRef.current = 'active-controller'; setRemotePhase('active-controller'); setRemoteGranted(granted); announce(t('call.remoteActiveHint')); }).catch(() => { if(signalEpoch!==remoteInputEpochRef.current)return;remoteSessionGate.current.clear(payload.callId);remotePhaseRef.current='idle';setRemotePhase('idle'); setRemoteGranted(null); });
           } else {remoteSessionGate.current.clear(payload.callId);remotePhaseRef.current='idle';void invoke('remote_input_deny', { callId: payload.callId,generation:remoteNativeGeneration.current }).catch(() => {}); setRemotePhase('idle'); setRemoteGranted(null); }
@@ -1840,7 +1840,9 @@ export default function App() {
   };
   const sendRemoteInput = (action: Record<string, unknown>) => {
     if (remotePhaseRef.current !== 'active-controller' || !voiceCall.call.callId||!remoteSessionGate.current.has(voiceCall.call.callId)) return;
-    if (!(action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse)) return;
+    if (action.kind === 'unicodeKey') {
+      if (!remoteGranted?.keyboard || !remoteGranted.unicodeKeyboard || typeof action.text !== 'string' || !/^[A-Za-zА-Яа-яЁё]$/.test(action.text)) return;
+    } else if (!(action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse)) return;
     const queue = remoteInputQueueRef.current;
     const last = queue.length - 1;
     // queue[0] may already be in flight (its seq was pinned), so only newer

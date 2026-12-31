@@ -110,6 +110,7 @@ function stubNativeProjection() {
   const ctx=canvas.getContext('2d');
   let timer=0,tick=0;
   window.__nativeMode='denied';
+  window.__nativeStatic=true;
   window.__nativeShape=[180,320];
   window.__nativeRequests=[];
   window.__nativeStops=[];
@@ -126,7 +127,7 @@ function stubNativeProjection() {
     request(id){
       clearInterval(timer);window.__nativeRequests.push(id);
       session={id,state:window.__nativeMode,frame:''};
-      if(session.state==='active'){render();timer=setInterval(render,120);}
+      if(session.state==='active'){render();timer=setInterval(()=>{if(!window.__nativeStatic||canvas.width!==window.__nativeShape[0]||canvas.height!==window.__nativeShape[1])render();else wake();},window.__nativeStatic?1000:120);}
       else queueMicrotask(wake);
       return true;
     },
@@ -195,7 +196,7 @@ try {
   await a.evaluate(()=>window.__nativeMode='active');
   await androidShare.tap();
   await waitVideo(b,180,320);
-  check('Windows decodes portrait presentation from Android native bridge',true);
+  check('Windows decodes a static portrait presentation from Android native bridge',true);
   const sample=await b.evaluate(()=>{
     const v=document.querySelector('.video-call-remote-video');
     const canvas=document.createElement('canvas');canvas.width=1;canvas.height=1;
@@ -215,6 +216,7 @@ try {
   await b.locator('.video-call-expand').waitFor({state:'detached',timeout:15000});
   await androidShare.waitFor({timeout:10000});
   check('OS revocation removes the screen viewer and restores Android share button',await a.locator('.video-call-panel--connected').isVisible());
+  await a.evaluate(()=>window.__nativeStatic=false);
   await androidShare.tap();
   await waitVideo(b,320,180);
   check('Android shares a second time after revocation without ending the call',await a.evaluate(()=>new Set(window.__nativeRequests).size===3));

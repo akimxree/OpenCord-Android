@@ -67,9 +67,11 @@ try {
     await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
     await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
   });
-  await page.evaluate(()=>{window.__pump=window.__nativeSetInterval(()=>window.__frame(window.__mockId,180,320,'#cf2010'),130);});
+  // Only heartbeat wakes, no additional JPEG: a static slide must appear
+  // even when the sole initial frame arrived before the RTP sender attached.
+  await page.evaluate(()=>{window.__heartbeat=window.__nativeSetInterval(window.__wake,1000);});
   await page.waitForFunction(()=>window.__remote.readyState>=2&&window.__remote.videoWidth===180&&window.__remote.videoHeight===320, null,{timeout:15000});
-  check('portrait presentation frames decode across real WebRTC',true);
+  check('one static portrait presentation frame decodes across real WebRTC with heartbeat only',true);
   const pixel=await page.evaluate(()=>{
     const c=document.createElement('canvas');c.width=1;c.height=1;const ctx=c.getContext('2d');
     ctx.drawImage(window.__remote,window.__remote.videoWidth/2,window.__remote.videoHeight/2,1,1,0,0,1,1);
@@ -80,7 +82,7 @@ try {
   // Simulate ordinary WebView page timers being throttled. Native event wakes
   // are separately tested; this does NOT prove Android background scheduling.
   await page.evaluate(()=>{
-    clearInterval(window.__pump);
+    clearInterval(window.__heartbeat);
     window.__pump=window.__nativeSetInterval(()=>window.__frame(window.__mockId,320,180,'#0aaf50'),130);
   });
   await page.waitForFunction(()=>window.__remote.videoWidth===320&&window.__remote.videoHeight===180,null,{timeout:10000});

@@ -64,6 +64,16 @@ class ScreenCaptureService : Service() {
   private var density = 0
   private var captureStartId = 0
   private val main = Handler(android.os.Looper.getMainLooper())
+  private val heartbeat = object : Runnable {
+    override fun run() {
+      val id = captureId ?: return
+      if (status(id) != "active") return
+      // A static screen may deliver just one ImageReader frame. Wake the
+      // WebView so the cached frame reaches a newly attached RTP sender.
+      wake()
+      main.postDelayed(this, 1000)
+    }
+  }
 
   override fun onCreate() {
     super.onCreate()
@@ -122,6 +132,7 @@ class ScreenCaptureService : Service() {
       val (sourceWidth, sourceHeight) = displaySize()
       updateSize(id, sourceWidth, sourceHeight)
       if (!transition(id, "starting", "active")) stopCapture()
+      else main.postDelayed(heartbeat, 1000)
     } catch (_: Exception) { stopCapture("error") }
     return START_NOT_STICKY
   }
@@ -219,6 +230,7 @@ class ScreenCaptureService : Service() {
   private fun stopCapture(finalState: String = "idle") {
     val id = captureId ?: return
     captureId = null // projection.onStop may be triggered by stopping ourselves
+    main.removeCallbacks(heartbeat)
     cancel(id)      // invalidate queued worker frames before releasing resources
     val oldProjection = projection
     projection = null

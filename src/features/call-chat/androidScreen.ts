@@ -29,6 +29,8 @@ export async function captureAndroidScreen(signal: AbortSignal): Promise<{ strea
   let stopped = false;
   let busy = false;
   let requested = false;
+  let lastImage: HTMLImageElement | null = null;
+  let lastPaintAt = 0;
   let resolveFirst!: (result: { stream: MediaStream; stop: () => void }) => void;
   let rejectFirst!: (reason: Error) => void;
   const first = new Promise<{ stream: MediaStream; stop: () => void }>((resolve, reject) => {
@@ -49,6 +51,7 @@ export async function captureAndroidScreen(signal: AbortSignal): Promise<{ strea
       try { bridge.stop(id); } catch { /* the bridge may already be gone */ }
     }
     stream?.getTracks().forEach(item => item.stop());
+    lastImage = null;
     rejectFirst(new Error(CAPTURE_ERROR));
   };
   const terminate = () => {
@@ -76,7 +79,16 @@ export async function captureAndroidScreen(signal: AbortSignal): Promise<{ strea
     busy = true;
     try {
       const encoded = bridge.takeFrame(id);
-      if (!encoded || encoded.length > 8_000_000) return;
+      if (!encoded) {
+        // Static slides may emit no new ImageReader frame. Refresh the last
+        // approved frame periodically so a newly attached RTP sender receives it.
+        if (lastImage && Date.now() - lastPaintAt >= 900) {
+          context.drawImage(lastImage, 0, 0);
+          lastPaintAt = Date.now();
+        }
+        return;
+      }
+      if (encoded.length > 8_000_000) return;
       let image: HTMLImageElement;
       try { image = await imageFrom(encoded); } catch { return; } // skip malformed frames, including the first
       if (stopped) return;
@@ -86,6 +98,8 @@ export async function captureAndroidScreen(signal: AbortSignal): Promise<{ strea
         canvas.width = image.width; canvas.height = image.height;
       }
       context.drawImage(image, 0, 0);
+      lastImage = image;
+      lastPaintAt = Date.now();
       if (!stream) {
         stream = canvas.captureStream(10);
         track = stream.getVideoTracks()[0] ?? null;

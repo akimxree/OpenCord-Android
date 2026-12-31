@@ -227,6 +227,33 @@ try {
   for(const page of [a,b])await page.locator('.video-call-panel--connected').waitFor({timeout:30000});
   await a.waitForFunction(()=>window.__audioState.proximity);
   check('caller and answerer still establish genuine WebRTC and voice-only proximity',true);
+  // Some OEM WebViews expose pre-negotiated video as live/unmuted and
+  // retain the previous element's dimensions while decoding zero new frames.
+  const reserved=await a.evaluate(()=>{
+    const pc=window.__pcCreated[0];
+    const receivers=pc.getReceivers();
+    const videoTrack=receivers.find(r=>r.track.kind==='video')?.track;
+    const screenAudio=receivers.filter(r=>r.track.kind==='audio')[1]?.track;
+    const video=document.querySelector('.video-call-remote-video');
+    if(!videoTrack||!video)return false;
+    window.__reservedFixture={videoTrack,screenAudio,video};
+    Object.defineProperty(videoTrack,'muted',{configurable:true,get:()=>false});
+    if(screenAudio)Object.defineProperty(screenAudio,'muted',{configurable:true,get:()=>false});
+    for(const [name,value] of [['videoWidth',640],['videoHeight',360],['readyState',2]])Object.defineProperty(video,name,{configurable:true,get:()=>value});
+    videoTrack.dispatchEvent(new Event('unmute'));
+    screenAudio?.dispatchEvent(new Event('unmute'));
+    for(const name of ['loadedmetadata','loadeddata','canplay','playing','resize'])video.dispatchEvent(new Event(name));
+    return videoTrack.readyState==='live';
+  });
+  check('fixture provides a live/unmuted reserved receiver and stale video dimensions',reserved);
+  await a.waitForTimeout(1400);
+  check('reserved unmuted audio/video and stale metadata do not suppress voice-only proximity',await a.evaluate(()=>window.__audioState.proximity&&!!document.querySelector('.video-call-panel.call-panel--audio')&&!document.querySelector('.video-call-expand')));
+  await a.evaluate(()=>{
+    const {videoTrack,screenAudio,video}=window.__reservedFixture;
+    delete videoTrack.muted;if(screenAudio)delete screenAudio.muted;
+    for(const name of ['videoWidth','videoHeight','readyState'])delete video[name];
+  });
+
   const sessionId=await a.evaluate(()=>window.__mockCalls.find(x=>x.cmd==='call_signal'&&x.args.signalType==='invite').args.callId);
   await a.evaluate(({sessionId,peer})=>window.__emit('call-event',{event:'call.signal',callId:sessionId,conversationId:'c-call',fromUserId:peer.id,signalType:'screen_state',payload:{sharing:true}}),{sessionId,peer});
   await a.waitForTimeout(1000);

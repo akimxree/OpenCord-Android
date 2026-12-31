@@ -10,6 +10,8 @@ const CHROME_PATH = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/A
 const origin = new URL(PAGE_URL).origin;
 
 function mockTauri(user) {
+  // This scenario asserts Russian labels; the 0.5.2 bilingual layout suite independently covers English.
+  localStorage.setItem('opencord.locale', 'ru');
   const callbacks = new Map();
   let nextId = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };

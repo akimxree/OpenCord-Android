@@ -53,7 +53,8 @@ try{
  if(process.env.OPENCORD_052_BASELINE){
     console.log('Baseline styles',await page.locator('.conversation-pref-actions button').first().evaluate(e=>({background:getComputedStyle(e).backgroundColor,border:getComputedStyle(e).borderRadius})));
  } else {
-        const pref=await page.locator('.conversation-pref-actions button').first().evaluate(e=>({radius:parseFloat(getComputedStyle(e).borderRadius),height:e.getBoundingClientRect().height}));
+        await page.locator('.context-pinned-preview').last().filter({hasText:await page.locator('.pinned-strip-item').last().innerText()}).waitFor();check('chat details uses same authorized historical pin preview',true);
+    const pref=await page.locator('.conversation-pref-actions button').first().evaluate(e=>({radius:parseFloat(getComputedStyle(e).borderRadius),height:e.getBoundingClientRect().height}));
     check('chat detail actions themed and touch sized',pref.radius>=8&&pref.height>=44);
     await page.locator('.shared-stat-action').first().tap();
     await page.locator('.gallery-row').first().waitFor();

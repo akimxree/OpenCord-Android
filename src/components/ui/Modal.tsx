@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
@@ -27,6 +27,8 @@ export type ModalProps = {
   footer?: ReactNode;
   /** When true the body gets its own padding (forms, lists). */
   padded?: boolean;
+  /** Prevent the opening long-press release from activating or dismissing the menu. */
+  releaseGuard?: RefObject<boolean>;
   children: ReactNode;
 };
 
@@ -59,7 +61,7 @@ function unlockScroll() {
  */
 export function Modal({
   title, eyebrow, description, closeLabel, onClose, size = 'lg', className = '',
-  bodyClassName = '', footer, icon, titleDot = true, padded = true, children,
+  bodyClassName = '', footer, icon, titleDot = true, padded = true, releaseGuard, children,
 }: ModalProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -106,7 +108,10 @@ export function Modal({
   const content = <div
     className="oc-modal-backdrop"
     role="presentation"
-    onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    onPointerDownCapture={() => { if (releaseGuard) releaseGuard.current = true; }}
+    onKeyDownCapture={event => { if (releaseGuard && (event.key === "Enter" || event.key === " ")) releaseGuard.current = true; }}
+    onClickCapture={event => { if (releaseGuard && !releaseGuard.current) { event.preventDefault(); event.stopPropagation(); } }}
+    onMouseDown={(event) => { if (event.target === event.currentTarget && (!releaseGuard || releaseGuard.current)) onClose(); }}
   >
     <section
       ref={dialogRef}

@@ -110,7 +110,16 @@ try {
   await bob.waitFor();
   check('trusted left-edge swipe returns to chats',true);
   // Real pointer sequence then explicit confirmation targeted to inactive Bob.
-  const bobBox=await bob.boundingBox(); await touch('touchStart',bobBox.x+bobBox.width/2,bobBox.y+bobBox.height/2); await page.waitForTimeout(620); await touch('touchEnd',0,0);
+  const holdBob=async(duration)=>{
+    await bob.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(260);
+    const box=await bob.boundingBox();
+    assert.ok(box);
+    const x=box.x+box.width/2,y=box.y+box.height/2;
+    assert.ok(await bob.evaluate((element,{x,y})=>element.contains(document.elementFromPoint(x,y)),{x,y}),'real touch point belongs to Bob card');
+    await touch('touchStart',x,y);await page.waitForTimeout(duration); assert.ok(await page.getByRole('dialog',{name:'Bob'}).isVisible(),'hold opens the context menu before release');await touch('touchEnd',0,0);await page.waitForTimeout(100);
+  };
+  await holdBob(620);
   const menu=page.getByRole('dialog',{name:'Bob'});
   await menu.waitFor();
   const deleteBoth=menu.getByRole('button',{name:'Delete chat for both',exact:true});
@@ -121,7 +130,7 @@ try {
   await menu.waitFor({state:'detached'});
   check('back at root is no longer intercepted',await page.evaluate(()=>!window.nativeBackEnabled));
   // Hold longer than an arbitrary suppression timer, then release.
-  await touch('touchStart',bobBox.x+bobBox.width/2,bobBox.y+bobBox.height/2);await page.waitForTimeout(1500);await touch('touchEnd',0,0);
+  await holdBob(1500);
   await menu.waitFor();await deleteBoth.evaluate(element=>element.click());
   check('1.5-second hold still requires a fresh deliberate tap',await menu.isVisible());
   await deleteBoth.tap();

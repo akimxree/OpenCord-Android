@@ -135,6 +135,7 @@ try {
   console.log('Recorded playback facts',JSON.stringify(recorded),'file bytes',bytes.length);
   check('recorded 1080p preview plays actual decoded video frames',recorded.width===1920&&recorded.height===1080&&recorded.frames-recorded.dropped>=3);
   const slider=player.getByRole('slider',{name:'Playback position'});
+  check('seek control removes native WebView range appearance',await slider.evaluate(e=>getComputedStyle(e).appearance==='none'));
   await slider.fill('0.7');await page.waitForFunction(()=>Math.abs(document.querySelector('.oc-media-player video').currentTime-0.7)<0.2);
   await slider.focus();await slider.press('ArrowRight');
   check('custom seek and keyboard operation changes actual media currentTime',await el.evaluate(v=>v.currentTime>0.7));

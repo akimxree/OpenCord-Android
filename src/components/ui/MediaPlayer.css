@@ -10,7 +10,7 @@
 .oc-media-player__controls .oc-media-player__play { border-color:#ff8f5a66; background:#ff6b3522; color:#ffa77c; }
 .oc-media-player__controls button:focus-visible, .oc-media-player:focus-visible, .oc-media-player input:focus-visible { outline:2px solid #ff9861; outline-offset:2px; }
 .oc-media-player__timeline { display:grid; flex:1 1 0; min-width:0; gap:1px; align-items:center; }
-.oc-media-player__timeline input { display:block; width:100%; min-width:0; height:26px; padding:0; margin:0; accent-color:#ff8b57; touch-action:pan-y; }
+.oc-media-player__timeline input { display:block; width:100%; min-width:0; height:26px; padding:0; margin:0; appearance:none; -webkit-appearance:none; background:transparent; cursor:pointer; touch-action:pan-y; }
 .oc-media-player__time { color:#b3b8c5; font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .oc-media-player__status { display:flex; align-items:center; gap:6px; flex-wrap:wrap; padding:7px 10px 10px; color:#b8c0cf; font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
 .oc-media-player__status.is-error { color:#ff9baa; }
@@ -24,3 +24,10 @@
 .oc-media-player__fullscreen-backdrop { position:fixed !important; z-index:10060 !important; inset:0 !important; display:block !important; padding:0 !important; background:#06070a !important; }
 .oc-media-player__fullscreen-backdrop .oc-media-player { width:100%; height:var(--oc-viewport-height,100dvh); padding-top:env(safe-area-inset-top); }
 @media (prefers-reduced-motion:reduce) { .oc-media-player * { animation:none !important; transition:none !important; } }
+.oc-media-player__timeline input::-webkit-slider-runnable-track{height:6px;border:1px solid #444651;border-radius:999px;background:#282c35;box-sizing:border-box;}
+.oc-media-player__timeline input::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:15px;height:15px;margin-top:-5.5px;border:1px solid #ffb18e;border-radius:50%;background:#ff8956;box-shadow:0 1px 5px #0008;}
+.oc-media-player__timeline input:hover:not(:disabled)::-webkit-slider-thumb{background:#ffab82;}
+.oc-media-player__timeline input:focus-visible::-webkit-slider-thumb{outline:2px solid #ffc19e;outline-offset:3px;}
+.oc-media-player__timeline input:disabled{opacity:.45;cursor:not-allowed;}
+.oc-media-player__timeline input::-moz-range-track{height:4px;border:1px solid #444651;border-radius:999px;background:#282c35;}
+.oc-media-player__timeline input::-moz-range-thumb{width:13px;height:13px;border:1px solid #ffb18e;border-radius:50%;background:#ff8956;}

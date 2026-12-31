@@ -9,7 +9,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -21,12 +20,9 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
-import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.content.pm.ServiceInfo
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -59,6 +55,8 @@ class ScreenCaptureService : Service() {
   private var display: VirtualDisplay? = null
   private var reader: ImageReader? = null
   private var worker: HandlerThread? = null
+  private var frameHandler: Handler? = null
+  private var encoder: ProjectionFrameEncoder? = null
   private var width = 0
   private var height = 0
   private var density = 0
@@ -128,6 +126,7 @@ class ScreenCaptureService : Service() {
         }
       }, main)
       worker = HandlerThread("OpenCordScreenCapture").apply { start() }
+      frameHandler = Handler(worker?.looper ?: throw IllegalStateException("MediaProjection worker unavailable"))
       density = resources.displayMetrics.densityDpi
       val (sourceWidth, sourceHeight) = displaySize()
       updateSize(id, sourceWidth, sourceHeight)
@@ -173,48 +172,24 @@ class ScreenCaptureService : Service() {
     width = newWidth; height = newHeight
     val current = ImageReader.newInstance(newWidth, newHeight, PixelFormat.RGBA_8888, 2)
     val old = reader
+    val oldEncoder = encoder
+    val currentEncoder = ProjectionFrameEncoder()
     reader = current
+    encoder = currentEncoder
     var lastFrameTime = 0L
     current.setOnImageAvailableListener({ source ->
       try {
         source.acquireLatestImage()?.use { image ->
-          if (status(id) !in setOf("starting", "active")) return@use
           val now = SystemClock.elapsedRealtime()
-          if (now - lastFrameTime < 100) return@use
+          // 20 FPS target, bounded to one latest frame. When the WebView
+          // falls behind, avoid encoding frames it cannot display.
+          if (now - lastFrameTime < 50 || !session.shouldEncode(id, generation, now)) return@use
           lastFrameTime = now
-          val plane = image.planes[0]
-          val rowWidth = image.width * plane.pixelStride
-          // The last row is not guaranteed to include row padding.
-          // Copy only the valid pixels of each row when necessary.
-          val sourceBuffer = plane.buffer
-          val paddedWidth = plane.rowStride / plane.pixelStride
-          val fullPadding = sourceBuffer.remaining() >= plane.rowStride.toLong() * image.height
-          val bitmap = if (fullPadding) Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
-                       else Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
-          try {
-            if (fullPadding) bitmap.copyPixelsFromBuffer(sourceBuffer)
-            else {
-              val packed = ByteBuffer.allocateDirect(rowWidth * image.height)
-              val start = sourceBuffer.position()
-              for (row in 0 until image.height) {
-                val rowBuffer = sourceBuffer.duplicate()
-                rowBuffer.position(start + row * plane.rowStride)
-                rowBuffer.limit(rowBuffer.position() + rowWidth)
-                packed.put(rowBuffer)
-              }
-              packed.flip()
-              bitmap.copyPixelsFromBuffer(packed)
-            }
-            val cropped = if (bitmap.width == image.width) bitmap else Bitmap.createBitmap(bitmap, 0, 0, image.width, image.height)
-            try {
-              val bytes = ByteArrayOutputStream()
-              cropped.compress(Bitmap.CompressFormat.JPEG, 82, bytes)
-              if (session.publish(id, generation, Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))) wake()
-            } finally { if (cropped !== bitmap) cropped.recycle() }
-          } finally { bitmap.recycle() }
+          val frame = currentEncoder.encode(image)
+          if (session.publish(id, generation, frame, SystemClock.elapsedRealtime())) wake()
         }
       } catch (_: RuntimeException) { /* closed reader or damaged frame: next frame can recover */ }
-    }, worker?.looper?.let { Handler(it) })
+    }, frameHandler)
     try {
       if (display == null) {
         display = projection?.createVirtualDisplay("OpenCordScreen", width, height, density,
@@ -224,9 +199,15 @@ class ScreenCaptureService : Service() {
         display?.resize(width, height, density)
         display?.surface = current.surface
       }
-    } finally { old?.close() }
+    } finally { closeReader(old, oldEncoder) }
   }
 
+  private fun closeReader(source: ImageReader?, sourceEncoder: ProjectionFrameEncoder?) {
+    runCatching { source?.setOnImageAvailableListener(null, null) }
+    runCatching { source?.close() }
+    // Pixel buffers must not be recycled while a worker is still compressing.
+    if (sourceEncoder != null && frameHandler?.post { sourceEncoder.close() } != true) sourceEncoder.close()
+  }
   private fun stopCapture(finalState: String = "idle") {
     val id = captureId ?: return
     captureId = null // projection.onStop may be triggered by stopping ourselves
@@ -236,8 +217,8 @@ class ScreenCaptureService : Service() {
     projection = null
     try {
       runCatching { display?.release() }; display = null
-      runCatching { reader?.close() }; reader = null
-      runCatching { worker?.quitSafely() }; worker = null
+      closeReader(reader, encoder); reader = null; encoder = null
+      runCatching { worker?.quitSafely() }; worker = null; frameHandler = null
       runCatching { oldProjection?.stop() }
     } finally {
       width = 0; height = 0

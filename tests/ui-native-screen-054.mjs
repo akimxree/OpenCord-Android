@@ -21,6 +21,7 @@ try {
       const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
       const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,width,height);
       ctx.fillStyle='#fff';ctx.fillRect(0,0,10,10);
+      window.__frameTick=(window.__frameTick??0)+1;ctx.fillRect((window.__frameTick*7)%(width-12),12,12,12);
       return canvas.toDataURL('image/jpeg',.9).split(',')[1];
     };
     window.OpenCordScreen={
@@ -87,6 +88,27 @@ try {
   });
   await page.waitForFunction(()=>window.__remote.videoWidth===320&&window.__remote.videoHeight===180,null,{timeout:10000});
   check('native frame wake propagates a landscape resize to the RTP viewer',true);
+  // A 20 FPS native fixture with a changing marker. The JS fallback timer
+  // remains disabled, so frames can only arrive through native wake events.
+  const rate=await page.evaluate(async()=>{
+    clearInterval(window.__pump);
+    const count=async()=>{
+      let frames=0;
+      (await window.__pcs[1].getStats()).forEach(stat=>{
+        if(stat.type==='inbound-rtp'&&(stat.kind==='video'||stat.mediaType==='video')) frames=stat.framesDecoded??0;
+      });
+      return frames;
+    };
+    window.__pump=window.__nativeSetInterval(()=>window.__frame(window.__mockId,320,180,'#0aaf50'),50);
+    await new Promise(resolve=>setTimeout(resolve,300));
+    const before=await count();const start=performance.now();
+    await new Promise(resolve=>setTimeout(resolve,4000));
+    const fps=(await count()-before)*1000/(performance.now()-start);
+    return fps;
+  });
+  console.log('Synthetic 20 FPS capture: decoded '+rate.toFixed(1)+' FPS');
+  check('moving native fixture exceeds former 10 FPS cap on local Chromium',rate>10);
+
 
   const revoke=await page.evaluate(async()=>{
     clearInterval(window.__pump);

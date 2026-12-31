@@ -10,6 +10,7 @@ internal class ScreenCaptureState {
   private var state = "idle"
   private var generation = 0L
   private var frame = ""
+  private var publishedAt = 0L
 
   @Synchronized fun begin(requestId: String): Boolean {
     if (!requestId.matches(Regex("[0-9a-f]{32}")) || state in setOf("pending", "starting", "active", "stopping")) return false
@@ -53,15 +54,23 @@ internal class ScreenCaptureState {
   }
 
   @Synchronized fun resize(requestId: String): Long? {
-    if (id != requestId || state !in setOf("starting", "active")) return null
+    if (id != requestId || (state != "starting" && state != "active")) return null
     generation += 1
     frame = ""
     return generation
   }
 
-  @Synchronized fun publish(requestId: String, sizeGeneration: Long, value: String): Boolean {
-    if (id != requestId || generation != sizeGeneration || state !in setOf("starting", "active")) return false
+  // Skip expensive JPEG encoding while a recent frame is still unconsumed.
+  // Refresh pending content periodically so a slow/hidden renderer obtains
+  // a recent frame rather than draining an old queue.
+  @Synchronized fun shouldEncode(requestId: String, sizeGeneration: Long, now: Long): Boolean =
+    id == requestId && generation == sizeGeneration && (state == "starting" || state == "active") &&
+      (frame.isEmpty() || now - publishedAt >= 250)
+
+  @Synchronized fun publish(requestId: String, sizeGeneration: Long, value: String, now: Long = 0L): Boolean {
+    if (id != requestId || generation != sizeGeneration || (state != "starting" && state != "active")) return false
     frame = value
+    publishedAt = now
     return true
   }
 

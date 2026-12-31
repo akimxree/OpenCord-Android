@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { readAndroidAudioRouteState, type AndroidAudioRoute, type AndroidActualAudioRoute } from '../features/call-chat/androidAudio';
-import { captureAndroidScreen } from '../features/call-chat/androidScreen';
+import { captureAndroidScreen, ANDROID_SCREEN_FPS } from '../features/call-chat/androidScreen';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
 type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
@@ -1050,7 +1050,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       const sourceWidth = sourceSettings.width && sourceSettings.width > 0 ? sourceSettings.width : 1920;
       const sourceHeight = sourceSettings.height && sourceSettings.height > 0 ? sourceSettings.height : 1080;
       const desktopTier = screenShareTier(0, sourceWidth, sourceHeight);
-      const initialTier = androidNative ? { ...desktopTier, bitrate: 2_500_000, fps: 10, label: `${sourceWidth} × ${sourceHeight} · 10 FPS` } : desktopTier;
+      const initialTier = androidNative ? { ...desktopTier, bitrate: 3_500_000, fps: ANDROID_SCREEN_FPS, label: sourceWidth + ' × ' + sourceHeight + ' · ≤' + ANDROID_SCREEN_FPS + ' FPS' } : desktopTier;
       const senderParameters = videoSender.getParameters();
       screenSenderParametersRef.current = structuredClone(senderParameters);
       const encodings = senderParameters.encodings?.length ? senderParameters.encodings : [{}];
@@ -1107,6 +1107,40 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = displayStream;
         void localVideoRef.current.play().catch(() => undefined);
+      }
+
+      // A nominal capture profile is not the achieved rate. Report actual
+      // encoded frames and dimensions for Android as observed by WebRTC.
+      if (androidNative) {
+        let previous: { frames: number; timestamp: number } | null = null;
+        screenStatsTimerRef.current = window.setInterval(() => {
+          const pc = peerConnectionRef.current;
+          if (!pc || screenStreamRef.current !== displayStream) return;
+          void pc.getStats().then(report => {
+            if (screenStreamRef.current !== displayStream) return;
+            let outbound: (RTCOutboundRtpStreamStats & {
+              kind?: string; framesPerSecond?: number; framesEncoded?: number;
+              frameWidth?: number; frameHeight?: number;
+            }) | undefined;
+            report.forEach(stat => {
+              if (stat.type === 'outbound-rtp' && (stat.kind === 'video' || stat.mediaType === 'video')) outbound = stat;
+            });
+            if (!outbound) return;
+            const frames = outbound.framesEncoded;
+            let fps = outbound.framesPerSecond;
+            if (typeof frames === 'number') {
+              if (fps == null && previous && outbound.timestamp > previous.timestamp) {
+                fps = Math.max(0, (frames - previous.frames) * 1000 / (outbound.timestamp - previous.timestamp));
+              }
+              previous = { frames, timestamp: outbound.timestamp };
+            }
+            if (fps != null && Number.isFinite(fps)) {
+              const width = outbound.frameWidth || displayTrack.getSettings().width || sourceWidth;
+              const height = outbound.frameHeight || displayTrack.getSettings().height || sourceHeight;
+              setScreenQualityLabel(width + ' × ' + height + ' · ' + Math.round(fps) + ' FPS');
+            }
+          }).catch(() => undefined);
+        }, 2000);
       }
 
       // Sample sender/ICE statistics for diagnosis without flooding the console.

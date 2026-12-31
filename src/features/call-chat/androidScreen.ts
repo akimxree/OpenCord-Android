@@ -9,6 +9,7 @@ declare global {
   }
 }
 
+export const ANDROID_SCREEN_FPS = 20;
 const FRAME_EVENT = 'opencord-screen-frame';
 const CAPTURE_ERROR = 'call.shareUnavailable';
 
@@ -67,6 +68,10 @@ export async function captureAndroidScreen(signal: AbortSignal): Promise<{ strea
     image.onerror = reject;
     image.src = 'data:image/jpeg;base64,' + encoded;
   });
+  const requestCanvasFrame = () => {
+    // Explicit frame requests also work when background WebView timers are throttled.
+    try { (track as CanvasCaptureMediaStreamTrack | null)?.requestFrame?.(); } catch { /* use normal canvas capture */ }
+  };
   const pump = async () => {
     if (stopped) return;
     let status: string;
@@ -83,6 +88,7 @@ export async function captureAndroidScreen(signal: AbortSignal): Promise<{ strea
         // Static slides may emit no new ImageReader frame. Refresh the last
         // approved frame periodically so a newly attached RTP sender receives it.
         if (lastImage && Date.now() - lastPaintAt >= 900) {
+          requestCanvasFrame();
           context.drawImage(lastImage, 0, 0);
           lastPaintAt = Date.now();
         }
@@ -97,14 +103,17 @@ export async function captureAndroidScreen(signal: AbortSignal): Promise<{ strea
       if (canvas.width !== image.width || canvas.height !== image.height) {
         canvas.width = image.width; canvas.height = image.height;
       }
+      requestCanvasFrame();
       context.drawImage(image, 0, 0);
       lastImage = image;
       lastPaintAt = Date.now();
       if (!stream) {
-        stream = canvas.captureStream(10);
+        stream = canvas.captureStream(ANDROID_SCREEN_FPS);
         track = stream.getVideoTracks()[0] ?? null;
         if (!track) { terminate(); return; }
         track.addEventListener('ended', stop, { once: true });
+        requestCanvasFrame();
+        context.drawImage(image, 0, 0);
         resolveFirst({ stream, stop });
       }
     } catch { terminate(); }

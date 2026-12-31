@@ -122,7 +122,30 @@ class MainActivity : TauriActivity() {
   private val screenWakeHandler = android.os.Handler(android.os.Looper.getMainLooper())
   private val screenWakeListener: () -> Unit = {
     screenWakeDirty.set(true)
+    // Independently restore background lifecycle even if an old WebView evaluation is stalled.
+    if (!projectionActive()) screenWakeHandler.postDelayed({ suspendProjectionRendererIfEnded() }, 1000)
     postScreenWake()
+  }
+
+  // Wry pauses its WebView whenever another Android app becomes foreground.
+  // During an explicitly approved projection only, keep that renderer awake
+  // so its canvas/RTC pipeline can present the selected content. The native
+  // service still owns permission and remains visibly foreground.
+  private var backgroundProjectionRenderer = false
+  private fun projectionActive(): Boolean =
+    ownedCaptureId?.let { ScreenCaptureService.status(it) == "active" } == true
+
+  private fun resumeProjectionRenderer() {
+    if (isForeground || backgroundProjectionRenderer || !projectionActive()) return
+    webView?.let {
+      runCatching { it.onResume() }.onSuccess { backgroundProjectionRenderer = true }
+    }
+  }
+
+  private fun suspendProjectionRendererIfEnded() {
+    if (!backgroundProjectionRenderer || projectionActive()) return
+    backgroundProjectionRenderer = false
+    if (!isForeground) runCatching { webView?.onPause() }
   }
 
   private fun postScreenWake() {
@@ -134,11 +157,14 @@ class MainActivity : TauriActivity() {
         screenWakePending.set(false)
         return@post
       }
+      resumeProjectionRenderer()
+      if (backgroundProjectionRenderer && !projectionActive()) screenWakeHandler.postDelayed({ suspendProjectionRendererIfEnded() }, 1000)
       try {
         // This is a fixed, payload-free event; JPEG data is only pulled
         // through the scoped bridge. Coalesce frames if the renderer is busy.
         view.evaluateJavascript("window.dispatchEvent(new Event('opencord-screen-frame'))") {
           screenWakePending.set(false)
+          suspendProjectionRendererIfEnded()
           if (screenWakeDirty.get()) postScreenWake()
         }
       } catch (_: Exception) { screenWakePending.set(false) }
@@ -222,6 +248,7 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     isForeground = true
+    backgroundProjectionRenderer = false
     notifyWebViewPushTokenAvailable()
     screenWakeListener()
     webView?.post { refreshNativeInsets() }
@@ -230,6 +257,7 @@ class MainActivity : TauriActivity() {
   override fun onPause() {
     isForeground = false
     super.onPause()
+    resumeProjectionRenderer()
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -290,6 +318,7 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     ScreenCaptureService.clearWakeListener(screenWakeListener)
     captureBridgeClosed = true
+    backgroundProjectionRenderer = false
     ownedCaptureId?.let { stopCapture(it) }
     screenWakeHandler.removeCallbacksAndMessages(null)
     callAudio.release()

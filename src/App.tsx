@@ -561,6 +561,38 @@ export default function App() {
   const [clipboardImage, setClipboardImage] = useState<PendingClipboardImage | null>(null);
   const [sendingClipboardImage, setSendingClipboardImage] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  // Android system Back (hardware key or predictive navigation gesture) is
+  // enabled only for actual in-app return paths; never intercept root Back.
+  useEffect(() => {
+    if (!isAndroidRuntime) return;
+    const bridge = (window as Window & { OpenCordNavigation?: { setCanGoBack: (enabled:boolean)=>void } }).OpenCordNavigation;
+    if (!bridge) return;
+    let last: boolean | undefined;
+    const topModalClose = () => { const nodes = document.querySelectorAll<HTMLButtonElement>('.oc-modal-backdrop .oc-dialog__close'); return nodes[nodes.length-1]; };
+    const canHandle = () => Boolean(topModalClose() || (authUser && (messageMenu || androidDrawerOpen || inboxDrawerOpen || detailsDrawerOpen || callChatVisible || mediaPickerOpen || emojiPickerOpen || activeView !== 'chat' || androidScreen === 'chat' || activeCall)));
+    const sync = () => { const enabled = canHandle(); if (last !== enabled) { last=enabled; try { bridge.setCanGoBack(enabled); } catch { /* bridge unavailable during teardown */ } } };
+    const onBack = (event: Event) => {
+      if (!canHandle()) return;
+      const modal = topModalClose();
+      if (modal) modal.click();
+      else if (messageMenu) setMessageMenu(null);
+      else if (mediaPickerOpen) setMediaPickerOpen(false);
+      else if (emojiPickerOpen) setEmojiPickerOpen(false);
+      else if (androidDrawerOpen) setAndroidDrawerOpen(false);
+      else if (inboxDrawerOpen) setInboxOpen(false);
+      else if (detailsDrawerOpen) setInfoOpen(false);
+      else if (callChatVisible) setCallChatOpen(false);
+      else if (activeView !== 'chat') { setActiveView('chat'); setAndroidScreen('list'); }
+      else if (androidScreen === 'chat' || displayCall) { if (activeCall) setCallMinimized(true); setAndroidScreen('list'); setCallChatOpen(false); }
+      else if (activeCall) document.querySelector<HTMLButtonElement>('.active-call-banner button')?.click();
+      event.preventDefault();
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body,{childList:true,subtree:true});
+    window.addEventListener('opencord-native-back',onBack);
+    return () => { observer.disconnect(); window.removeEventListener('opencord-native-back',onBack); try { bridge.setCanGoBack(false); } catch {} };
+  },[isAndroidRuntime,authUser?.id,messageMenu,androidDrawerOpen,inboxDrawerOpen,detailsDrawerOpen,callChatVisible,mediaPickerOpen,emojiPickerOpen,activeView,androidScreen,activeCall,displayCall]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // The long placeholder ("… Ctrl+V вставит изображение") slips under the
   // send button in narrow windows; fall back to the short text whenever the

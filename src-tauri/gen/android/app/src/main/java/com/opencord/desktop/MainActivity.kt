@@ -16,11 +16,37 @@ import android.media.projection.MediaProjectionManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.google.firebase.messaging.FirebaseMessaging
+import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
+  // Handle Android system Back only while the foreground web UI can go back.
+  // At the root screen it stays disabled, preserving normal OS navigation.
+  private val appBackCallback = object : OnBackPressedCallback(false) {
+    override fun handleOnBackPressed() {
+      val view = webView
+      if (view == null) {
+        isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
+        return
+      }
+      view.evaluateJavascript("window.dispatchEvent(new Event('opencord-native-back',{cancelable:true}))") { result ->
+        // dispatchEvent returns true only when nobody handled the event.
+        if (result == "true") {
+          isEnabled = false
+          onBackPressedDispatcher.onBackPressed()
+        }
+      }
+    }
+  }
+
+  private class NavigationBridge(private val activity: MainActivity) {
+    @JavascriptInterface fun setCanGoBack(enabled: Boolean) {
+      activity.runOnUiThread { activity.appBackCallback.isEnabled = enabled }
+    }
+  }
   private var captureRequested = false
   private fun requestCapture() {
     if (captureRequested || ScreenCaptureService.state != "idle") return
@@ -125,6 +151,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     storePendingConversation(intent)
     super.onCreate(savedInstanceState)
+    onBackPressedDispatcher.addCallback(this, appBackCallback)
     // The WebView is resized by the system when the IME opens; the web shell follows
     // visualViewport so the header stays fixed and only the chat area shrinks.
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -162,6 +189,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    webView.addJavascriptInterface(NavigationBridge(this), "OpenCordNavigation")
     webView.addJavascriptInterface(PushTokenBridge(this), "OpenCordPush")
     webView.addJavascriptInterface(AudioRouteBridge(this), "OpenCordAudio")
     webView.addJavascriptInterface(ScreenCaptureBridge(this), "OpenCordScreen")
@@ -170,6 +198,8 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     stopCapture()
     releaseCallAudio()
+    appBackCallback.isEnabled = false
+    webView?.removeJavascriptInterface("OpenCordNavigation")
     webView?.removeJavascriptInterface("OpenCordScreen")
     webView?.removeJavascriptInterface("OpenCordAudio")
     webView = null

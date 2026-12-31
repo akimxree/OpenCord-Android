@@ -191,6 +191,7 @@ try {
   for (const [page, self, peer] of [[a, anna, boris], [b, boris, anna]]) {
     await page.addInitScript(() => { try { localStorage.setItem('opencord.locale', 'ru'); localStorage.setItem('opencord.notifyPromptDismissed', '1'); } catch { /* ignore */ } });
     await page.addInitScript(mockTauri, { self, peer });
+    await page.addInitScript(()=>{window.nativeBackEnabled=false;window.OpenCordNavigation={setCanGoBack:enabled=>{window.nativeBackEnabled=enabled;}};});
     await page.addInitScript(stubDisplayMedia, {android: page === a});
     await page.goto(page === b ? DESKTOP_URL : PAGE_URL, { waitUntil: 'domcontentloaded' });
     await page.locator('.conversation-card').first().waitFor({ timeout: 20000 }).catch(async (error) => {
@@ -238,7 +239,8 @@ try {
   const composer = await a.locator('.call-chat-panel .composer-zone').boundingBox();
   const panel = await a.locator('.call-chat-panel').boundingBox();
   check('Android in-call composer stays compact and inside the panel',composer && panel && composer.height < panel.height * 0.45 && composer.x>=panel.x && composer.x+composer.width<=panel.x+panel.width+2);
-  await a.locator('.call-chat-close').tap();
+  check('native Back bridge enabled during in-call chat',await a.evaluate(()=>window.nativeBackEnabled));
+  check('native Back dispatch closes in-call chat',await a.evaluate(()=>!window.dispatchEvent(new Event('opencord-native-back',{cancelable:true}))));
   await a.locator('.call-chat-panel').waitFor({state:'detached'});
   check('closing in-call chat restores the connected call without hanging up',await a.locator('.video-call-panel--connected').isVisible());
   await a.locator('.call-control--options').tap();

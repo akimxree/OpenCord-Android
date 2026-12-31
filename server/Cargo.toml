@@ -1,10 +1,10 @@
 [package]
 name = "opencord-server"
-version = "0.5.1"
+version = "0.5.2"
 description = "Self-hosted Axum backend for OpenCord"
 license = "MIT"
-repository = "https://github.com/akimxree/OpenCord-Android"
-homepage = "https://github.com/akimxree/OpenCord-Android"
+repository = "https://github.com/akimxree/OpenCord-Windows"
+homepage = "https://github.com/akimxree/OpenCord-Windows"
 edition = "2024"
 
 [dependencies]

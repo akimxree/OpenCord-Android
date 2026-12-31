@@ -265,7 +265,7 @@ try{
   for(const v of viewports){
     await resize(a,v);await a.locator('.composer-media-toggle').tap();await a.locator('.composer-media-choice').nth(1).tap();
     const tag=v.width+'x'+v.height;await layout(a,'.media-message-recorder','Recorder body '+tag);
-    await layout(a,'.media-message-modal .media-recorder-actions .oc-btn','Recorder start reachable '+tag,true);await screenshot(a,'media-ready-'+tag);
+    await layout(a,'.media-message-modal .media-recorder-actions .oc-btn','Recorder start reachable '+tag,true);await layout(a,'.media-recorder-switch-camera','Recorder camera switch reachable '+tag,true);await screenshot(a,'media-ready-'+tag);
     const modal=a.locator('.oc-modal-backdrop').last();await modal.locator('.oc-dialog__close').tap();
   }
   await a.locator('.android-back').tap();

@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Video, Square, Send } from 'lucide-react';
+import { Mic, Video, Square, Send, SwitchCamera } from 'lucide-react';
 import { Modal } from '../ui';
 import { t, useLocale } from '../../localization';
 import { MediaPlayer } from '../ui/MediaPlayer';
 import './MediaMessageRecorder.css';
 
 export type RecordingKind = 'voice' | 'video';
+type CameraFacing = 'user' | 'environment';
+const AUDIO_CONSTRAINTS: MediaTrackConstraints = {channelCount:{ideal:1},sampleRate:{ideal:48_000}};
+const videoConstraints=(facing:CameraFacing,exact:boolean):MediaTrackConstraints=>({
+  facingMode:exact?{exact:facing}:{ideal:facing},
+  width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30,max:30},
+});
+const stopTracks=(media:MediaStream|null)=>media?.getTracks().forEach(track=>track.stop());
 const MAX_BYTES = 19 * 1024 * 1024;
 // Full HD at 30 FPS. A 35-second clip targets ~17.0 MB (3.8 Mb/s
 // video + 96 kb/s audio), preserving headroom inside the 19 MiB ceiling
@@ -45,18 +52,22 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
   const [elapsed, setElapsed] = useState(0);
   const [recordedDuration,setRecordedDuration]=useState(0);
   const [captureInfo,setCaptureInfo]=useState('');
+  const [cameraFacing,setCameraFacing]=useState<CameraFacing>('user');
+  const [cameraPreview,setCameraPreview]=useState(false);
+  const explicitlySelectedCamera=useRef(false);
   const [sizeLimited,setSizeLimited]=useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState('');
-  const [state, setState] = useState<'ready' | 'starting' | 'recording' | 'stopping' | 'preview' | 'sending'>('ready');
+  const [state, setState] = useState<'ready' | 'switching' | 'starting' | 'recording' | 'stopping' | 'preview' | 'sending'>('ready');
   const [error, setError] = useState('');
   const limit = kind === 'video' ? 35 : 120;
   const release = () => {
     if (stopTimer.current !== null) clearInterval(stopTimer.current);
     stopTimer.current = null;
-    stream.current?.getTracks().forEach(track => track.stop());
+    stopTracks(stream.current);
     stream.current = null;
     if (preview.current) preview.current.srcObject = null;
+    if(active.current)setCameraPreview(false);
   };
   useEffect(() => {
     active.current = true;
@@ -70,6 +81,71 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
   const stop = () => {
     const current = recorder.current;
     if (current?.state === 'recording') { setState('stopping'); current.stop(); }
+  };
+  const configureCamera=async(media:MediaStream,requested:CameraFacing,exact:boolean,valid:()=>boolean)=>{
+    const videoTrack=media.getVideoTracks()[0];
+    if(!videoTrack||videoTrack.readyState!=='live')throw new Error(t('chat.cameraSwitchFailed'));
+    const first=videoTrack.getSettings();
+    if(exact&&first.facingMode&&first.facingMode!==requested)throw new Error(t('chat.cameraSwitchFailed'));
+    if('contentHint' in videoTrack)try{videoTrack.contentHint='motion';}catch{/* optional */}
+    // Retain negotiated camera capability fallback, not strict resolution.
+    try{
+      const caps=videoTrack.getCapabilities?.();
+      const maxW=caps?.width?.max??0,maxH=caps?.height?.max??0;
+      const lowPixels=(first.width??0)*(first.height??0)<1920*1080;
+      const lowFps=(first.frameRate??30)<27&&(caps?.frameRate?.max??0)>=30;
+      if((lowPixels&&maxW*maxH>=1920*1080)||lowFps){
+        const portrait=(first.height??0)>(first.width??0);
+        await videoTrack.applyConstraints({width:{ideal:portrait?1080:1920},height:{ideal:portrait?1920:1080},frameRate:{ideal:30,max:30}});
+      }
+    }catch{/* use negotiated lower-capability camera */}
+    if(!valid()){stopTracks(media);return false;}
+    const settings=videoTrack.getSettings();
+    if(exact&&settings.facingMode&&settings.facingMode!==requested)throw new Error(t('chat.cameraSwitchFailed'));
+    const actual=settings.facingMode==='user'||settings.facingMode==='environment'?settings.facingMode:requested;
+    setCameraFacing(actual);
+    setCaptureInfo([settings.width&&settings.height?`${settings.width}×${settings.height}`:'',settings.frameRate?`${Math.round(settings.frameRate)} FPS`:''].filter(Boolean).join(' · '));
+    if(preview.current){preview.current.srcObject=media;void preview.current.play().catch(()=>undefined);}
+    setCameraPreview(true);
+    return true;
+  };
+  const openExactCamera=async(facing:CameraFacing,valid:()=>boolean)=>{
+    const devices=navigator.mediaDevices;
+    if(!devices?.getUserMedia||devices.getSupportedConstraints?.().facingMode!==true)throw new Error(t('chat.cameraSwitchFailed'));
+    // Exact facing mode is deliberate: a device with only one camera must
+    // not silently claim to have switched to the other.
+    const media=await devices.getUserMedia({video:videoConstraints(facing,true),audio:false});
+    if(!valid()){stopTracks(media);return false;}
+    stream.current=media;
+    return configureCamera(media,facing,true,valid);
+  };
+  const switchCamera=async()=>{
+    if(kind!=='video'||state!=='ready'||starting.current)return;
+    const devices=navigator.mediaDevices;
+    if(!devices?.getUserMedia||devices.getSupportedConstraints?.().facingMode!==true){
+      setError(t('chat.cameraSwitchFailed'));return;
+    }
+    const previous=cameraFacing;
+    const hadPreview=Boolean(stream.current?.getVideoTracks().some(track=>track.readyState==='live'));
+    const requested:CameraFacing=previous==='user'?'environment':'user';
+    starting.current=true;cancelled.current=false;
+    const session=++generation.current,valid=()=>active.current&&!cancelled.current&&generation.current===session;
+    setState('switching');setError('');setCaptureInfo('');
+    // Mobile camera services often cannot run both lenses simultaneously.
+    // The preview has no mic, so releasing it here cannot interrupt audio.
+    release();
+    try{
+      if(await openExactCamera(requested,valid))explicitlySelectedCamera.current=true;
+    }catch{
+      if(!valid())return;
+      release();setCameraFacing(previous);setError(t('chat.cameraSwitchFailed'));
+      if(hadPreview){
+        try{await openExactCamera(previous,valid);}
+        catch{if(valid()){release();setCaptureInfo('');setError(t('chat.cameraSwitchRestoreFailed'));}}
+      }
+    }finally{
+      if(valid()){starting.current=false;setState('ready');}
+    }
   };
   const start = async () => {
     if (state !== 'ready' || starting.current) return;
@@ -88,34 +164,29 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
       // default. Try that last, still require a recognized output container.
       // Ideal constraints negotiate with the actual camera rather than rejecting
       // lower-capability devices. Do not retry denied permissions.
-      const media = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: { ideal: 1 }, sampleRate: { ideal: 48_000 } },
-        video: kind === 'video' ? { facingMode: { ideal: 'user' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } } : false,
-      });
-      if (!valid()) { media.getTracks().forEach(track => track.stop()); return; }
-      stream.current = media;
-      const videoTrack = media.getVideoTracks()[0];
-      if (videoTrack) {
-        if ('contentHint' in videoTrack) try { videoTrack.contentHint = 'motion'; } catch { /* optional browser setting */ }
-        // Some WebViews expose a low initial mode even when the device can
-        // supply a better profile. Make one best-effort, non-fatal adjustment.
-        const first=videoTrack.getSettings();
-        try {
-          const caps=videoTrack.getCapabilities?.();
-          const maxW=caps?.width?.max ?? 0,maxH=caps?.height?.max ?? 0;
-          const lowPixels=(first.width??0)*(first.height??0)<1920*1080;
-          const lowFps=(first.frameRate??30)<27&&(caps?.frameRate?.max??0)>=30;
-          if ((lowPixels&&maxW*maxH>=1920*1080)||lowFps) {
-            const portrait=(first.height??0)>(first.width??0);
-            await videoTrack.applyConstraints({width:{ideal:portrait?1080:1920},height:{ideal:portrait?1920:1080},frameRate:{ideal:30,max:30}});
-          }
-        } catch { /* use the negotiated lower-capability camera */ }
-        if(!valid()){media.getTracks().forEach(track=>track.stop());return;}
-        const settings=videoTrack.getSettings();
-        setCaptureInfo([settings.width&&settings.height?`${settings.width}×${settings.height}`:'',settings.frameRate?`${Math.round(settings.frameRate)} FPS`:''].filter(Boolean).join(' · '));
+      let media:MediaStream;
+      const existingVideo=kind==='video'?stream.current?.getVideoTracks().find(track=>track.readyState==='live'):undefined;
+      if(existingVideo){
+        // Keep the selected camera track live; request only microphone
+        // access when the user explicitly starts the recording.
+        const microphone=await navigator.mediaDevices.getUserMedia({audio:AUDIO_CONSTRAINTS,video:false});
+        if(!valid()){stopTracks(microphone);return;}
+        if(existingVideo.readyState!=='live'||!microphone.getAudioTracks().some(track=>track.readyState==='live')){
+          stopTracks(microphone);throw new Error(t('chat.mediaRecorderUnavailable'));
+        }
+        try{microphone.getVideoTracks().forEach(track=>track.stop());media=new MediaStream([existingVideo,...microphone.getAudioTracks()]);}
+        catch(problem){stopTracks(microphone);throw problem;}
+      }else{
+        release();
+        media=await navigator.mediaDevices.getUserMedia({
+          audio:AUDIO_CONSTRAINTS,
+          video:kind==='video'?videoConstraints(cameraFacing,explicitlySelectedCamera.current):false,
+        });
       }
-      if (preview.current) { preview.current.srcObject = media; void preview.current.play().catch(() => undefined); }
-
+      if(!valid()){stopTracks(media);return;}
+      stream.current=media;
+      if(!media.getAudioTracks().some(track=>track.readyState==='live'))throw new Error(t('chat.mediaRecorderUnavailable'));
+      if(kind==='video'&&!await configureCamera(media,cameraFacing,explicitlySelectedCamera.current,valid))return;
       let started = false;
       for (const mimeType of [...supported, undefined]) {
         let current: MediaRecorder;
@@ -193,10 +264,16 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
       {state === 'ready' && <button className="oc-btn oc-btn--primary" onClick={()=>void start()}>{kind==='voice'?<Mic size={18}/>:<Video size={18}/>} {t('chat.recordStart')}</button>}
       {state === 'recording' && <button className="oc-btn oc-btn--danger" onClick={stop}><Square size={18}/> {t('chat.recordStop')}</button>}
       {state === 'preview' && <button className="oc-btn oc-btn--primary" onClick={()=>void send()}><Send size={18}/> {t('common.send')}</button>}
-      {(state==='starting'||state==='stopping'||state==='sending')&&<p role="status">{t('common.loading')}</p>}
+      {(state==='switching'||state==='starting'||state==='stopping'||state==='sending')&&<p role="status">{t('common.loading')}</p>}
     </div>}>
     <section className="media-message-recorder" data-kind={kind} data-state={state}>
-      {kind==='video'&&state!=='preview'&&state!=='sending'&&<div className="media-recorder-camera"><video ref={preview} autoPlay muted playsInline/>{state==='ready'&&<Video size={24} aria-hidden="true"/>}</div>}
+      {kind==='video'&&state!=='preview'&&state!=='sending'&&<>
+        <div className="media-recorder-camera" data-facing={cameraFacing} data-live={cameraPreview}><video ref={preview} autoPlay muted playsInline/>{!cameraPreview&&<Video size={24} aria-hidden="true"/>}</div>
+        <div className="media-recorder-camera-options">
+          <span className="media-recorder-camera-facing" aria-live="polite">{t(cameraFacing==='user'?'chat.frontCamera':'chat.rearCamera')}</span>
+          <button type="button" className="oc-btn media-recorder-switch-camera" disabled={state!=='ready'} onClick={()=>void switchCamera()} aria-label={t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}><SwitchCamera size={18}/>{t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}</button>
+        </div>
+      </>}
       {kind==='voice'&&state!=='preview'&&state!=='sending'&&<div className="media-recorder-voice"><Mic size={30}/></div>}
       {(state==='preview'||state==='sending')&&<MediaPlayer src={url} kind={kind==='video'?'video':'audio'} durationHint={recordedDuration}/>}
       <p className="media-recorder-duration">{t('chat.recordingDuration',{seconds:elapsed,limit})}</p>

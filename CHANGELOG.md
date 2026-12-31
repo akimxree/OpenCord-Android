@@ -3,6 +3,7 @@
 ## [0.5.3]
 
 - Keep Android shell fixed when jumping to pinned messages or opening feature views. Compact the pinned bar in short keyboard viewports and scroll only message history.
+- Switch between front and rear camera before recording a video message; preview the chosen lens, preserve the recording stream, and keep microphone off until recording starts.
 
 ## [0.5.2]
 

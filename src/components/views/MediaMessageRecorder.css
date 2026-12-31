@@ -23,3 +23,15 @@
   .media-message-modal .oc-dialog__footer { padding:6px 12px max(6px,env(safe-area-inset-bottom)); }
 }
 @media(prefers-reduced-motion:reduce) { .media-message-recorder * { animation:none !important; transition:none !important; } }
+/* Only the live selfie preview is mirrored; recorded playback is untouched. */
+.media-recorder-camera[data-facing="user"][data-live="true"] video { transform:scaleX(-1); }
+.media-recorder-camera-options { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; width:min(100%,360px); min-width:0; }
+.media-recorder-camera-facing { color:#b6bcc8; font-size:12px; font-weight:600; min-width:0; overflow-wrap:anywhere; }
+.media-message-modal .media-recorder-switch-camera { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:44px; min-width:44px; padding:6px 10px; white-space:normal; text-align:center; }
+.media-message-modal .media-recorder-switch-camera svg { flex:none; color:#ff9861; }
+.media-message-modal .media-recorder-switch-camera:disabled { opacity:.5; }
+.media-message-recorder[data-state=ready] .media-recorder-camera[data-live="true"] { aspect-ratio:16/9; max-height:min(260px,36dvh); }
+@media(max-height:520px) {
+  .media-message-recorder[data-state=ready] .media-recorder-camera[data-live="true"] { max-height:25dvh; }
+  .media-recorder-camera-options { gap:3px; }
+}

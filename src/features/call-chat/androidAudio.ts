@@ -39,9 +39,10 @@ export function readAndroidAudioRouteState(): AndroidAudioRouteState | null {
 
 // Android communication routing is process-wide. A direct call always owns it
 // before community audio; the latter restores its preference only while its
-// exact media session remains live. Community never requests proximity.
+// exact media session remains live. Native policy gates proximity on the
+// confirmed earpiece route, connection, and audio-only state for either owner.
 let direct = false;
-let community: { owner: object; route: AndroidAudioRoute; connected: boolean } | null = null;
+let community: { owner: object; route: AndroidAudioRoute; connected: boolean; audioOnly: boolean } | null = null;
 export const ANDROID_AUDIO_OWNER_EVENT = 'opencord-audio-owner';
 function ownerChanged(): void { window.dispatchEvent(new Event(ANDROID_AUDIO_OWNER_EVENT)); }
 export function isAndroidDirectAudioActive(): boolean { return direct; }
@@ -52,6 +53,7 @@ function restoreCommunity(): void {
     if (bridge.prepare && !bridge.prepare()) return;
     bridge.configure?.(community.connected, false);
     if (!bridge.select(community.route)) { community.route = 'auto'; bridge.select('auto'); }
+    bridge.configure?.(community.connected, community.audioOnly);
   } catch { /* route state is surfaced as unavailable by UI */ }
 }
 function claimDirectAndroidAudio(): void {
@@ -79,14 +81,24 @@ export function releaseDirectAndroidAudio(): void {
 export function prepareCommunityAndroidAudio(owner: object): void {
   if (!window.OpenCordAudio) return;
   if (community?.owner === owner) return;
-  community = { owner, route: 'auto', connected: false };
+  community = { owner, route: 'auto', connected: false, audioOnly: false };
   restoreCommunity(); ownerChanged();
 }
-export function connectCommunityAndroidAudio(owner: object): void {
+export function connectCommunityAndroidAudio(owner: object, audioOnly: boolean): void {
   if (community?.owner !== owner) return;
   community.connected = true;
-  if (!direct) { try { window.OpenCordAudio?.configure?.(true, false); } catch { /* bridge closing */ } }
+  community.audioOnly = audioOnly;
+  if (!direct) { try { window.OpenCordAudio?.configure?.(true, audioOnly); } catch { /* bridge closing */ } }
   ownerChanged();
+}
+/** Signed visual intent and local permission transitions disable proximity
+ * before any presentation frames are shown. Do not touch the direct owner. */
+export function updateCommunityAndroidAudio(owner: object, audioOnly: boolean): void {
+  if (community?.owner !== owner || community.audioOnly === audioOnly) return;
+  community.audioOnly = audioOnly;
+  if (!direct && community.connected) {
+    try { window.OpenCordAudio?.configure?.(true, audioOnly); } catch { /* bridge closing */ }
+  }
 }
 export function selectCommunityAndroidAudio(owner: object, route: AndroidAudioRoute): boolean {
   if (direct || community?.owner !== owner || !community.connected) return false;

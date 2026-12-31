@@ -4,7 +4,7 @@
 // sides may add or remove tracks at any time.
 import type { P2PIdentity } from './crypto';
 import { captureAndroidScreen } from '../call-chat/androidScreen';
-import { ANDROID_AUDIO_OWNER_EVENT, isAndroidDirectAudioActive, prepareCommunityAndroidAudio, connectCommunityAndroidAudio, releaseCommunityAndroidAudio, selectCommunityAndroidAudio, type AndroidAudioRoute } from '../call-chat/androidAudio';
+import { ANDROID_AUDIO_OWNER_EVENT, isAndroidDirectAudioActive, prepareCommunityAndroidAudio, connectCommunityAndroidAudio, updateCommunityAndroidAudio, releaseCommunityAndroidAudio, selectCommunityAndroidAudio, type AndroidAudioRoute } from '../call-chat/androidAudio';
 
 export type MediaPeer = { pub: string; state: RTCPeerConnectionState; streams: MediaStream[] };
 export type MediaMember={pub:string;inVoice:boolean;sharing:boolean;muted?:boolean;canSpeak:boolean;canScreen:boolean};
@@ -76,7 +76,14 @@ export class P2PMedia {
     return { inVoice: !!this.micStream, sharing: !!this.screenStream, micMuted: this.micMuted,voicePending:this.voicePending,screenPending:this.screenPending, peers };
   }
 
-  private emit(): void { if (!this.closed) this.onChange(this.snapshot()); }
+  // Signed member sharing intent is authoritative even before remote frames
+  // arrive. Local permission is also visual activity: keep the display usable.
+  private isAudioOnly(): boolean {
+    return !!this.micStream && !this.screenPending && !this.screenStream &&
+      ![...this.members.values()].some(member => member.pub !== this.identity.pub && member.sharing);
+  }
+  private syncAudioOnly(): void { updateCommunityAndroidAudio(this, this.isAudioOnly()); }
+  private emit(): void { if (!this.closed) { this.syncAudioOnly(); this.onChange(this.snapshot()); } }
 
   isInVoice(): boolean { return !!this.micStream; }
   isSharing(): boolean { return !!this.screenStream; }
@@ -116,6 +123,7 @@ export class P2PMedia {
     if (this.closed) return;
     this.members.clear();
     for(const member of members)this.members.set(member.pub,{...member,inVoice:member.inVoice&&member.canSpeak&&!member.muted,sharing:member.sharing&&member.canScreen&&!member.muted});
+    this.syncAudioOnly();
     if((this.micStream||this.voicePending)&&!this.canCapture('voice'))this.leaveVoice();
     if((this.screenStream||this.screenPending)&&!this.canCapture('screen'))this.stopScreen();
     for(const [pub,member] of this.members){
@@ -261,7 +269,7 @@ export class P2PMedia {
     if(attempt===this.voiceAttempt)this.voicePending=false;
     if (this.closed || attempt!==this.voiceAttempt || !this.canCapture('voice')) { for (const track of stream.getTracks()) track.stop(); if(attempt===this.voiceAttempt)releaseCommunityAndroidAudio(this); return; }
     this.micStream = stream;
-    this.micMuted = false; this.updateMic(); connectCommunityAndroidAudio(this);
+    this.micMuted = false; this.updateMic(); connectCommunityAndroidAudio(this, this.isAudioOnly());
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
       if (!member.inVoice && !member.sharing && !this.screenStream) continue;
@@ -320,12 +328,12 @@ export class P2PMedia {
       }
     }catch{
       if(this.closed||attempt!==this.screenAttempt||request.signal.aborted)return;
+      this.screenAbort=null;this.screenPending=false;this.emit();
       throw new Error('Демонстрация экрана отменена, недоступна или уже используется.');
-    }finally{
-      if(attempt===this.screenAttempt){this.screenAbort=null;this.screenPending=false;this.emit();}
     }
-    if(this.closed||attempt!==this.screenAttempt||request.signal.aborted||!this.canCapture('screen')){nativeStop?.();for(const track of stream.getTracks())track.stop();return;}
-    if(!stream.getVideoTracks().some(track=>track.readyState==='live')){nativeStop?.();for(const track of stream.getTracks())track.stop();throw new Error('Не получен кадр демонстрации экрана.');}
+    if(attempt===this.screenAttempt){this.screenAbort=null;this.screenPending=false;}
+    if(this.closed||attempt!==this.screenAttempt||request.signal.aborted||!this.canCapture('screen')){nativeStop?.();for(const track of stream.getTracks())track.stop();if(attempt===this.screenAttempt)this.emit();return;}
+    if(!stream.getVideoTracks().some(track=>track.readyState==='live')){nativeStop?.();for(const track of stream.getTracks())track.stop();this.emit();throw new Error('Не получен кадр демонстрации экрана.');}
     this.nativeScreenStop=nativeStop;
     this.screenStream = stream;
     const videoTrack = stream.getVideoTracks()[0];

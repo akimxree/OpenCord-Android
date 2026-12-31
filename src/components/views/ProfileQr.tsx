@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { QrCode } from 'lucide-react';
+import { QrCode, ScanLine } from 'lucide-react';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import { Modal } from '../ui';
@@ -61,7 +61,7 @@ export function ProfileQr({ username, onScan, onClose }: { username: string; onS
 
   return <Modal title={t('friends.qrTitle')} closeLabel={t('common.close')} onClose={onClose}>
     <div className="profile-qr">
-      <div className="oc-btn-row"><button type="button" className={mode === 'show' ? 'oc-btn oc-btn--primary' : 'oc-btn'} onClick={() => { setError(''); setMode('show'); }}><QrCode size={16}/> {t('friends.qrShow')}</button><button type="button" className={mode === 'scan' ? 'oc-btn oc-btn--primary' : 'oc-btn'} onClick={() => { setError(''); setMode('scan'); }}>{t('friends.qrScan')}</button></div>
+      <div className="profile-qr-tabs"><button type="button" className={mode === 'show' ? 'friend-action friend-action--primary' : 'friend-action'} onClick={() => { setError(''); setMode('show'); }}><QrCode size={16}/> {t('friends.qrShow')}</button><button type="button" className={mode === 'scan' ? 'friend-action friend-action--primary' : 'friend-action'} onClick={() => { setError(''); setMode('scan'); }}><ScanLine size={16}/> {t('friends.qrScan')}</button></div>
       {mode === 'show' ? <>{image && <img alt={t('friends.qrShow')} src={image}/>}<strong>@{username}</strong></> : <video ref={video} autoPlay muted playsInline/>}
       <p>{t('friends.qrHint')}</p>
       {error && <p role="alert">{error}</p>}

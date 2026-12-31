@@ -2,7 +2,7 @@ name: Build Android universal UNSIGNED (not for installation)
 on:
   workflow_dispatch:
   push:
-    branches: ['stem/opencord-0.5.0-android']
+    branches: ['stem/opencord-0.5.1-android']
 permissions:
   contents: read
 jobs:
@@ -63,7 +63,7 @@ jobs:
       - name: Compile optimized universal APK without signing
         shell: pwsh
         run: |
-          if ($env:GITHUB_ACTIONS -ne 'true' -or ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/stem/opencord-0.5.0-android')) { throw 'Unsigned build is permitted only in the isolated candidate CI' }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/stem/opencord-0.5.1-android')) { throw 'Unsigned build is permitted only in the isolated candidate CI' }
           if ($env:OPENCORD_KEYSTORE -or $env:OPENCORD_STORE_PASSWORD -or $env:OPENCORD_KEY_PASSWORD) { throw 'Signing inputs must not be provided to this job' }
           $gradle = Join-Path $PWD 'src-tauri/gen/android/app/build.gradle.kts'
           $original = [IO.File]::ReadAllText($gradle)
@@ -85,7 +85,7 @@ jobs:
           $badging = (& (Join-Path $tools 'aapt2.exe') dump badging $apk[0].FullName | Out-String)
           if ($LASTEXITCODE -ne 0) { throw 'APK metadata inspection failed' }
           $badging
-          if ($badging -notmatch "package: name='com\.opencord\.desktop' versionCode='5000' versionName='0\.5\.0'" -or $badging -notmatch "sdkVersion:'24'" -or $badging -notmatch "targetSdkVersion:'36'" -or $badging -match 'application-debuggable') { throw 'Unexpected release APK metadata' }
+          if ($badging -notmatch "package: name='com\.opencord\.desktop' versionCode='5001' versionName='0\.5\.1'" -or $badging -notmatch "sdkVersion:'24'" -or $badging -notmatch "targetSdkVersion:'36'" -or $badging -match 'application-debuggable') { throw 'Unexpected release APK metadata' }
           $native = [regex]::Match($badging, '(?m)^native-code:.*$').Value
           foreach ($abi in @('arm64-v8a','armeabi-v7a','x86','x86_64')) {
             if ($native -notmatch ("'" + [regex]::Escape($abi) + "'")) { throw "Missing ABI: $abi" }
@@ -99,7 +99,7 @@ jobs:
           Write-Host "Confirmed unsigned APK: $verification"
           $global:LASTEXITCODE = 0
           New-Item -ItemType Directory -Force 'unsigned-ci' | Out-Null
-          $output = 'unsigned-ci/OpenCord-0.5.0-universal-UNSIGNED_NOT_FOR_INSTALL.apk'
+          $output = 'unsigned-ci/OpenCord-0.5.1-universal-UNSIGNED_NOT_FOR_INSTALL.apk'
           Copy-Item $apk[0].FullName $output
           $sha = (Get-FileHash -Algorithm SHA256 $output).Hash.ToLowerInvariant()
           "$sha  $(Split-Path -Leaf $output)" | Set-Content -Encoding ascii 'unsigned-ci/SHA256SUMS.txt'
@@ -107,7 +107,7 @@ jobs:
       - name: Save short-lived non-release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OpenCord-0.5.0-universal-UNSIGNED_NOT_FOR_INSTALL
+          name: OpenCord-0.5.1-universal-UNSIGNED_NOT_FOR_INSTALL
           path: unsigned-ci/
           if-no-files-found: error
           retention-days: 3

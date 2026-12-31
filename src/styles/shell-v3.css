@@ -882,3 +882,211 @@
   min-height: 0 !important;
   overflow: hidden !important;
 }
+
+/* Android 0.5.1: one full-width, safe-area-aware mobile surface. Keep
+   the timeline as the sole vertical scroller; the composer is anchored by
+   flex, not desktop max-width or a keyboard-dependent fixed offset. */
+.oc-workspace.oc-runtime--android > .conversation-stage,
+.oc-workspace.oc-runtime--android > .inbox-panel {
+  box-sizing: border-box !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+.oc-workspace.oc-runtime--android .stage-scroll,
+.oc-workspace.oc-runtime--android .call-chat-scroll,
+.oc-workspace.oc-runtime--android .conversation-list,
+.oc-workspace.oc-runtime--android > .inbox-panel,
+.oc-workspace.oc-runtime--android .stream-message {
+  touch-action: pan-y;
+}
+.oc-workspace.oc-runtime--android .stream-message-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.oc-workspace.oc-runtime--android .conversation-stage > .composer-zone,
+.oc-workspace.oc-runtime--android .call-chat-panel > .composer-zone {
+  box-sizing: border-box !important;
+  align-self: stretch !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  flex: 0 0 auto !important;
+  padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right)) !important;
+  overflow: visible;
+}
+.oc-workspace.oc-runtime--android .composer-shell {
+  box-sizing: border-box !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  align-items: flex-end;
+  gap: 2px !important;
+  padding-inline: 4px !important;
+  overflow: visible;
+}
+.oc-workspace.oc-runtime--android .composer-tools {
+  display: flex;
+  flex: 0 0 auto !important;
+  align-items: center;
+  gap: 0 !important;
+  align-self: flex-end;
+  min-height: 44px;
+}
+.oc-workspace.oc-runtime--android .composer-media-wrap,
+.oc-workspace.oc-runtime--android .composer-emoji-wrap {
+  display: flex;
+  position: relative;
+  flex: 0 0 auto;
+}
+.oc-workspace.oc-runtime--android .composer-shell .composer-tool {
+  box-sizing: border-box;
+  width: 44px !important;
+  height: 44px !important;
+  min-height: 44px !important;
+  min-width: 44px !important;
+  flex: 0 0 44px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: #A9ADBB;
+}
+.oc-workspace.oc-runtime--android .composer-shell .composer-tool:active,
+.oc-workspace.oc-runtime--android .composer-shell .composer-tool[aria-expanded="true"] {
+  background: rgba(255,94,0,.13) !important;
+  color: #FFD3BA;
+}
+.oc-workspace.oc-runtime--android .composer-shell textarea {
+  box-sizing: border-box !important;
+  flex: 1 1 0% !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  min-height: 44px !important;
+  max-height: 112px;
+  padding: 11px 3px !important;
+  margin: 0 !important;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-y: auto;
+  resize: none;
+}
+.oc-workspace.oc-runtime--android .composer-shell textarea::placeholder {
+  color: #858A98;
+}
+.oc-workspace.oc-runtime--android .composer-shell .composer-send {
+  flex: 0 0 44px !important;
+  width: 44px !important;
+  min-width: 44px !important;
+  height: 44px !important;
+  margin: 0 !important;
+}
+.oc-workspace.oc-runtime--android .composer-media-picker {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 17px);
+  left: 0;
+  display: grid;
+  width: min(230px, calc(100vw - 28px));
+  padding: 6px;
+  gap: 3px;
+  border: 1px solid rgba(255,255,255,.10);
+  border-radius: 14px;
+  background: #17191F;
+  box-shadow: 0 12px 32px rgba(0,0,0,.48);
+}
+.oc-workspace.oc-runtime--android .composer-media-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #F2F4F8;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: start;
+  cursor: pointer;
+}
+.oc-workspace.oc-runtime--android .composer-media-choice svg {
+  flex: none;
+  color: #FF9360;
+}
+.oc-workspace.oc-runtime--android .composer-media-choice:active,
+.oc-workspace.oc-runtime--android .composer-media-choice:focus-visible {
+  outline: none;
+  background: rgba(255,94,0,.13);
+  color: #FFD3BA;
+}
+.oc-workspace.oc-runtime--android .conversation-context-actions .oc-btn {
+  min-height: 44px;
+}
+.oc-workspace.oc-runtime--android .composer-reply-banner {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.oc-workspace.oc-runtime--android .composer-reply-banner span {
+  min-width: 0;
+}
+.oc-workspace.oc-runtime--android .composer-reply-banner small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+@media (max-width: 360px) {
+  .oc-workspace.oc-runtime--android .composer-shell {
+    padding-inline: 3px !important;
+    gap: 1px !important;
+  }
+  .oc-workspace.oc-runtime--android .composer-shell textarea {
+    font-size: 14px;
+    padding-inline: 2px !important;
+  }
+}
+
+/* Motion uses opacity and small local transitions, never layout offsets;
+   timeline and WebRTC media remain stationary during interaction. */
+@keyframes oc-android-surface-in-051 {
+  from { opacity: .76; }
+  to { opacity: 1; }
+}
+@keyframes oc-android-picker-in-051 {
+  from { opacity: 0; transform: translateY(6px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .oc-workspace.oc-runtime--android[data-android-screen="list"] > .inbox-panel,
+  .oc-workspace.oc-runtime--android[data-android-screen="chat"] > .conversation-stage {
+    animation: oc-android-surface-in-051 175ms ease-out both;
+  }
+  .oc-workspace.oc-runtime--android .composer-media-picker {
+    animation: oc-android-picker-in-051 150ms ease-out both;
+  }
+  .oc-workspace.oc-runtime--android .composer-tool,
+  .oc-workspace.oc-runtime--android .composer-media-choice,
+  .oc-workspace.oc-runtime--android .android-appbar-button,
+  .oc-workspace.oc-runtime--android .android-back,
+  .oc-workspace.oc-runtime--android .conversation-card {
+    transition: color 140ms ease, background-color 140ms ease !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oc-workspace.oc-runtime--android[data-android-screen="list"] > .inbox-panel,
+  .oc-workspace.oc-runtime--android[data-android-screen="chat"] > .conversation-stage,
+  .oc-workspace.oc-runtime--android .composer-media-picker {
+    animation: none !important;
+  }
+  .oc-workspace.oc-runtime--android .composer-tool,
+  .oc-workspace.oc-runtime--android .composer-media-choice,
+  .oc-workspace.oc-runtime--android .android-appbar-button,
+  .oc-workspace.oc-runtime--android .android-back,
+  .oc-workspace.oc-runtime--android .conversation-card {
+    transition: none !important;
+  }
+}

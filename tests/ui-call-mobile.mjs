@@ -233,6 +233,14 @@ try {
   await waitConnected(a, 'a');
   await waitConnected(b, 'b');
   check('WebRTC call connects on both peers', true);
+  await a.locator('.call-control--chat').tap();
+  await a.locator('.call-chat-panel').waitFor();
+  const composer = await a.locator('.call-chat-panel .composer-zone').boundingBox();
+  const panel = await a.locator('.call-chat-panel').boundingBox();
+  check('Android in-call composer stays compact and inside the panel',composer && panel && composer.height < panel.height * 0.45 && composer.x>=panel.x && composer.x+composer.width<=panel.x+panel.width+2);
+  await a.locator('.call-chat-close').tap();
+  await a.locator('.call-chat-panel').waitFor({state:'detached'});
+  check('closing in-call chat restores the connected call without hanging up',await a.locator('.video-call-panel--connected').isVisible());
   await a.locator('.call-control--options').tap();
   const audioRoute = a.locator('.call-options-popover select');
   await audioRoute.selectOption('earpiece');

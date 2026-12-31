@@ -1,5 +1,11 @@
 # Changelog / История изменений
 
+## [0.5.1] - 2026-12-31
+
+- Fix stale conversation navigation and pinned-message state after delayed responses.
+- Add Android conversation context actions with explicit history-clear confirmation.
+- Fix in-call chat layout and navigation, style profile QR actions, and send an exact-user friend request when scanning a profile QR.
+
 ## [0.4.8] - 2026-12-30
 
 ### Русский

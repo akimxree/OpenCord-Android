@@ -90,7 +90,7 @@ export function CallChatPanel({
                 {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {
                   const isImage = attachment.mimeType.startsWith('image/');
                   const isVideo = attachment.mimeType.startsWith('video/');
-                  const isAudio = attachment.mimeType === 'audio/webm';
+                  const isAudio = attachment.mimeType.startsWith('audio/');
                   const AttachmentIcon = isImage ? FileImage : isVideo ? Film : isAudio ? Mic : File;
                   const preview = attachmentPreviews[attachment.id];
                   return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>

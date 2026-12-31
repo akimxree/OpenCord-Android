@@ -33,15 +33,16 @@ window.addEventListener("unhandledrejection", (event) => showWindowError(`${Stri
 
 // Android WebView resizes its visible area when the software keyboard opens.
 // Tie the app shell to the actually visible area instead of the layout viewport.
-let maxLayoutHeight = 0;
+let maxLayoutHeight = 0; let lastViewportWidth = 0;
+const androidViewport = () => new URLSearchParams(location.search).get("platform") !== "desktop" && (/Android/i.test(navigator.userAgent) || new URLSearchParams(location.search).get("platform") === "android" || !!(window as any).OpenCordPush);
 function syncVisibleViewport() {
-  if (!/Android/i.test(navigator.userAgent)) return;
+  if (!androidViewport()) return;
   const layoutHeight = window.innerHeight;
   const visual = window.visualViewport;
   const visualHeight = visual ? visual.height : layoutHeight;
   const height = Math.max(1, Math.round(Math.min(layoutHeight, visualHeight)));
-  if (height > maxLayoutHeight) maxLayoutHeight = height;
-  const keyboardInset = Math.max(0, Math.round(maxLayoutHeight - height));
+  if (Math.abs(window.innerWidth-lastViewportWidth)>64) { maxLayoutHeight=height; lastViewportWidth=window.innerWidth; } if (height > maxLayoutHeight) maxLayoutHeight = height;
+  const inputFocused = document.activeElement?.matches("textarea,input,[contenteditable=true]"); const keyboardInset = inputFocused ? Math.max(0, Math.round(maxLayoutHeight - height)) : 0;
   const root = document.documentElement;
   root.style.setProperty('--oc-viewport-height', height + 'px');
   root.style.setProperty('--oc-keyboard-inset', keyboardInset + 'px');
@@ -49,7 +50,7 @@ function syncVisibleViewport() {
   window.dispatchEvent(new CustomEvent('oc-viewport-change', { detail: { height, keyboardInset } }));
 }
 
-if (/Android/i.test(navigator.userAgent)) {
+if (androidViewport()) {
   syncVisibleViewport();
   window.addEventListener('resize', syncVisibleViewport, { passive: true });
   window.addEventListener('orientationchange', syncVisibleViewport, { passive: true });

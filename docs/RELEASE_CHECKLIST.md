@@ -1,3 +1,10 @@
+# OpenCord Android 0.5.1 hotfix checklist
+
+- Candidate: v0.5.1, versionCode 5001, package com.opencord.desktop, minSdk 24, targetSdk 36, universal four ABIs.
+- Run all UI regressions including test:ui:051, TypeScript, production build and native Rust tests. Verify original APK certificate and original update-manifest signing key before publishing. Do not publish compile-only CI artifacts.
+
+---
+
 # OpenCord release checklist — 0.4.8 (переключение вкладок во время звонка, аудиообработка, удалённое управление, E2EE-синхронизация и оптимизация демонстрации)
 
 Дата: 2026-12-30. Версия 0.4.8 (поднята с 0.4.7). Установленные клиенты 0.4.7 получат обновление по manifest.json соответствующей платформы.

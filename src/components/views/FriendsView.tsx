@@ -98,7 +98,7 @@ export function FriendsView({ username, onQr, overview, query, results, error, l
 
   return <div className="feature-view friends-view">
     {qrOpen && <ProfileQr username={username} onScan={value => { setQrOpen(false); onQr(value); }} onClose={() => setQrOpen(false)} />}
-    <button type="button" className="oc-btn friend-qr-button" onClick={() => setQrOpen(true)}><QrCode size={16}/> {t('friends.qrTitle')}</button>
+    <button type="button" className="friend-action friend-action--primary friend-qr-button" onClick={() => setQrOpen(true)}><QrCode size={16}/> {t('friends.qrTitle')}</button>
     <header className="feature-head">
       <div className="feature-head-icon"><Users size={22} /></div>
       <div className="feature-head-text">

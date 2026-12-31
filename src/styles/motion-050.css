@@ -24,3 +24,30 @@
   .pinned-message-list, .waiting-call-banner { animation: none !important; }
   .notif-item, .friend-qr-button, .pinned-message-list .oc-btn { transition: none !important; }
 }
+
+.profile-qr-tabs { display:flex; flex-wrap:wrap; gap:8px; width:100%; justify-content:center; }
+.profile-qr-tabs .friend-action { flex:1 1 124px; justify-content:center; min-height:40px; }
+.conversation-context-actions { display:grid; gap:10px; }
+.conversation-context-actions .oc-btn { justify-content:flex-start; min-height:44px; }
+.oc-runtime--android .call-chat-panel { inset:0 !important; width:100% !important; max-width:100%; min-width:0; min-height:0; display:flex; flex-direction:column; }
+.oc-runtime--android .call-chat-panel .call-chat-header { flex:0 0 auto; }
+.oc-runtime--android .call-chat-panel .call-chat-scroll { flex:1 1 0; min-height:0; overflow-y:auto; }
+.oc-runtime--android .call-chat-panel .composer-zone { flex:0 0 auto; min-height:0; height:auto; max-height:40%; width:100%; box-sizing:border-box; padding:8px; }
+.oc-runtime--android .call-chat-panel .composer-shell { min-width:0; width:100%; box-sizing:border-box; display:flex; align-items:center; }
+.oc-runtime--android .call-chat-panel .composer-shell textarea { min-width:0; flex:1 1 0; max-height:100px; }
+.pinned-message-strip{display:flex;flex:0 0 auto;gap:6px;overflow-x:auto;min-width:0;padding:6px 12px;border-bottom:1px solid rgba(255,255,255,.09)}
+.pinned-message-strip button{max-width:100%;min-width:0;white-space:nowrap;overflow:hidden}.pinned-message-strip button span{overflow:hidden;text-overflow:ellipsis}
+
+.oc-runtime--android .stream-message.reply-swipe-ready .stream-bubble { outline:1px solid var(--oc-accent,#ff6b25); }
+@keyframes oc-mobile-pane-in { from {opacity:.55;transform:translateX(10px)} to {opacity:1;transform:translateX(0)} }
+@media(prefers-reduced-motion:no-preference) {
+ .oc-runtime--android.android-screen--chat > .conversation-stage { animation:oc-mobile-pane-in 170ms ease-out both; }
+ .oc-runtime--android .composer-reply-banner, .oc-runtime--android .pinned-message-strip,
+ .oc-runtime--android .composer-media-picker { animation:oc-050-soft-in 150ms ease-out both; }
+ .oc-runtime--android .conversation-card, .oc-runtime--android .composer-tool {transition:background-color 120ms,border-color 120ms,opacity 120ms;}
+ .oc-runtime--android .conversation-card:active, .oc-runtime--android .composer-tool:active {opacity:.8;}
+}
+@media(prefers-reduced-motion:reduce) {
+ .oc-runtime--android .stream-message {transition:none!important;}
+ .oc-runtime--android .conversation-stage,.oc-runtime--android .composer-reply-banner,.oc-runtime--android .pinned-message-strip,.oc-runtime--android .composer-media-picker {animation:none!important;}
+}

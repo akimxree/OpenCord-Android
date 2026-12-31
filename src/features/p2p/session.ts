@@ -348,7 +348,7 @@ export class P2PSession {
     const previousGeneration=this.latestOffer.get(offer.from);
     const verifiedReconnect=offer.reconnect===true&&!!expectedAccountId&&previousAccount===expectedAccountId&&this.memberRoles.has(offer.from);
     const verifiedGeneration = verifiedReconnect || !!initial;
-    if (verifiedGeneration && previousGeneration!==undefined && (offer.createdAt===undefined || offer.createdAt<=previousGeneration)) throw new Error('Stale community connection generation.');
+    if (verifiedGeneration && previousGeneration!==undefined && (offer.createdAt===undefined || offer.createdAt<=previousGeneration)) throw new Error(verifiedReconnect ? 'Stale community reconnect generation.' : 'Stale community connection generation.');
     if(active||waiting){
       // A deliberately requested newer signed reconnect from the exact
       // already bound device may replace its stale ICE generation, even

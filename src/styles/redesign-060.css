@@ -19,7 +19,7 @@ body { accent-color:var(--color-primary); }
   background:var(--midnight-orbit),radial-gradient(ellipse at 48% 0%,rgba(97,131,199,.15),transparent 44%),var(--color-background) !important;
 }
 .auth-screen::before {
-  content:'OpenCord';
+  content:'OpenCord' / '';
   position:absolute;
   z-index:-1;
   top:5%;left:50%;
@@ -132,7 +132,7 @@ html.oc-keyboard-open[data-oc-platform="android"] .auth-screen::before {opacity:
 /* Don't run live background blur over Android chat or the video/decode path.
    Preserve timing for spinners, explicit transition/gesture settle and the
    active call controls; ornamental breathing/pulsing is static on mobile. */
-html[data-oc-platform="android"] :is(.oc-modal-backdrop,.av-settings-backdrop,.video-call-dock,.video-call-controls,.video-call-quality,.video-call-name-tag,.video-call-scene-status,.remote-consent-overlay,.sticker-palette,.message-context-menu,.call-options-popover,.call-device-settings) {
+html[data-oc-platform="android"] :is(.oc-modal-backdrop,.av-settings-backdrop,.oc-dialog-confirm,.stage-header,.video-call-dock,.video-call-controls,.video-call-quality,.video-call-name-tag,.video-call-scene-status,.video-call-expand,.remote-consent-overlay,.remote-control-bar,.sticker-palette,.message-context-menu,.call-options-popover,.call-device-settings) {
   backdrop-filter:none !important;-webkit-backdrop-filter:none !important;
 }
 html[data-oc-platform="android"] :is(.voice-call-avatar,.call-live-indicator i) {animation:none !important;}

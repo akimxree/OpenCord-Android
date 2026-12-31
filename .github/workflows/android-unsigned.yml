@@ -94,6 +94,10 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $verification = (& (Join-Path $tools 'apksigner.bat') verify --verbose --print-certs $apk[0].FullName 2>&1 | Out-String)
           if ($LASTEXITCODE -eq 0 -or $verification -notmatch 'DOES NOT VERIFY' -or $verification -notmatch 'Missing META-INF/MANIFEST.MF|No signatures|No APK Signature Scheme') { throw "Unexpected APK signing state: $verification" }
+          # GitHub Actions propagates the final native exit code even after successful PowerShell commands.
+          # The verified absence of signatures is the sole expected nonzero result in this step.
+          Write-Host "Confirmed unsigned APK: $verification"
+          $global:LASTEXITCODE = 0
           New-Item -ItemType Directory -Force 'unsigned-ci' | Out-Null
           $output = 'unsigned-ci/OpenCord-0.5.0-universal-UNSIGNED_NOT_FOR_INSTALL.apk'
           Copy-Item $apk[0].FullName $output

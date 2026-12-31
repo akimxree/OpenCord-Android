@@ -1050,6 +1050,51 @@
   }
 }
 
+/* One Android composer axis for ordinary chat and the in-call chat panel.
+   The inherited desktop .composer-tools padding-bottom:5px placed every
+   left icon 5px above Send and the text field. Give each control the same
+   unshifted 44px slot and the same centered glyph, including during touch. */
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .composer-shell {
+  align-items: flex-end !important;
+  padding-block: 3px !important;
+}
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .composer-shell .composer-tools {
+  padding: 0 !important;
+  margin: 0 !important;
+  height: 44px;
+  min-height: 44px;
+  align-self: flex-end !important;
+}
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .composer-shell :is(.composer-media-wrap,.composer-emoji-wrap) {
+  height: 44px;
+  align-items: center;
+}
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .composer-shell :is(.composer-tool,.composer-send) {
+  display: grid !important;
+  place-items: center;
+  align-self: flex-end;
+  flex: 0 0 44px !important;
+  width: 44px !important;
+  min-width: 44px !important;
+  max-width: 44px !important;
+  height: 44px !important;
+  min-height: 44px !important;
+  max-height: 44px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: none !important;
+  line-height: 1;
+}
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .composer-shell :is(.composer-tool,.composer-send) > svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+}
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .composer-shell textarea {
+  align-self: flex-end;
+}
 /* Motion uses opacity and small local transitions, never layout offsets;
    timeline and WebRTC media remain stationary during interaction. */
 @keyframes oc-android-surface-in-051 {

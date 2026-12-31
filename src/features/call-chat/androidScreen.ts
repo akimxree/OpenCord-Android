@@ -1,81 +1,115 @@
 declare global {
   interface Window {
     OpenCordScreen?: {
-      request: () => void;
-      status: () => string;
-      takeFrame: () => string;
-      stop: () => void;
+      request: (id: string) => boolean;
+      status: (id: string) => string;
+      takeFrame: (id: string) => string;
+      stop: (id: string) => void;
     };
   }
 }
 
+const FRAME_EVENT = 'opencord-screen-frame';
+const CAPTURE_ERROR = 'call.shareUnavailable';
+
 /** MediaProjection approval is performed by Android itself, never the web UI. */
 export async function captureAndroidScreen(signal: AbortSignal): Promise<{ stream: MediaStream; stop: () => void }> {
   const bridge = window.OpenCordScreen;
-  if (!bridge) throw new Error('call.shareUnavailable');
+  if (!bridge || signal.aborted) throw new Error(CAPTURE_ERROR);
+  // A grant, frame, and stop all belong to one specific capture attempt.
+  // Never reuse an earlier system permission or let late cleanup affect a retry.
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
-  if (!context || typeof canvas.captureStream !== 'function') throw new Error('call.shareUnavailable');
+  if (!context || typeof canvas.captureStream !== 'function') throw new Error(CAPTURE_ERROR);
+
   let stream: MediaStream | null = null;
+  let track: MediaStreamTrack | null = null;
   let timer: number | null = null;
   let stopped = false;
+  let busy = false;
+  let requested = false;
+  let resolveFirst!: (result: { stream: MediaStream; stop: () => void }) => void;
+  let rejectFirst!: (reason: Error) => void;
+  const first = new Promise<{ stream: MediaStream; stop: () => void }>((resolve, reject) => {
+    resolveFirst = resolve;
+    rejectFirst = reject;
+  });
+  const permissionDeadline = Date.now() + 120_000;
+  let firstFrameDeadline = 0;
+
   const stop = () => {
     if (stopped) return;
     stopped = true;
     if (timer !== null) window.clearInterval(timer);
-    bridge.stop();
-    stream?.getTracks().forEach(track => track.stop());
+    window.removeEventListener(FRAME_EVENT, wake);
     signal.removeEventListener('abort', stop);
+    // Native failures must not leave the local track or event pump running.
+    if (requested) {
+      try { bridge.stop(id); } catch { /* the bridge may already be gone */ }
+    }
+    stream?.getTracks().forEach(item => item.stop());
+    rejectFirst(new Error(CAPTURE_ERROR));
   };
-  if (signal.aborted) throw new Error('call.shareUnavailable');
-  signal.addEventListener('abort', stop, { once: true });
+  const terminate = () => {
+    const ended = track;
+    stop();
+    // Programmatic stop() does not fire a track's ended event. Deliver one
+    // notification for a system/UI revocation so the call restores its camera.
+    if (ended) ended.dispatchEvent(new Event('ended'));
+  };
   const imageFrom = (encoded: string) => new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
     image.onerror = reject;
     image.src = 'data:image/jpeg;base64,' + encoded;
   });
-  const draw = (image: HTMLImageElement) => {
+  const pump = async () => {
     if (stopped) return;
-    if (canvas.width !== image.width || canvas.height !== image.height) {
-      canvas.width = image.width; canvas.height = image.height;
-    }
-    context.drawImage(image, 0, 0);
+    let status: string;
+    try { status = bridge.status(id); } catch { terminate(); return; }
+    if (!['pending', 'starting', 'active'].includes(status)) { terminate(); return; }
+    if (!stream && Date.now() >= (firstFrameDeadline || permissionDeadline)) { terminate(); return; }
+    if (status !== 'active') return;
+    if (!firstFrameDeadline) firstFrameDeadline = Date.now() + 10_000;
+    if (busy) return;
+    busy = true;
+    try {
+      const encoded = bridge.takeFrame(id);
+      if (!encoded || encoded.length > 8_000_000) return;
+      let image: HTMLImageElement;
+      try { image = await imageFrom(encoded); } catch { return; } // skip malformed frames, including the first
+      if (stopped) return;
+      if (bridge.status(id) !== 'active') { terminate(); return; }
+      if (!image.width || !image.height || image.width > 1280 || image.height > 1280) return;
+      if (canvas.width !== image.width || canvas.height !== image.height) {
+        canvas.width = image.width; canvas.height = image.height;
+      }
+      context.drawImage(image, 0, 0);
+      if (!stream) {
+        stream = canvas.captureStream(10);
+        track = stream.getVideoTracks()[0] ?? null;
+        if (!track) { terminate(); return; }
+        track.addEventListener('ended', stop, { once: true });
+        resolveFirst({ stream, stop });
+      }
+    } catch { terminate(); }
+    finally { busy = false; }
   };
+  function wake() { void pump(); }
+
+  signal.addEventListener('abort', stop, { once: true });
+  // Native frame/status events avoid relying solely on WebView timers, which
+  // can be throttled while displaying a presentation in another Android app.
+  // The timer is also a fallback if a wakeup is coalesced or skipped.
+  window.addEventListener(FRAME_EVENT, wake);
   try {
-    bridge.request();
-    const deadline = Date.now() + 120_000;
-    while (!stopped && Date.now() < deadline) {
-      const status = bridge.status();
-      if (status === 'denied' || status === 'error') throw new Error('call.shareUnavailable');
-      if (status === 'active') {
-        const firstFrame = bridge.takeFrame();
-        if (firstFrame) { draw(await imageFrom(firstFrame)); break; }
-      }
-      await new Promise(resolve => window.setTimeout(resolve, 100));
+    requested = true;
+    if (!bridge.request(id)) stop();
+    else {
+      timer = window.setInterval(wake, 100);
+      wake();
     }
-    if (stopped || Date.now() >= deadline) throw new Error('call.shareUnavailable');
-    stream = canvas.captureStream(10);
-    const track = stream.getVideoTracks()[0];
-    if (!track) throw new Error('call.shareUnavailable');
-    let busy = false;
-    timer = window.setInterval(async () => {
-      if (stopped || busy) return;
-      if (bridge.status() !== 'active') {
-        stop();
-        track.dispatchEvent(new Event('ended'));
-        return;
-      }
-      busy = true;
-      try {
-        const frame = bridge.takeFrame();
-        if (frame) draw(await imageFrom(frame));
-      } catch { /* skip damaged/stale frame */ }
-      finally { busy = false; }
-    }, 100);
-    return { stream, stop };
-  } catch (error) {
-    stop();
-    throw error;
-  }
+  } catch { stop(); }
+  return first;
 }

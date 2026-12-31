@@ -65,41 +65,97 @@ class MainActivity : TauriActivity() {
       activity.runOnUiThread { activity.appBackCallback.isEnabled = enabled }
     }
   }
-  private var captureRequested = false
-  private fun requestCapture() {
-    if (captureRequested || ScreenCaptureService.state != "idle") return
-    captureRequested = true
-    ScreenCaptureService.state = "pending"
+  // Keep the real OS permission dialog associated with its original attempt,
+  // even if the call hangs up while that dialog is still open.
+  private var pendingCaptureId: String? = null
+  @Volatile private var ownedCaptureId: String? = null
+  @Volatile private var captureBridgeClosed = false
+  private val screenWakePending = java.util.concurrent.atomic.AtomicBoolean(false)
+  private val screenWakeDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+  private val screenWakeHandler = android.os.Handler(android.os.Looper.getMainLooper())
+  private val screenWakeListener: () -> Unit = {
+    screenWakeDirty.set(true)
+    postScreenWake()
+  }
+
+  private fun postScreenWake() {
+    if (!screenWakePending.compareAndSet(false, true)) return
+    screenWakeHandler.post {
+      screenWakeDirty.set(false)
+      val view = webView
+      if (view == null) {
+        screenWakePending.set(false)
+        return@post
+      }
+      try {
+        // This is a fixed, payload-free event; JPEG data is only pulled
+        // through the scoped bridge. Coalesce frames if the renderer is busy.
+        view.evaluateJavascript("window.dispatchEvent(new Event('opencord-screen-frame'))") {
+          screenWakePending.set(false)
+          if (screenWakeDirty.get()) postScreenWake()
+        }
+      } catch (_: Exception) { screenWakePending.set(false) }
+    }
+  }
+
+  private fun requestCapture(id: String) {
+    if (ScreenCaptureService.status(id) != "pending") return
+    if (captureBridgeClosed) { ScreenCaptureService.finish(id, "idle"); return }
+    if (pendingCaptureId != null) {
+      ScreenCaptureService.finish(id, "error")
+      return
+    }
+    pendingCaptureId = id
     try {
       val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
       startActivityForResult(manager.createScreenCaptureIntent(), 7402)
-    } catch (_: Exception) { captureRequested = false; ScreenCaptureService.state = "error" }
+    } catch (_: Exception) {
+      pendingCaptureId = null
+      ScreenCaptureService.finish(id, "error")
+    }
   }
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
     super.onActivityResult(requestCode, resultCode, data)
     if (requestCode != 7402) return
-    val requested = captureRequested
-    captureRequested = false
-    if (requested && resultCode == Activity.RESULT_OK && data != null) {
-      ScreenCaptureService.state = "starting"
-      try { ContextCompat.startForegroundService(this, Intent(this, ScreenCaptureService::class.java).putExtra(ScreenCaptureService.RESULT_DATA, data)) }
-      catch (_: Exception) { ScreenCaptureService.state = "error" }
-    } else ScreenCaptureService.state = if (requested) "denied" else "idle"
+    val id = pendingCaptureId ?: return
+    pendingCaptureId = null
+    if (ScreenCaptureService.status(id) != "pending") return
+    if (captureBridgeClosed) { ScreenCaptureService.finish(id, "idle"); return }
+    if (resultCode == Activity.RESULT_OK && data != null) {
+      if (!ScreenCaptureService.transition(id, "pending", "starting")) return
+      try {
+        val intent = Intent(this, ScreenCaptureService::class.java)
+          .putExtra(ScreenCaptureService.REQUEST_ID, id)
+          .putExtra(ScreenCaptureService.RESULT_DATA, data)
+        ContextCompat.startForegroundService(this, intent)
+      } catch (_: Exception) { ScreenCaptureService.finish(id, "error") }
+    } else ScreenCaptureService.finish(id, "denied")
   }
 
-  private fun stopCapture() {
-    captureRequested = false
-    ScreenCaptureService.reset()
-    stopService(Intent(this, ScreenCaptureService::class.java))
+  private fun stopCapture(id: String) {
+    val previous = ScreenCaptureService.cancel(id)
+    if (previous == "starting" || previous == "active") {
+      // State remains 'stopping' until Android releases the service. A retry
+      // cannot race with teardown, and an old stop cannot close a new share.
+      try {
+        if (!stopService(Intent(this, ScreenCaptureService::class.java))) ScreenCaptureService.finish(id, "idle")
+      } catch (_: Exception) { ScreenCaptureService.finish(id, "error") }
+    }
   }
 
   private class ScreenCaptureBridge(private val activity: MainActivity) {
-    @JavascriptInterface fun request() { activity.runOnUiThread { activity.requestCapture() } }
-    @JavascriptInterface fun status(): String = ScreenCaptureService.state
-    @JavascriptInterface fun takeFrame(): String = ScreenCaptureService.takeFrame()
-    @JavascriptInterface fun stop() { activity.runOnUiThread { activity.stopCapture() } }
+    @JavascriptInterface fun request(id: String): Boolean {
+      if (activity.captureBridgeClosed || !ScreenCaptureService.begin(id)) return false
+      activity.ownedCaptureId = id
+      activity.runOnUiThread { activity.requestCapture(id) }
+      return true
+    }
+    @JavascriptInterface fun status(id: String): String = ScreenCaptureService.status(id)
+    @JavascriptInterface fun takeFrame(id: String): String = ScreenCaptureService.takeFrame(id)
+    @JavascriptInterface fun stop(id: String) { activity.runOnUiThread { activity.stopCapture(id) } }
   }
+
   private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
   private var previousAudioMode: Int? = null
   private var previousSpeakerphone = false
@@ -159,6 +215,7 @@ class MainActivity : TauriActivity() {
     super.onResume()
     isForeground = true
     notifyWebViewPushTokenAvailable()
+    screenWakeListener()
   }
 
   override fun onPause() {
@@ -211,10 +268,14 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(PushTokenBridge(this), "OpenCordPush")
     webView.addJavascriptInterface(AudioRouteBridge(this), "OpenCordAudio")
     webView.addJavascriptInterface(ScreenCaptureBridge(this), "OpenCordScreen")
+    ScreenCaptureService.setWakeListener(screenWakeListener)
   }
 
   override fun onDestroy() {
-    stopCapture()
+    ScreenCaptureService.clearWakeListener(screenWakeListener)
+    captureBridgeClosed = true
+    ownedCaptureId?.let { stopCapture(it) }
+    screenWakeHandler.removeCallbacksAndMessages(null)
     releaseCallAudio()
     backDispatchPending = false
     backDispatchGeneration += 1

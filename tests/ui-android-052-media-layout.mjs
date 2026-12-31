@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BASE_URL = process.env.OPENCORD_URL || 'http://127.0.0.1:1437/';
+const BASE_URL = process.env.OPENCORD_URL || 'http://127.0.0.1:1420/';
 const PAGE_URL = BASE_URL + '?platform=android';
 const DESKTOP_URL = BASE_URL + '?platform=desktop';
 const CHROME_PATH = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';

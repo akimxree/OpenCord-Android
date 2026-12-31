@@ -1,9 +1,18 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ButtonHTMLAttributes } from 'react';
 import { Keyboard, MousePointer2 } from 'lucide-react';
 import { t } from '../../localization';
 import type { RemotePermissions } from './RemoteAssist';
 
 const rows = ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
+
+/** A WebView can suppress the click following an earlier trackpad scroll.
+ * A stationary touch release is a single explicit action; dragging/canceling
+ * never triggers input, and keyboard/mouse activation remains native. */
+function RemoteTapButton({onAction,...props}:ButtonHTMLAttributes<HTMLButtonElement>&{onAction:()=>void}){
+ const start=useRef<{id:number;x:number;y:number}|null>(null);const handledAt=useRef(0);
+ return <button {...props} type="button" onPointerDown={event=>{if(event.pointerType==='touch')start.current={id:event.pointerId,x:event.clientX,y:event.clientY};}} onPointerCancel={()=>{start.current=null;}} onPointerUp={event=>{const origin=start.current;start.current=null;if(event.pointerType==='touch'&&origin?.id===event.pointerId&&Math.hypot(event.clientX-origin.x,event.clientY-origin.y)<12){handledAt.current=performance.now();event.preventDefault();onAction();}}} onClick={event=>{if(event.detail!==0&&handledAt.current>0&&performance.now()-handledAt.current<700)return;onAction();}}/>;
+}
+
 
 /** Mobile UI for an already-approved signed remote-assistance session only. */
 export function MobileRemoteControls({ granted, onInput }: {
@@ -26,12 +35,12 @@ export function MobileRemoteControls({ granted, onInput }: {
   };
   return <section className="mobile-remote-controls" aria-label={t('remote.mobileControls')}>
     {granted.mouse && <><div className="mobile-trackpad" role="application" aria-label={t('remote.trackpad')}
-      onPointerDown={event => { if (drag.current) return; event.currentTarget.setPointerCapture(event.pointerId); drag.current = { id:event.pointerId, x:event.clientX, y:event.clientY }; }}
+      onPointerDown={event => { if (drag.current) return;event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { id:event.pointerId, x:event.clientX, y:event.clientY }; }}
       onPointerMove={event => { const prior = drag.current; if (!prior || prior.id !== event.pointerId) return; const rect = event.currentTarget.getBoundingClientRect(); position.current = { x: clamp(position.current.x + (event.clientX - prior.x) * 65535 / Math.max(100, rect.width)), y: clamp(position.current.y + (event.clientY - prior.y) * 65535 / Math.max(100, rect.width)) }; drag.current = {id:event.pointerId, x:event.clientX, y:event.clientY}; onInput({kind:'mouseMove', ...position.current}); }}
-      onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}>
+      onPointerUp={event=>{if(drag.current?.id===event.pointerId){drag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);}}} onPointerCancel={event=>{if(drag.current?.id===event.pointerId){drag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);}}} onLostPointerCapture={event=>{if(drag.current?.id===event.pointerId)drag.current=null;}}>
       <MousePointer2 size={16}/> {t('remote.trackpad')}
-    </div><div className="mobile-trackpad-buttons"><button className="oc-btn" onClick={() => click(true)}>{t('remote.leftClick')}</button><button className="oc-btn" onClick={() => click(false)}>{t('remote.rightClick')}</button><button className="oc-btn" onClick={() => onInput({kind:'mouseWheel',delta:120})}>↑</button><button className="oc-btn" onClick={() => onInput({kind:'mouseWheel',delta:-120})}>↓</button></div></>}
-    {granted.keyboard && <><button className="oc-btn" aria-expanded={keyboard} onClick={() => setKeyboard(value => !value)}><Keyboard size={16}/>{t('remote.virtualKeyboard')}</button>
-      {keyboard && <div className="mobile-remote-keyboard">{rows.map(row => <div key={row}>{Array.from(row, value => <button key={value} onClick={() => key(value.charCodeAt(0))}>{value}</button>)}</div>)}<div><button onClick={() => key(0x08)}>⌫</button><button onClick={() => key(0x09)}>Tab</button><button onClick={() => key(0x20)}>Space</button><button onClick={() => key(0x0d)}>Enter</button><button onClick={() => key(0x1b)}>Esc</button></div></div>}</>}
+    </div><div className="mobile-trackpad-buttons"><RemoteTapButton className="oc-btn" onAction={() => click(true)}>{t('remote.leftClick')}</RemoteTapButton><RemoteTapButton className="oc-btn" onAction={() => click(false)}>{t('remote.rightClick')}</RemoteTapButton><RemoteTapButton className="oc-btn" onAction={() => onInput({kind:'mouseWheel',delta:120})}>↑</RemoteTapButton><RemoteTapButton className="oc-btn" onAction={() => onInput({kind:'mouseWheel',delta:-120})}>↓</RemoteTapButton></div></>}
+    {granted.keyboard && <><RemoteTapButton className="oc-btn" aria-expanded={keyboard} onAction={() => setKeyboard(value => !value)}><Keyboard size={16}/>{t('remote.virtualKeyboard')}</RemoteTapButton>
+      {keyboard && <div className="mobile-remote-keyboard">{rows.map(row => <div key={row}>{Array.from(row, value => <RemoteTapButton key={value} onAction={() => key(value.charCodeAt(0))}>{value}</RemoteTapButton>)}</div>)}<div><RemoteTapButton onAction={() => key(0x08)}>⌫</RemoteTapButton><RemoteTapButton onAction={() => key(0x09)}>Tab</RemoteTapButton><RemoteTapButton onAction={() => key(0x20)}>Space</RemoteTapButton><RemoteTapButton onAction={() => key(0x0d)}>Enter</RemoteTapButton><RemoteTapButton onAction={() => key(0x1b)}>Esc</RemoteTapButton></div></div>}</>}
   </section>;
 }

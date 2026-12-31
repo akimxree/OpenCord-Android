@@ -1,0 +1,107 @@
+name: Build Android universal UNSIGNED (not for installation)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android-universal-unsigned:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: android-unsigned-release
+      - run: npm ci
+      - name: Prepare Android SDK and NDK
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (-not $sdk -or -not (Test-Path $sdk)) { throw "Android SDK is missing from runner" }
+          $manager = Join-Path $sdk 'cmdline-tools/latest/bin/sdkmanager.bat'
+          if (-not (Test-Path $manager)) { throw "Android SDK manager is missing" }
+          (1..80 | ForEach-Object { 'y' }) | & $manager --licenses | Out-Null
+          & $manager 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.3.13750724'
+          if ($LASTEXITCODE -ne 0) { throw "Android SDK/NDK installation failed" }
+          "ANDROID_HOME=$sdk" >> $env:GITHUB_ENV
+          "ANDROID_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
+          "NDK_HOME=$(Join-Path $sdk 'ndk/27.3.13750724')" >> $env:GITHUB_ENV
+      - name: Write placeholder Firebase config for compile only
+        shell: pwsh
+        run: |
+          # A synthetic project, not the deployed Firebase project or account.
+          # This exists only in the CI workspace; no FCM service is contacted.
+          $config = @{
+            project_info = @{ project_number = "123456789012"; project_id = "opencord-ci-only"; storage_bucket = "opencord-ci-only.invalid" }
+            client = @(@{
+              client_info = @{ mobilesdk_app_id = "1:123456789012:android:0000000000000000"; android_client_info = @{ package_name = "com.opencord.desktop" } }
+              api_key = @(@{ current_key = "CI_NOT_A_REAL_API_KEY" })
+              oauth_client = @()
+              services = @{}
+            })
+            configuration_version = "1"
+          }
+          $config | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 'src-tauri/gen/android/app/google-services.json'
+      - name: Android preflight (no installation or signing)
+        shell: pwsh
+        run: ./scripts/android-preflight.ps1
+      - name: Compile optimized universal APK without signing
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { throw 'Unsigned build is permitted only on explicit CI dispatch' }
+          if ($env:OPENCORD_KEYSTORE -or $env:OPENCORD_STORE_PASSWORD -or $env:OPENCORD_KEY_PASSWORD) { throw 'Signing inputs must not be provided to this job' }
+          $gradle = Join-Path $PWD 'src-tauri/gen/android/app/build.gradle.kts'
+          $original = [IO.File]::ReadAllText($gradle)
+          $needle = 'signingConfig = signingConfigs.getByName("release")'
+          if ([regex]::Matches($original, [regex]::Escape($needle)).Count -ne 1) { throw 'Expected exactly one explicit release signing assignment' }
+          try {
+            [IO.File]::WriteAllText($gradle, $original.Replace($needle, 'signingConfig = null'))
+            npm run tauri android build -- --ci --apk --target aarch64 armv7 i686 x86_64
+            if ($LASTEXITCODE -ne 0) { throw 'Universal release compilation failed' }
+          } finally {
+            [IO.File]::WriteAllText($gradle, $original)
+          }
+      - name: Verify unsigned APK package, versions, minimum SDK and all four ABIs
+        shell: pwsh
+        run: |
+          $apk = @(Get-ChildItem 'src-tauri/gen/android/app/build/outputs/apk' -Recurse -Filter '*release-unsigned.apk')
+          if ($apk.Count -ne 1) { throw 'Expected exactly one universal unsigned release APK' }
+          $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
+          $badging = (& (Join-Path $tools 'aapt2.exe') dump badging $apk[0].FullName | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'APK metadata inspection failed' }
+          $badging
+          if ($badging -notmatch "package: name='com\.opencord\.desktop' versionCode='5000' versionName='0\.5\.0'" -or $badging -notmatch "sdkVersion:'24'" -or $badging -notmatch "targetSdkVersion:'36'" -or $badging -match 'application-debuggable') { throw 'Unexpected release APK metadata' }
+          $native = [regex]::Match($badging, '(?m)^native-code:.*$').Value
+          foreach ($abi in @('arm64-v8a','armeabi-v7a','x86','x86_64')) {
+            if ($native -notmatch ("'" + [regex]::Escape($abi) + "'")) { throw "Missing ABI: $abi" }
+          }
+          # apksigner must reject the APK specifically because no signing block / signatures exist.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $verification = (& (Join-Path $tools 'apksigner.bat') verify --verbose --print-certs $apk[0].FullName 2>&1 | Out-String)
+          if ($LASTEXITCODE -eq 0 -or $verification -notmatch 'DOES NOT VERIFY' -or $verification -notmatch 'Missing META-INF/MANIFEST.MF|No signatures|No APK Signature Scheme') { throw "Unexpected APK signing state: $verification" }
+          New-Item -ItemType Directory -Force 'unsigned-ci' | Out-Null
+          $output = 'unsigned-ci/OpenCord-0.5.0-universal-UNSIGNED_NOT_FOR_INSTALL.apk'
+          Copy-Item $apk[0].FullName $output
+          $sha = (Get-FileHash -Algorithm SHA256 $output).Hash.ToLowerInvariant()
+          "$sha  $(Split-Path -Leaf $output)" | Set-Content -Encoding ascii 'unsigned-ci/SHA256SUMS.txt'
+          'COMPILE ONLY. Unsigned and contains synthetic Firebase client settings. Do not install, sign for publication, or publish. Rebuild with the genuine production client config and original release key.' | Set-Content -Encoding ascii 'unsigned-ci/UNSIGNED_NOT_FOR_INSTALL.txt'
+      - name: Save short-lived non-release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenCord-0.5.0-universal-UNSIGNED_NOT_FOR_INSTALL
+          path: unsigned-ci/
+          if-no-files-found: error
+          retention-days: 3

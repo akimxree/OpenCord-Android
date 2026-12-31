@@ -86,6 +86,14 @@ Start-Process npm.cmd -ArgumentList 'run','dev','--','--host','127.0.0.1','--por
 
 Confirm that no JKS, PEM, `google-services.json`, APK, password file, user export or populated environment file is present in the staged diff.
 
+## Optional unsigned universal compilation (not a release)
+
+The manually dispatched **Build Android universal UNSIGNED (not for installation)** workflow checks that the optimized code can produce one APK for arm64-v8a, armeabi-v7a, x86 and x86_64 without any signing inputs. Its isolated CI checkout temporarily removes the release signing assignment and restores the tracked Gradle file immediately afterward. It verifies package `com.opencord.desktop`, versionName 0.5.0, versionCode 5000, minSdk 24, targetSdk 36, all four ABIs, and the absence of valid signing. It has read-only GitHub permissions, no publication step and a three-day artifact retention.
+
+**Do not install or sign the CI artifact for publication.** Its Firebase client configuration is synthetic, intended only to compile the native project. Use the original signing-key host to rebuild the APK with genuine production `google-services.json` supplied separately by the maintainer. Firebase client configuration is not the backend service-account credential. Do not copy the latter into an APK, CI artifact or repository.
+
+For the production universal APK, use the normal signing procedure below with all four Rust Android targets installed: `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android`. No `--target`, `--split-per-abi` or `--debug` option is necessary. Validate the APK with `aapt2 dump badging` and `apksigner verify --verbose --print-certs`, compare the certificate SHA-256 with the previous public release, and compute the final APK SHA-256 only after signing. The original Ed25519 key must sign the update manifest independently.
+
 ## 3. Build the signed APK
 
 Set secrets only in the protected build process:

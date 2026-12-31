@@ -38,7 +38,7 @@ function mockTauri({locale,officialOrigin=false}) {
       }}};
 }
 let passed=0;const failures=[];const check=(name,value,detail)=>{if(!value){failures.push({name,detail});console.log('FAIL',name,JSON.stringify(detail));}else{passed++;console.log('PASS',name);}};
-const cases=[{width:360,height:800,locale:'ru'},{width:363,height:792,locale:'ru',dpr:3.5},{width:390,height:844,locale:'en'},{width:412,height:915,locale:'ru'},{width:844,height:390,locale:'en'}];
+const cases=[{width:320,height:640,locale:'en'},{width:360,height:800,locale:'ru'},{width:363,height:792,locale:'ru',dpr:3.5},{width:390,height:844,locale:'en'},{width:412,height:915,locale:'ru'},{width:844,height:390,locale:'en'}];
 async function settled(page){await page.waitForTimeout(300);await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));}
 const badgeGap=locator=>locator.evaluate(el=>{const name=el.querySelector('strong,.stage-peer-name'),badge=el.querySelector('.oc-dev-badge'),r=name.getBoundingClientRect(),b=badge.getBoundingClientRect(),parent=el.getBoundingClientRect();return {gap:b.left-r.right,name:r.toJSON(),badge:b.toJSON(),parent:parent.toJSON(),text:name.textContent,role:badge.textContent};});
 const measurePresence=page=>page.locator('.stage-presence').evaluate(el=>{
@@ -50,6 +50,22 @@ const measurePresence=page=>page.locator('.stage-presence').evaluate(el=>{
  }
  return {parent:parent.toJSON(),header:header.toJSON(),texts,scrollWidth:el.scrollWidth,clientWidth:el.clientWidth};
 });
+const presenceGeometry=page=>page.locator('.stage-presence').evaluate(el=>{
+ const icon=el.querySelector('.oc-status'),glyph=icon.firstElementChild,label=el.querySelector('.stage-presence-label');
+ const rect=e=>e.getBoundingClientRect().toJSON();const range=document.createRange();range.selectNodeContents(label);
+ const letter=[...range.getClientRects()].find(r=>r.width>0);const name=el.closest('.stage-id-text').querySelector('.stage-peer-name');
+ const info=el.closest('.stage-id-text').querySelector('.plain-icon');const avatar=el.closest('.stage-identity').querySelector('.stage-avatar');
+ const i=rect(icon),g=rect(glyph),n=rect(name),l=rect(label),p=rect(el),a=rect(avatar),b=rect(info);
+ const shape=getComputedStyle(glyph),mark=getComputedStyle(glyph,'::after');
+ return {i,g,n,l,p,a,b,first:letter?.toJSON(),status:icon.dataset.status,aria:icon.getAttribute('aria-label'),color:shape.color,ring:shape.borderTopWidth,shadow:shape.boxShadow,decoration:mark.content,markWidth:mark.width,markHeight:mark.height,icons:el.closest('.stage-identity').querySelectorAll('.oc-status').length};
+});
+function checkPresence(tag,m,status){
+ check(tag+' one labelled status glyph', m.icons===1&&m.status===status&&!!m.aria,m);
+ check(tag+' compact round glyph, no glow',m.g.width===9&&m.g.height===9&&m.shadow==='none',m);
+ check(tag+' aligned with first status line',m.first&&Math.abs((m.i.top+m.i.height/2)-(m.first.top+m.first.height/2))<=2&&m.first.left-m.i.right>=2&&m.first.left-m.i.right<=6,m);
+ check(tag+' tightly adjacent under name and clear of profile/avatar',m.l.top-m.n.bottom>=-1&&m.l.top-m.n.bottom<=6&&m.p.left>=m.a.right+1&&m.p.right<=m.b.left+1,m);
+ check(tag+' familiar shape for '+status,status==='online'?m.decoration==='none'&&m.ring==='0px':status==='offline'?m.decoration==='none'&&m.ring==='2px':status==='do-not-disturb'?m.markWidth==='5px'&&m.markHeight==='1.5px':m.decoration!=='none',m);
+}
 const noOverflow=(m)=>m.texts.length>0&&m.texts.every(r=>r.left>=m.parent.left-1&&r.right<=m.parent.right+1&&r.top>=m.header.top-1&&r.bottom<=m.header.bottom+1)&&m.parent.right<=m.header.right+1&&m.parent.left>=m.header.left-1;
 try{
  for(const {width,height,locale,dpr=2.75} of cases){
@@ -66,6 +82,7 @@ try{
    await page.locator('.conversation-card').filter({hasText:name}).first().tap();await page.locator('.stage-name').waitFor();await page.locator('.verified-mark').waitFor();await settled(page);
    const g=await badgeGap(page.locator('.stage-name'));check(tag+' header badge next to '+name,g.gap>=-1&&g.gap<=7&&g.badge.right<=g.parent.right+1&&g.name.width>=25,g);
    const m=await measurePresence(page);check(tag+' all visible status text bounded '+name,noOverflow(m),m);
+   checkPresence(tag+' '+name,await presenceGeometry(page),name==='Anna'?'offline':'online');
    const primary=await page.locator('.stage-presence-label').innerText();check(tag+' correct visible online/last-seen wording '+name,name==='Anna'?/last seen|был\(а\)/i.test(primary):/online|в сети/i.test(primary),primary);
    await page.locator('.verified-mark').waitFor();const checkMark=await page.locator('.verified-mark').evaluate(e=>{const r=e.getBoundingClientRect(),info=e.closest('.stage-id-text').querySelector('.plain-icon').getBoundingClientRect();return {plain:getComputedStyle(e).boxShadow==='none'&&getComputedStyle(e).filter==='none',gap:info.left-r.right};});check(tag+' official role check unlit and separated from info '+name,checkMark.plain&&checkMark.gap>=2,checkMark);
    if(output)await page.screenshot({path:output+'/'+tag+'-'+name+'-header.png'});
@@ -75,6 +92,13 @@ try{
   check(tag+' ordinary account has no verification mark',(await page.locator('.stage-name .verified-mark').count())===0);
   const ordinaryStatus=await measurePresence(page);check(tag+' long ordinary name and status bounded',noOverflow(ordinaryStatus),ordinaryStatus);
   if(output)await page.screenshot({path:output+'/'+tag+'-ordinary-header.png'});
+  checkPresence(tag+' ordinary DND',await presenceGeometry(page),'do-not-disturb');
+  for(const [wire,tone] of [['playing','playing'],['offline','offline'],['online','online']]){
+   await page.evaluate(status=>window.emit('presence-updated',{userId:'ordinary',status,lastSeenAt:null}),wire);
+   await page.locator('.stage-presence .oc-status[data-status='+tone+']').waitFor();await settled(page);
+   checkPresence(tag+' ordinary '+tone,await presenceGeometry(page),tone);
+   const current=await measurePresence(page);check(tag+' '+tone+' status text bounded',noOverflow(current),current);
+  }
   await page.close();
  }
  const hosted=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});

@@ -42,6 +42,7 @@
     "test:ui:p2p": "node tests/ui-p2p.mjs",
     "test:ui:call": "node tests/ui-call-mobile.mjs",
     "test:ui:050": "node tests/ui-v050-android.mjs",
+    "test:ui:054": "node tests/ui-v054-identity.mjs",
     "test:ui:053": "node tests/ui-v053-pins.mjs && node tests/ui-android-053-community.mjs && node tests/ui-video-camera-053.mjs",
     "test:ui:052": "node tests/ui-v052-android.mjs && node tests/ui-android-052-surfaces.mjs && node tests/ui-android-052-media-layout.mjs",
     "test:ui:051": "node tests/ui-v051-android.mjs && node tests/ui-android-051-layout.mjs && node tests/ui-media-recording-051.mjs && node tests/ui-account-race-051.mjs"

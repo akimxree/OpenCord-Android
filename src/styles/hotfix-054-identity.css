@@ -1,0 +1,92 @@
+/* Keep the role attached to the visible name, while timestamps stay right. */
+.oc-workspace .conversation-card-title { justify-content:flex-start; gap:4px; min-width:0; }
+.oc-workspace .conversation-card-title strong { flex:0 1 auto; min-width:0; }
+.oc-workspace .conversation-card-title .oc-dev-badge { margin-inline-start:0; flex:0 0 auto; }
+.oc-workspace .conversation-card-title time { margin-inline-start:auto; flex:0 0 auto; white-space:nowrap; }
+.oc-workspace .stage-name { justify-content:flex-start; gap:4px; }
+.oc-workspace .stage-name .oc-dev-badge,.oc-workspace .stream-author .oc-dev-badge { margin-inline-start:0; }
+.oc-workspace .stage-peer-name { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.oc-workspace .context-profile h2 .oc-dev-badge { margin-inline-start:4px; }
+
+/* Android: the header identity owns the remaining width, not the intrinsic
+   width of anonymous flex text. Prefer the actual last-seen label to an
+   additional redundant Offline label; the status icon retains its label. */
+html[data-oc-platform="android"] .oc-runtime--android .stage-header > .stage-identity { flex:1 1 0%; min-width:0; }
+html[data-oc-platform="android"] .oc-runtime--android .stage-id-text {
+  flex:1 1 0%;
+  width:0;
+  min-width:0;
+  max-width:100%;
+  grid-template-columns:minmax(0,1fr) 44px;
+  column-gap:3px;
+}
+html[data-oc-platform="android"] .oc-runtime--android .stage-id-text .stage-name {
+  display:flex;
+  align-items:center;
+  justify-content:flex-start;
+  gap:4px;
+  min-width:0;
+  overflow:hidden;
+}
+html[data-oc-platform="android"] .oc-runtime--android .stage-name .stage-peer-name {
+  flex:0 1 auto;
+  min-width:0;
+}
+html[data-oc-platform="android"] .oc-runtime--android .stage-name .oc-dev-badge {
+  flex:0 0 auto;
+  margin:0;
+}
+html[data-oc-platform="android"] .oc-runtime--android .stage-id-text .stage-presence {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:flex-start;
+  min-width:0;
+  max-width:100%;
+  gap:3px 4px;
+  margin-top:1px;
+  line-height:1.25;
+  white-space:normal;
+  overflow:hidden;
+}
+html[data-oc-platform="android"] .oc-runtime--android .stage-presence > .oc-status { flex:0 0 14px; align-self:center; }
+html[data-oc-platform="android"] .oc-runtime--android .stage-presence-label {
+  display:block;
+  flex:0 1 auto;
+  min-width:0;
+  max-width:calc(100% - 18px);
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+html[data-oc-platform="android"] .oc-runtime--android .stage-presence-handle {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  max-width:100%;
+  min-width:0;
+  overflow:hidden;
+  white-space:nowrap;
+}
+html[data-oc-platform="android"] .oc-runtime--android .stage-presence-handle > span:last-child {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+@media(max-width:520px) {
+  /* Usernames remain in contact details/profile. Give the small screen's
+     status row to the online state or last-seen date, with no clipped text. */
+  html[data-oc-platform="android"] .oc-runtime--android .stage-presence-handle { display:none; }
+}
+/* The role check only accompanies an existing DEV/FND label. No glow, and
+   no absolute positioning into the independently sized profile-info control. */
+.oc-workspace .stage-name .verified-mark {
+  display:inline-grid;
+  place-items:center;
+  flex:0 0 14px;
+  width:14px;
+  height:14px;
+  margin:0;
+  box-shadow:none !important;
+  filter:none !important;
+}
+.oc-workspace .stage-name .verified-mark svg { filter:none !important; }

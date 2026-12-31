@@ -57,6 +57,32 @@ fn api_base() -> Result<String, String> {
     validate_api_base(&raw, !cfg!(debug_assertions))
 }
 
+/// This is only an official-role presentation flag, not cryptographic
+/// identity verification. Self-hosted or development origins are ineligible.
+fn official_origin_matches(raw: &str) -> bool {
+    let candidate = validate_api_base(raw, true).ok()
+        .and_then(|value| reqwest::Url::parse(&value).ok());
+    let bundled = reqwest::Url::parse(DEFAULT_API_BASE).ok();
+    matches!((candidate, bundled), (Some(current), Some(official)) if current.origin() == official.origin())
+}
+
+#[tauri::command]
+fn official_role_origin() -> bool {
+    api_base().ok().is_some_and(|origin| official_origin_matches(&origin))
+}
+
+#[cfg(test)]
+mod official_role_origin_tests {
+    use super::*;
+    #[test]
+    fn only_the_bundled_https_origin_qualifies() {
+        assert!(official_origin_matches(DEFAULT_API_BASE));
+        assert!(official_origin_matches("https://AKIMX.duckdns.org:443/"));
+        for other in ["http://akimx.duckdns.org", "https://akimx.duckdns.org:444", "https://akimx.duckdns.org.example", "https://akimx.duckdns.org@another.example", "https://akimx.duckdns.org/path", "http://localhost:3000"] {
+            assert!(!official_origin_matches(other), "{other}");
+        }
+    }
+}
 /// Shared HTTP client with a bounded TCP/TLS connect timeout. Individual
 /// requests (large uploads/downloads) keep their own streaming duration.
 fn http_client() -> reqwest::Client {
@@ -4769,7 +4795,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_preferences_clear_both, conversation_preferences_unhide, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, conversation_attachments_list, message_get, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
+        .invoke_handler(tauri::generate_handler![official_role_origin, push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_preferences_clear_both, conversation_preferences_unhide, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, conversation_attachments_list, message_get, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

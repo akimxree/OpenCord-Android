@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { formatLastSeen } from './lib/formatLastSeen';
-import { DevBadge } from './components/ui/DevBadge';
+import { DevBadge, rolesForUsername } from './components/ui/DevBadge';
 
 declare global { interface Window { OpenCordPush?: { getToken: () => string; requestNotificationPermission?: () => void; getDeviceLabel?: () => string; clearConversationNotifications?: (conversationId: string) => void; getPendingConversationId?: () => string; clearPendingConversationId?: () => void } } }
 let pushRegistration: { userId: string; promise: Promise<void> } | null = null;
@@ -97,6 +97,7 @@ import { CallChatPanel } from './features/call-chat/CallChatPanel';
 import { AttachmentGallery, type GalleryTab } from './features/chat/AttachmentGallery';
 import { MediaPlayer } from './components/ui/MediaPlayer';
 import './styles/hotfix-052.css';
+import './styles/hotfix-054-identity.css';
 import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
 import { FriendsView } from './components/views/FriendsView';
 import { MediaMessageRecorder, type RecordingKind } from './components/views/MediaMessageRecorder';
@@ -292,6 +293,7 @@ function WindowChrome({ hidden = false }: { hidden?: boolean }) {
 export default function App() {
   const locale = useLocale();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [officialRoleScope,setOfficialRoleScope]=useState<{owner:string;epoch:number}|null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -678,6 +680,15 @@ export default function App() {
     authSessionEpochRef.current += 1;
   }
   const sessionIsCurrent = (epoch: number, owner: string | null | undefined) => Boolean(owner && authUserIdRef.current === owner && authSessionEpochRef.current === epoch);
+  useEffect(()=>{
+    const owner=authUser?.id,epoch=authSessionEpochRef.current;
+    let active=true;setOfficialRoleScope(null);
+    if(owner)void invoke<boolean>('official_role_origin').then(allowed=>{
+      if(active&&allowed===true&&sessionIsCurrent(epoch,owner))setOfficialRoleScope({owner,epoch});
+    }).catch(()=>{/* absence of local origin proof must not display the check */});
+    return()=>{active=false;};
+  },[authUser?.id]);
+  const showOfficialRole=officialRoleScope!==null&&sessionIsCurrent(officialRoleScope.epoch,officialRoleScope.owner);
 
   useEffect(() => { setGalleryTarget(null);setPinnedPreviewById({});setPinPreviewId(null);setConversationPreferences({}); prefsRef.current = {}; prefsRevisionRef.current = {}; navigationEpochRef.current += 1; setNotifications([]); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(""); setFriendsError(""); setFriendsLoading(false); setPrefsBusy(false); setMessageMenu(null); setConversationMenu(null); setClearHistoryConfirm(null); setPeerProfile(null); setRecordingTarget(null); setSelectedPreview(null); setReplyTarget(null); setDraft(""); setAttachmentsByMessage({}); setAttachmentPreviews({}); attachmentPreviewsRef.current={}; setActiveView("chat"); setAndroidScreen("list"); setPreferencesOpen(false); }, [authUser?.id]);
   useEffect(() => { peerRef.current = peer; }, [peer]);
@@ -2653,7 +2664,12 @@ export default function App() {
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { if (callChatVisible) { setCallChatOpen(false); return; } if (activeCall) setCallMinimized(true); setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
-        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name"><span className="stage-peer-name">{peerName}</span> <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name"><span className="stage-peer-name">{peerName}</span> <DevBadge username={peer?.username} />{showOfficialRole&&rolesForUsername(peer?.username).length>0&&<span className="verified-mark" title={t('peer.officialRole')} aria-label={t('peer.officialRole')} role="img"><Check size={10} /></span>}</div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence" title={[peerStatusLabel,peerLastSeenLabel&&t('peer.lastSeen',{time:peerLastSeenLabel}),peer?.username||t('peer.privateContact')].filter(Boolean).join(' · ')}>
+          <StatusIndicator status={peerStatus} label={peerStatusLabel} />
+          {isAndroidRuntime ? <>
+            <span className="stage-presence-label">{peerStatus==='offline'&&peerLastSeenLabel?t('peer.lastSeen',{time:peerLastSeenLabel}):peerStatusLabel}</span>
+            <span className="stage-presence-handle"><span aria-hidden="true">·</span><span>{peer?.username||t('peer.privateContact')}</span></span>
+          </> : <>{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username||t('peer.privateContact')}</>}</div></div></div>
         <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' && <div className={`call-stage${callChatVisible ? ' is-chat-open' : ''}${!displayCall ? ' call-stage--minimized' : ''}`}>

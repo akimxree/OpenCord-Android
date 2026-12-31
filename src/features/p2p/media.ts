@@ -3,10 +3,11 @@
 // OpenCord backend is involved. Uses the perfect-negotiation pattern so both
 // sides may add or remove tracks at any time.
 import type { P2PIdentity } from './crypto';
+import { captureAndroidScreen } from '../call-chat/androidScreen';
 
 export type MediaPeer = { pub: string; state: RTCPeerConnectionState; streams: MediaStream[] };
 const P2P_SCREEN_MAX_BITRATE = 2_500_000;
-export type MediaSnapshot = { inVoice: boolean; sharing: boolean; micMuted: boolean; peers: MediaPeer[] };
+export type MediaSnapshot = { inVoice: boolean; sharing: boolean; micMuted: boolean; voicePending:boolean; screenPending:boolean; peers: MediaPeer[] };
 
 type Peer = {
   pub: string;
@@ -25,6 +26,7 @@ export type MediaDeps = {
   send: (inner: Record<string, unknown>) => void;
   onChange: (snapshot: MediaSnapshot) => void;
   onError: (text: string) => void;
+  onScreenEnded?:()=>void;
 };
 
 export class P2PMedia {
@@ -32,10 +34,14 @@ export class P2PMedia {
   private readonly send: (inner: Record<string, unknown>) => void;
   private readonly onChange: (snapshot: MediaSnapshot) => void;
   private readonly onError: (text: string) => void;
+  private readonly onScreenEnded?:()=>void;
   private readonly peers = new Map<string, Peer>();
   private readonly members = new Map<string, { inVoice: boolean; muted: boolean }>();
   private micStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
+  private screenRequest:AbortController|null=null;
+  private nativeScreenStop:(()=>void)|null=null;
+  private voiceRequest:AbortController|null=null;
   private micMuted = false;
   private closed = false;
 
@@ -44,6 +50,7 @@ export class P2PMedia {
     this.send = deps.send;
     this.onChange = deps.onChange;
     this.onError = deps.onError;
+    this.onScreenEnded=deps.onScreenEnded;
   }
 
   snapshot(): MediaSnapshot {
@@ -52,13 +59,15 @@ export class P2PMedia {
       const streams = peer.streams.filter((stream) => stream.getTracks().some((track) => track.readyState === 'live'));
       peers.push({ pub: peer.pub, state: peer.pc.connectionState, streams });
     }
-    return { inVoice: !!this.micStream, sharing: !!this.screenStream, micMuted: this.micMuted, peers };
+    return { inVoice: !!this.micStream, sharing: !!this.screenStream, micMuted: this.micMuted, voicePending:!!this.voiceRequest, screenPending:!!this.screenRequest, peers };
   }
 
   private emit(): void { if (!this.closed) this.onChange(this.snapshot()); }
 
   isInVoice(): boolean { return !!this.micStream; }
   isSharing(): boolean { return !!this.screenStream; }
+  isScreenPending():boolean{return !!this.screenRequest;}
+  isVoicePending():boolean{return !!this.voiceRequest;}
   getScreenStream(): MediaStream | null { return this.screenStream; }
 
   /** Applies the host-signed roster: who is in voice, who is muted. */
@@ -170,17 +179,22 @@ export class P2PMedia {
   }
 
   async joinVoice(): Promise<void> {
-    if (this.closed) throw new Error('Комната закрыта.');
-    if (this.micStream) return;
+    if (this.closed) throw new Error('Сессия закрыта.');
+    if (this.micStream||this.voiceRequest) return;
     const devices = navigator.mediaDevices;
     if (!devices || typeof devices.getUserMedia !== 'function') throw new Error('Микрофон недоступен на этом устройстве.');
+    // WebView microphone authorization isn't abortable; retire late grants.
+    const request=new AbortController();this.voiceRequest=request;this.emit();
     let stream: MediaStream;
     try {
       stream = await devices.getUserMedia({ audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true } }, video: false });
     } catch {
-      throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
+      if(request.signal.aborted||this.closed)return;
+      throw new Error('Не удалось получить доступ к микрофону. Проверьте разрешения в настройках устройства.');
+    } finally {
+      if(this.voiceRequest===request){this.voiceRequest=null;this.emit();}
     }
-    if (this.closed) { for (const track of stream.getTracks()) track.stop(); return; }
+    if (this.closed||request.signal.aborted) { for (const track of stream.getTracks()) track.stop(); return; }
     this.micStream = stream;
     this.micMuted = false;
     for (const [pub, member] of this.members) {
@@ -203,8 +217,9 @@ export class P2PMedia {
   }
 
   leaveVoice(): void {
+    const request=this.voiceRequest;this.voiceRequest=null;request?.abort();
     const stream = this.micStream;
-    if (!stream) return;
+    if (!stream){this.emit();return;}
     this.micStream = null;
     this.removeLocalTrack(stream);
     for (const track of stream.getTracks()) track.stop();
@@ -219,29 +234,36 @@ export class P2PMedia {
   }
 
   async startScreen(): Promise<void> {
-    if (this.closed) throw new Error('Комната закрыта.');
-    if (this.screenStream) return;
-    const devices = navigator.mediaDevices;
-    if (!devices || typeof devices.getDisplayMedia !== 'function') throw new Error('Демонстрация экрана недоступна на этом устройстве.');
-    let stream: MediaStream;
-    try {
-      // Detail-oriented capture for text/UI, capped at 1280 px on the long
-      // side: a community share is relayed to EVERY peer in a mesh, so a full
-      // native desktop resolution multiplied by the peer count saturated the
-      // upload and made both the share and the voice link stutter.
-      stream = await devices.getDisplayMedia({
-        video: { frameRate: { ideal: 15, max: 15 }, width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 } },
-        audio: false,
-      });
-    } catch {
-      throw new Error('Демонстрация экрана отменена или недоступна.');
+    if(this.closed)throw new Error('Сессия закрыта.');
+    if(this.screenStream||this.screenRequest)return;
+    const devices=navigator.mediaDevices;
+    if(!window.OpenCordScreen&&(!devices||typeof devices.getDisplayMedia!=='function'))throw new Error('Демонстрация экрана недоступна на этом устройстве.');
+    // Android WebView has no getDisplayMedia; use the existing scoped
+    // MediaProjection permission bridge. Native begin(id) rejects overlap
+    // with an active direct-call/community capture, and stop(id) is scoped.
+    const request=new AbortController();this.screenRequest=request;this.emit();
+    let stream:MediaStream;let nativeStop:(()=>void)|null=null;
+    try{
+      if(window.OpenCordScreen){
+        const capture=await captureAndroidScreen(request.signal);
+        stream=capture.stream;nativeStop=capture.stop;
+      }else{
+        stream=await devices.getDisplayMedia({video:{frameRate:{ideal:15,max:15},width:{ideal:1280,max:1280},height:{ideal:720,max:720}},audio:false});
+      }
+    }catch{
+      if(this.closed||request.signal.aborted)return;
+      throw new Error('Демонстрация экрана отменена, недоступна или уже используется.');
+    }finally{
+      if(this.screenRequest===request){this.screenRequest=null;this.emit();}
     }
-    if (this.closed) { for (const track of stream.getTracks()) track.stop(); return; }
+    if(this.closed||request.signal.aborted){nativeStop?.();for(const track of stream.getTracks())track.stop();return;}
+    if(!stream.getVideoTracks().some(track=>track.readyState==='live')){nativeStop?.();for(const track of stream.getTracks())track.stop();throw new Error('Не получен кадр демонстрации экрана.');}
+    this.nativeScreenStop=nativeStop;
     this.screenStream = stream;
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack) {
       videoTrack.contentHint = 'detail';
-      videoTrack.addEventListener('ended', () => { if (this.screenStream === stream) this.stopScreen(); });
+      videoTrack.addEventListener('ended', () => { if (this.screenStream === stream) {this.stopScreen();this.onScreenEnded?.();} });
     }
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
@@ -282,22 +304,20 @@ export class P2PMedia {
   }
 
   stopScreen(): void {
-    const stream = this.screenStream;
-    if (!stream) return;
-    this.screenStream = null;
+    const request=this.screenRequest;this.screenRequest=null;request?.abort();
+    const nativeStop=this.nativeScreenStop;this.nativeScreenStop=null;
+    const stream=this.screenStream;this.screenStream=null;
+    nativeStop?.();
+    if(!stream){this.emit();return;}
     this.removeLocalTrack(stream);
-    for (const track of stream.getTracks()) track.stop();
-    if (!this.micStream) this.closePeerConnections();
+    for(const track of stream.getTracks())track.stop();
+    if(!this.micStream)this.closePeerConnections();
     this.emit();
   }
-
   dispose(): void {
-    this.closed = true;
-    const mic = this.micStream; const screen = this.screenStream;
-    this.micStream = null; this.screenStream = null;
-    if (mic) for (const track of mic.getTracks()) track.stop();
-    if (screen) for (const track of screen.getTracks()) track.stop();
-    for (const pub of [...this.peers.keys()]) this.closePeer(pub);
+    this.closed=true;
+    this.leaveVoice();this.stopScreen();
+    for(const pub of [...this.peers.keys()])this.closePeer(pub);
     this.members.clear();
   }
 }

@@ -211,7 +211,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   function install(session:P2PSession,key:P2PIdentity,scope:number,epoch:number):boolean {
     if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId){session.close();return false;}
     sessionRef.current=session;setActiveRoomId(session.invite.roomId);setMode(session.role);setConnected(session.isConnected());
-    const manager=new P2PMedia({identity:key,send:inner=>{void session.sendSignal(inner);},onChange:snapshot=>{if(epoch===sessionEpoch.current)setMedia(snapshot);},onError:text=>{if(epoch===sessionEpoch.current)setError(text);}});
+    const manager=new P2PMedia({identity:key,send:inner=>{void session.sendSignal(inner);},onChange:snapshot=>{if(epoch===sessionEpoch.current)setMedia(snapshot);},onError:text=>{if(epoch===sessionEpoch.current)setError(text);},onScreenEnded:()=>{if(epoch!==sessionEpoch.current||sessionRef.current!==session)return;void session.setVoiceState(mediaRef.current?.isInVoice()??false,false).catch(()=>{});setStatus(tr("Демонстрация экрана остановлена.","Screen sharing stopped."));}});
     mediaRef.current=manager;manager.syncMembers([{pub:key.pub,inVoice:false,muted:false}]);setMedia(manager.snapshot());return true;
   }
   async function operation(run:(scope:number)=>Promise<void>):Promise<void>{
@@ -438,25 +438,25 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     });
   },[controls,storageReady,identity,busy,activeRoomId,retryVersion]);
   const toggleVoice = async () => {
-    const manager = mediaRef.current; const session = sessionRef.current;
-    if (!manager || !session) return;
+    const manager=mediaRef.current,session=sessionRef.current;
+    if(!manager||!session)return;
+    const current=()=>mediaRef.current===manager&&sessionRef.current===session;
     setError('');
-    try {
-      if (manager.isInVoice()) { manager.leaveVoice(); await session.setVoiceState(false, manager.isSharing()); setStatus(tr("Вы вышли из голосового канала.","You left the voice channel.")); }
-      else { await manager.joinVoice(); await session.setVoiceState(true, manager.isSharing()); setStatus(tr("Голосовой канал подключён.","Voice channel connected.")); }
-    } catch (err) { fail(err); }
+    try{
+      if(manager.isInVoice()||manager.isVoicePending()){manager.leaveVoice();if(current())await session.setVoiceState(false,manager.isSharing());if(current())setStatus(tr("Вы вышли из голосового канала.","You left the voice channel."));}
+      else{await manager.joinVoice();if(!current()||!manager.isInVoice())return;await session.setVoiceState(true,manager.isSharing());if(current())setStatus(tr("Голосовой канал подключён.","Voice channel connected."));}
+    }catch(err){if(current())fail(err);}
   };
-
   const toggleScreen = async () => {
-    const manager = mediaRef.current; const session = sessionRef.current;
-    if (!manager || !session) return;
+    const manager=mediaRef.current,session=sessionRef.current;
+    if(!manager||!session)return;
+    const current=()=>mediaRef.current===manager&&sessionRef.current===session;
     setError('');
-    try {
-      if (manager.isSharing()) { manager.stopScreen(); await session.setVoiceState(manager.isInVoice(), false); setStatus(tr("Демонстрация экрана остановлена.","Screen sharing stopped.")); }
-      else { await manager.startScreen(); await session.setVoiceState(manager.isInVoice(), true); setStatus(tr("Демонстрация экрана началась.","Screen sharing started.")); }
-    } catch (err) { fail(err); }
+    try{
+      if(manager.isSharing()||manager.isScreenPending()){manager.stopScreen();if(current())await session.setVoiceState(manager.isInVoice(),false);if(current())setStatus(tr("Демонстрация экрана остановлена.","Screen sharing stopped."));}
+      else{await manager.startScreen();if(!current()||!manager.isSharing())return;await session.setVoiceState(manager.isInVoice(),true);if(current())setStatus(tr("Демонстрация экрана началась.","Screen sharing started."));}
+    }catch(err){if(current())fail(err);}
   };
-
   const toggleMic = () => { const manager = mediaRef.current; if (!manager) return; manager.setMicMuted(!manager.snapshot().micMuted); };
 
   const send = async () => {
@@ -497,8 +497,9 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     if (!myMuted) return;
     const manager = mediaRef.current; const session = sessionRef.current;
     if (!manager) return;
-    if (manager.isInVoice()) { manager.leaveVoice(); void session?.setVoiceState(false, manager.isSharing()); }
-    if (manager.isSharing()) { manager.stopScreen(); void session?.setVoiceState(false, false); }
+    if(manager.isInVoice()||manager.isVoicePending())manager.leaveVoice();
+    if(manager.isSharing()||manager.isScreenPending())manager.stopScreen();
+    void session?.setVoiceState(false,false).catch(()=>{});
   }, [myMuted]);
 
   const inVoice = !!media?.inVoice;
@@ -584,8 +585,8 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           <span className="p2p-voice-timer" aria-hidden="true">{formatDuration(voiceSeconds)}</span>
         ) : (
           <div className="p2p-voice-actions">
-            <button type="button" className="p2p-ghost" data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{tr("Показать экран","Share screen")}</button>
-            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={myMuted || !connected} onClick={() => void toggleVoice()}>{tr("Войти в голос","Join voice")}</button>
+            <button type="button" className="p2p-ghost" data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{media?.screenPending?tr("Отменить запрос","Cancel request"):sharing?tr("Остановить показ","Stop sharing"):tr("Показать экран","Share screen")}</button>
+            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={myMuted || !connected} onClick={() => void toggleVoice()}>{media?.voicePending?tr("Отменить запрос","Cancel request"):tr("Войти в голос","Join voice")}</button>
           </div>
         )}
       </div>
@@ -606,7 +607,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           {remoteStreams}
           <div className="p2p-voice-controls">
             <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-mic-toggle" onClick={toggleMic}>{media?.micMuted ? tr("Включить микрофон","Unmute mic") : tr("Микрофон","Microphone")}</button>
-            <button type="button" className={'p2p-ghost p2p-btn-sm' + (sharing ? ' is-sharing' : '')} data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{sharing ? tr("Остановить показ","Stop sharing") : tr("Показать экран","Share screen")}</button>
+            <button type="button" className={'p2p-ghost p2p-btn-sm' + (sharing ? ' is-sharing' : '')} data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{media?.screenPending?tr("Отменить запрос","Cancel request"):sharing?tr("Остановить показ","Stop sharing"):tr("Показать экран","Share screen")}</button>
             <button type="button" className="p2p-ghost p2p-btn-sm p2p-leave-voice" data-testid="p2p-voice-toggle" disabled={myMuted || !connected} onClick={() => void toggleVoice()}>{tr("Отключиться","Disconnect")}</button>
           </div>
         </>

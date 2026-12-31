@@ -141,6 +141,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const cameraFacingRef = useRef<'user' | 'environment'>('user');
   const cameraSwitchBusyRef = useRef(false);
+  const cameraToggleBusyRef = useRef(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [remoteHasVideo, setRemoteHasVideo] = useState(false);
   const [cameraError, setCameraError] = useState('');
@@ -561,6 +562,12 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     try {
       if (!nextTrack) throw new Error('Устройство не вернуло медиапоток.');
       if (localStreamRef.current !== current || callRef.current.status === 'idle') { fresh.getTracks().forEach(track => track.stop()); return; }
+      // Some OEM WebViews ignore facingMode and return the wrong lens. Do not
+      // swap that track into the active call (and do not silently claim success).
+      const expectedFacing = typeof constraints.facingMode === 'object' && !Array.isArray(constraints.facingMode) ? constraints.facingMode.exact : undefined;
+      const actualFacing = nextTrack.getSettings().facingMode;
+      if (kind === 'video' && typeof expectedFacing === 'string' && actualFacing && actualFacing !== expectedFacing) throw new Error('call.cameraFacingUnavailable');
+      if (nextTrack.readyState !== 'live') throw new Error('call.cameraDisconnected');
       const sender = kind === 'video' ? cameraVideoSenderRef.current : peerConnectionRef.current?.getSenders().find((item) => item.track?.kind === kind);
       if (sender && !(kind === 'video' && screenStreamRef.current)) await sender.replaceTrack(nextTrack);
       if (localStreamRef.current !== current) { fresh.getTracks().forEach(track => track.stop()); return; }
@@ -717,33 +724,51 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, [call.status, androidAudioRoute, selectAndroidAudioRoute]);
 
   const switchCamera = useCallback(async () => {
-    if (cameraSwitchBusyRef.current || !cameraEnabledRef.current || !localStreamRef.current || screenStreamRef.current) return;
+    if (cameraSwitchBusyRef.current || cameraToggleBusyRef.current || screenStartBusy.current || !cameraEnabledRef.current || !localStreamRef.current || screenStreamRef.current) return;
     cameraSwitchBusyRef.current = true;
     const current = localStreamRef.current;
-    const previous = cameraFacingRef.current;
+    const activeCallId = callRef.current.callId;
     const actualPrevious = current.getVideoTracks()[0]?.getSettings().facingMode;
-    const next = (actualPrevious || previous) === 'environment' ? 'user' : 'environment';
+    const previous = actualPrevious === 'environment' || actualPrevious === 'user' ? actualPrevious : cameraFacingRef.current;
+    const next = previous === 'environment' ? 'user' : 'environment';
+    const stillCurrent = () => localStreamRef.current === current && callRef.current.callId === activeCallId;
     // Most Android devices cannot open front/rear cameras simultaneously.
-    const oldTracks = current.getVideoTracks();
-    oldTracks.forEach(track => { current.removeTrack(track); track.stop(); });
+    current.getVideoTracks().forEach(track => { current.removeTrack(track); track.stop(); });
     try {
       await replaceMediaTrack('video', { ...videoConstraints(), deviceId: undefined, facingMode: { exact: next } });
-      if (localStreamRef.current !== current) return;
+      if (!stillCurrent()) return;
       cameraFacingRef.current = next;
       setCameraFacing(next); setVideoInputId(''); videoInputIdRef.current = ''; setCameraError('');
     } catch (error) {
-      // Restore the previous camera without interrupting voice.
-      try { await replaceMediaTrack('video', { ...videoConstraints(), deviceId: undefined, facingMode: { ideal: previous } }); }
-      catch { setCameraEnabled(false); }
-      setCameraError(error instanceof Error ? error.message : String(error));
+      if (!stillCurrent()) return;
+      // Restore only the old lens, not an arbitrary camera. Voice is independent.
+      try {
+        await replaceMediaTrack('video', { ...videoConstraints(), deviceId: undefined, facingMode: { exact: previous } });
+        if (!stillCurrent()) return;
+        cameraFacingRef.current = previous; setCameraFacing(previous);
+      } catch {
+        if (!stillCurrent()) return;
+        current.getVideoTracks().forEach(track => { current.removeTrack(track); track.stop(); });
+        cameraEnabledRef.current = false;
+        setCameraEnabled(false);
+        setLocalStream(new MediaStream(current.getTracks()));
+        if (!screenStreamRef.current) await cameraVideoSenderRef.current?.replaceTrack(null).catch(() => undefined);
+        if (!stillCurrent()) return;
+        const active = callRef.current;
+        if (active.callId && active.peerId) void sendSignal(active.peerId, active.callId, 'screen_state', {
+          sharing: Boolean(screenStreamRef.current), camera: false,
+        }).catch(() => undefined);
+      }
+      if (stillCurrent()) setCameraError(error instanceof Error ? error.message : String(error));
     } finally { cameraSwitchBusyRef.current = false; }
-  }, [replaceMediaTrack, videoConstraints]);
-
+  }, [replaceMediaTrack, videoConstraints, sendSignal]);
   const toggleSpeaker = useCallback(() => setSpeakerEnabled((enabled) => !enabled), []);
   const toggleCamera = useCallback(async () => {
-    if (callRef.current.status === 'idle') return;
+    if (callRef.current.status === 'idle' || cameraSwitchBusyRef.current || cameraToggleBusyRef.current || screenStartBusy.current) return;
     const current = localStreamRef.current;
     if (!current) return;
+    cameraToggleBusyRef.current = true;
+    try {
     const publishVideoState = (camera: boolean) => {
       const callId = callRef.current.callId;
       const targetPeer = callRef.current.peerId || callPeerIdRef.current;
@@ -762,6 +787,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         await cameraVideoSenderRef.current.replaceTrack(null).catch(() => undefined);
       }
       setLocalStream(new MediaStream(current.getTracks()));
+      cameraEnabledRef.current = false;
       setCameraEnabled(false);
       setCameraError('');
       publishVideoState(false);
@@ -813,6 +839,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       if (track.readyState !== 'live') throw new Error('call.cameraDisconnected');
       watchCameraTrack(track, current);
+      const actualFacing = track.getSettings().facingMode;
+      if (actualFacing === 'user' || actualFacing === 'environment') { cameraFacingRef.current = actualFacing; setCameraFacing(actualFacing); }
+      cameraEnabledRef.current = true;
       setCameraEnabled(true);
       setCameraError('');
       publishVideoState(true);
@@ -827,11 +856,13 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       setCameraError(error instanceof Error ? error.message : String(error));
     }
+    } finally { cameraToggleBusyRef.current = false; }
   }, [cameraEnabled, refreshDevices, sendSignal, videoConstraints, watchCameraTrack]);
 
   const stopScreenShare = useCallback(async () => {
     const screenStream = screenStreamRef.current;
     if (!screenStream) return;
+    const activeConnection = peerConnectionRef.current;
     if (screenStatsTimerRef.current !== null) window.clearInterval(screenStatsTimerRef.current);
     screenStatsTimerRef.current = null;
     screenStatsPreviousRef.current = null;
@@ -842,7 +873,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
     const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
     if (videoSender) {
-      await videoSender.replaceTrack(cameraEnabledRef.current ? cameraTrack : null);
+      await videoSender.replaceTrack(cameraEnabledRef.current ? cameraTrack : null).catch(() => undefined);
+      if (peerConnectionRef.current !== activeConnection) return;
       const previous = screenSenderParametersRef.current;
       if (previous) {
         try { await videoSender.setParameters(previous); } catch (error) { console.warn('OpenCord could not restore video sender parameters.', error); }
@@ -879,7 +911,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (callRef.current.status !== 'connected') {
       throw new Error('Демонстрация экрана доступна во время активного звонка.');
     }
-    if (screenStartBusy.current || screenStreamRef.current) return;
+    if (screenStartBusy.current || cameraSwitchBusyRef.current || cameraToggleBusyRef.current || screenStreamRef.current) return;
     const androidNative = Boolean(window.OpenCordScreen);
     if (!androidNative && !navigator.mediaDevices?.getDisplayMedia) { throw new Error('call.shareUnavailable'); }
     const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
@@ -889,6 +921,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     // the screen picker closes and the remote side receives silence.
     screenStartBusy.current = true;
     const callIdAtStart = callRef.current.callId;
+    const activeConnection = peerConnectionRef.current;
+    const stillCurrent = () => peerConnectionRef.current === activeConnection && Boolean(activeConnection) && callRef.current.callId === callIdAtStart && callRef.current.status === 'connected';
     const preparedAudioContext = !androidNative && screenAudioEnabled ? new AudioContext() : null;
     if (preparedAudioContext) {
       try {
@@ -920,7 +954,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         nativeScreenRef.current = capture;
         displayStream = capture.stream;
       } else displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
-      if (callRef.current.callId !== callIdAtStart || callRef.current.status !== 'connected') {
+      if (!stillCurrent()) {
         displayStream.getTracks().forEach(track => track.stop());
         throw new Error('call.shareUnavailable');
       }
@@ -932,7 +966,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       throw error;
     }
     const displayTrack = displayStream.getVideoTracks()[0];
-    if (!displayTrack) {
+    if (!displayTrack || displayTrack.readyState !== 'live') {
       displayStream.getTracks().forEach((track) => track.stop());
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
       nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
@@ -940,7 +974,11 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       screenStartBusy.current = false;
       throw new Error('Не удалось получить видеопоток экрана.');
     }
+    let displayRevoked = false;
+    displayTrack.onended = () => { displayRevoked = true; if (screenStreamRef.current === displayStream && !screenStartBusy.current) void stopScreenShare(); };
+    const assertLiveCapture = () => { if (!stillCurrent() || displayRevoked || displayTrack.readyState !== 'live') throw new Error('call.shareUnavailable'); };
     try {
+      assertLiveCapture();
       if (preparedAudioContext) screenAudioContextRef.current = preparedAudioContext;
       // Detail mode keeps small text and window borders sharp.  Motion mode
       // favours smooth camera-like movement and makes desktop text blurry.
@@ -963,7 +1001,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       // sending bitrate to the available network capacity.
       (senderParameters as RTCRtpSendParameters & { degradationPreference?: 'maintain-framerate' | 'maintain-resolution' | 'balanced' }).degradationPreference = 'maintain-resolution';
       await videoSender.setParameters(senderParameters);
+      assertLiveCapture();
       await videoSender.replaceTrack(displayTrack);
+      assertLiveCapture();
       screenStreamRef.current = displayStream;
       setScreenQualityLabel(initialTier.label);
       const displayAudioTrack = displayStream.getAudioTracks()[0];
@@ -995,7 +1035,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
           ? 'Windows не предоставила звук для выбранного источника. В окне выбора экрана включите «Поделиться системным звуком» или выберите весь экран.'
           : '');
       }
-      displayTrack.onended = () => { void stopScreenShare(); };
+      assertLiveCapture();
       setScreenSharing(true);
       const sharePeer = callRef.current.peerId || callPeerIdRef.current;
       if (callRef.current.callId && sharePeer) {
@@ -1119,6 +1159,12 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         }).catch((error) => console.debug('OpenCord screen-share stats unavailable.', error));
       }, 2000);
     } catch (error) {
+      displayTrack.onended = null;
+      if (!stillCurrent()) {
+        displayStream.getTracks().forEach(track => track.stop());
+        if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+        throw error;
+      }
       const previous = screenSenderParametersRef.current;
       if (previous) {
         try { await videoSender.setParameters(previous); } catch (restoreError) { console.warn('OpenCord could not roll back screen-share sender parameters.', restoreError); }
@@ -1143,7 +1189,10 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         void localVideoRef.current.play().catch(() => undefined);
       }
       throw error;
-    } finally { screenStartBusy.current = false; }
+    } finally {
+      screenStartBusy.current = false;
+      if (displayRevoked && screenStreamRef.current === displayStream) void stopScreenShare();
+    }
   }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, sendSignal]);
 
 

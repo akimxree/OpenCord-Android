@@ -12,6 +12,7 @@ const DESKTOP_URL = BASE_URL + '?platform=desktop';
 const CHROME_PATH = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
 function mockTauri({ self, peer }) {
+  window.__OPEN_CORD_TEST_P2P__=true;
   const callbacks = new Map();
   const events = new Map();
   let nextId = 1;

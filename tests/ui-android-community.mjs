@@ -7,6 +7,7 @@ const PAGE_URL = (process.env.OPENCORD_URL || 'http://127.0.0.1:1420/') + '?plat
 const CHROME_PATH = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 
 function mockTauri() {
+  window.__OPEN_CORD_TEST_P2P__=true;
   const callbacks = new Map();
   let nextId = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };

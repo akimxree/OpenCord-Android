@@ -8,7 +8,7 @@ const output=process.env.OPENCORD_053_SCREENSHOTS;
 if(output)await mkdir(output,{recursive:true});
 const browser=await chromium.launch({executablePath,headless:true,args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
 const ua='Mozilla/5.0 (Linux; Android 15; CPH2645) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/145.0.0.0 Mobile Safari/537.36';
-const closeCommunity=async page=>{await page.locator('.p2p-header-actions button').last().tap();await page.locator('.p2p-overlay').waitFor({state:'hidden'});await page.locator('.conversation-card').first().waitFor();};
+const closeCommunity=async page=>{if(await page.getByTestId('p2p-room-list').isVisible())await page.getByTestId('p2p-room-list').tap();await page.getByTestId('p2p-back-chat').tap();await page.locator('.p2p-overlay').waitFor({state:'hidden'});await page.locator('.conversation-card').first().waitFor();};
 const openCommunity=async(page,locale)=>{await page.locator('.android-appbar-button').first().tap();await page.getByRole('button',{name:locale==='ru'?'Сообщества':'Communities',exact:true}).or(page.getByRole('button',{name:'Сообщества',exact:true})).first().tap();await page.getByTestId('p2p-overlay').waitFor();await page.waitForTimeout(300);};
 let checks=0;
 function pass(condition,label){assert.ok(condition,label);checks++;console.log('PASS '+label);}
@@ -80,7 +80,7 @@ async function assertPannedViewport(page,key,w,h,locale){
  await page.locator('.rail-profile').tap();await page.locator('.oc-dialog--account').waitFor();
  await check('account-modal','.oc-modal-backdrop');await page.locator('.oc-dialog__close').tap();
  await openCommunity(page,locale);await check('community','.p2p-panel',true);
- await page.locator('.p2p-home input').first().fill('Panned visible viewport test');
+ if(await page.getByTestId('p2p-room-list').isVisible())await page.getByTestId('p2p-room-list').tap();await page.locator('.p2p-home input').first().fill('Panned visible viewport test');
  await page.getByTestId('p2p-create').tap();await page.getByTestId('p2p-tab-members').waitFor();
  await check('community-room','.p2p-panel',true);
  const room=page.locator('.p2p-room');
@@ -100,6 +100,7 @@ async function assertPannedViewport(page,key,w,h,locale){
  await page.waitForTimeout(100);await shell(page,key+'-restored-unpanned');
 }
 function mockTauri(locale){
+  window.__OPEN_CORD_TEST_P2P__=true;
   localStorage.setItem('opencord.locale',locale);
   const self={id:'self-052',username:'tester',displayName:'Тестовый аккаунт',status:'online'};
   const peer={id:'peer-052',username:'contact',displayName:'Длинное имя тестового собеседника',status:'online'};
@@ -170,7 +171,7 @@ try{
   await page.waitForFunction(()=>window.calls.some(c=>c.cmd==='call_signal'&&c.args.signalType==='invite'));
   await page.locator('.android-back').tap();await openCommunity(page,locale);await page.locator('.active-call-banner').waitFor();
   await shell(page,key+'-community-active-call',{community:true,banner:true});
-  await page.locator('.p2p-home input').first().focus();await page.setViewportSize({width:w,height:Math.round(h*.58)});await page.waitForTimeout(350);
+  if(await page.getByTestId('p2p-room-list').isVisible())await page.getByTestId('p2p-room-list').tap();await page.locator('.p2p-home input').first().focus();await page.setViewportSize({width:w,height:Math.round(h*.58)});await page.waitForTimeout(350);
   await shell(page,key+'-community-active-call-keyboard',{community:true,banner:true});
   await closeCommunity(page);await shell(page,key+'-community-active-call-back');
   pass(errors.length===0,key+' no page exceptions: '+errors.join('; '));await page.close();

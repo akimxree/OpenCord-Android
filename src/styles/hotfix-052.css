@@ -36,8 +36,17 @@
 .oc-runtime--android .stream-message{position:relative;touch-action:pan-y;overflow:visible;}
 .oc-runtime--android .stream-message>.stream-message-body{transform:translateX(var(--reply-swipe,0px))!important;transition:transform 200ms cubic-bezier(.2,.8,.25,1.08);will-change:auto;}
 .oc-runtime--android .stream-message.reply-swipe-dragging>.stream-message-body{transition:none!important;will-change:transform;}
+/* The old call CSS also translated the row when reduced motion disables
+   its entrance animation. Keep the avatar and row anchored in all modes. */
+.oc-runtime--android .stream-message.reply-swipe-dragging{transform:none!important;}
 .reply-swipe-indicator{display:none;}
-.oc-runtime--android .reply-swipe-indicator{display:grid;place-items:center;position:absolute;left:2px;top:50%;width:32px;height:32px;border-radius:50%;background:#2B211B;color:#FF9360;border:1px solid rgba(255,147,96,.28);pointer-events:none;opacity:var(--reply-progress,0);transform:translateY(-50%) scale(calc(.78 + var(--reply-progress,0)*.22));transition:opacity 180ms ease,transform 180ms ease;}
+/* The avatar stays anchored while the bubble moves. Place the feedback in
+   the gap created by the drag, rather than over the avatar (or own bubble).
+   Reveal it only after the 32px badge has clearance; hide it immediately
+   on release/cancel so the returning bubble never sweeps underneath it. */
+.oc-runtime--android .reply-swipe-indicator{display:grid;place-items:center;position:absolute;left:40px;top:50%;width:32px;height:32px;border-radius:50%;background:#2B211B;color:#FF9360;border:1px solid rgba(255,147,96,.28);pointer-events:none;opacity:0;transform:translateY(-50%) scale(calc(.78 + var(--reply-progress,0)*.22));transition:none;}
+.oc-runtime--android .stream-message--mine .reply-swipe-indicator{left:4px;}
+.oc-runtime--android .stream-message.reply-swipe-dragging .reply-swipe-indicator{opacity:clamp(0,calc((var(--reply-progress,0) - .84)*6.25),1);}
 .oc-runtime--android .stream-message.reply-swipe-dragging .reply-swipe-indicator{transition:none!important;}
 .oc-runtime--android .stream-message.reply-swipe-ready .reply-swipe-indicator{background:#FF6B25;color:#111;box-shadow:0 0 0 3px rgba(255,107,37,.22);}
 .oc-runtime--android .stream-message.reply-swipe-ready .stream-bubble{outline:1px solid #FF9360;}

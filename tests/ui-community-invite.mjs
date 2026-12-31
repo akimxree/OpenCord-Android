@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 const url=process.env.OPENCORD_URL||'http://127.0.0.1:1420/';
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--disable-features=WebRtcHideLocalIpsWithMdns']});
 const hostUser={id:'host-community',username:'host',displayName:'Host',status:'online'},guestUser={id:'guest-community',username:'guest',displayName:'Guest',status:'online'};
-const receipts=[],messages=[],sent=[];
+const receipts=[],messages=[],sent=[],wire=[];
 const pages=new Map();
 const conv='direct-host-guest';
 function fixture({self,peer}){
@@ -34,7 +34,7 @@ async function account(self,peer){
  await page.exposeFunction('mockMessages',()=>messages);
  await page.exposeFunction('mockSend',async({accountId,control})=>{
    assert.equal(accountId,self.id);assert.equal(control.senderId,self.id);assert.equal(control.targetId,peer.id);
-   sent.push(control.kind);
+   sent.push(control.kind);wire.push(control);
    const id='receipt-'+sent.length,createdAt=new Date().toISOString();
    const receipt={conversationId:conv,messageId:id,senderId:self.id,createdAt,control};
    const message={id,senderId:self.id,content:control.kind==='invite'?'[Community invitation]':'[Community connection control]',createdAt,communityControl:control,reactions:[],receipts:[]};
@@ -88,10 +88,30 @@ try{
  await guest.getByTestId('p2p-open-saved').click();
  await host.getByTestId('p2p-participant').filter({hasText:'Guest'}).waitFor({timeout:30000});
  console.log('PASS guest reconnects automatically with stored verified membership');
+ // An authenticated DM control alone is insufficient: this one has no
+ // signature by the saved owner key. It must not delete the live room.
+ const room=wire.find(c=>c.kind==='invite').roomId;
+ const forgedDeletion={v:1,kind:'delete',roomId:room,senderId:hostUser.id,targetId:guestUser.id,exchangeId:'a'.repeat(24),expiresAt:Date.now()+300000,code:'ocp2p1:'+'A'.repeat(86)};
+ const forgedReceipt={conversationId:conv,messageId:'bad-delete',senderId:hostUser.id,createdAt:new Date().toISOString(),control:forgedDeletion};
+ receipts.push(forgedReceipt);
+ await guest.evaluate(({message,conv})=>window.__testEmit('message-created',{event:'message.created',conversationId:conv,message}),{message:{id:forgedReceipt.messageId,senderId:hostUser.id,createdAt:forgedReceipt.createdAt,content:'[Community deletion notice]',communityControl:forgedDeletion},conv});
+ await guest.waitForTimeout(600);
+ assert.equal(await guest.getByTestId('p2p-tab-members').isVisible(),true);
+ assert.equal(await guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:guest-community')).length),1);
+ console.log('PASS invalid owner deletion signature cannot remove a saved community');
+ // Simulate an offline installation: same browser storage, no app code or
+ // WebRTC channel. The native fixture delivers the persisted DM receipt
+ // only when the guest page returns.
+ await guest.goto('about:blank');
  await host.getByTestId('p2p-delete-active').click();
  await host.getByTestId('p2p-confirm-delete').click();
- await host.locator('.p2p-home').waitFor({timeout:10000});
+ await host.locator('.p2p-home').waitFor({timeout:15000});
  assert.equal(await host.getByTestId('p2p-saved-room').count(),0);
- await guest.locator('.p2p-home').waitFor({timeout:20000});assert.equal(await guest.getByTestId('p2p-saved-room').count(),0);
- console.log('PASS explicit owner deletion removes registry for connected members');
+ assert.equal(sent.at(-1),'delete');assert.equal(wire.at(-1).targetId,guestUser.id);
+ assert.equal(wire.at(-1).roomId,room);assert.match(wire.at(-1).code,/^ocp2p1:[A-Za-z0-9_-]{86}$/);
+ await guest.goto(url);await guest.locator('.conversation-card').first().waitFor();await openCommunity(guest);
+ await guest.getByText('The owner deleted the community.',{exact:true}).waitFor({timeout:20000});
+ assert.equal(await guest.getByTestId('p2p-saved-room').count(),0);
+ assert.equal(await guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:guest-community')).length),0);
+ console.log('PASS explicit signed owner deletion removes offline guest registry after authenticated receipt delivery');
 }finally{await browser.close();}

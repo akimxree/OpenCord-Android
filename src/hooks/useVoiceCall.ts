@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { readAndroidAudioRouteState, type AndroidAudioRoute, type AndroidActualAudioRoute } from '../features/call-chat/androidAudio';
+import { prepareDirectAndroidAudio, configureDirectAndroidAudio, isAndroidDirectAudioActive, releaseDirectAndroidAudio, readAndroidAudioRouteState, type AndroidAudioRoute, type AndroidActualAudioRoute } from '../features/call-chat/androidAudio';
 import { captureAndroidScreen, ANDROID_SCREEN_FPS } from '../features/call-chat/androidScreen';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
@@ -310,7 +310,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     screenStreamRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
-    try { window.OpenCordAudio?.release(); } catch { /* native window may be closing */ }
+    try { releaseDirectAndroidAudio(); } catch { /* native window may be closing */ }
     remoteCandidatesRef.current = [];
     remoteVideoStopGuardRef.current = null;
     setRemoteStream(null);
@@ -397,7 +397,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     if (localStreamRef.current) return localStreamRef.current;
     if (mediaAcquisitionRef.current?.attempt === attempt) return mediaAcquisitionRef.current.promise;
     const promise = (async () => {
-      try { if (window.OpenCordAudio?.prepare && !window.OpenCordAudio.prepare()) setAndroidRouteError('call.routeUnavailable'); } catch { setAndroidRouteError('call.routeUnavailable'); }
+      try { if (!prepareDirectAndroidAudio()) setAndroidRouteError('call.routeUnavailable'); } catch { setAndroidRouteError('call.routeUnavailable'); }
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('WebRTC или доступ к устройствам недоступен в текущем WebView.');
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: audioConstraints(),
@@ -842,7 +842,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
   }, [syncAndroidAudioRoute]);
 
   const selectAndroidAudioRoute = useCallback((route: AndroidAudioRoute) => {
-    if (!window.OpenCordAudio) { setAndroidRouteError('call.routeUnavailable'); return; }
+    if (!window.OpenCordAudio || !isAndroidDirectAudioActive()) { setAndroidRouteError('call.routeUnavailable'); return; }
     try {
       const accepted = window.OpenCordAudio.select(route);
       if (!syncAndroidAudioRoute() && accepted) { setAndroidAudioRoute(route); setAndroidRouteError(''); }
@@ -854,12 +854,12 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     const bridge = window.OpenCordAudio;
     if (!bridge) return;
     if (call.status === 'idle' || call.status === 'error') {
-      try { bridge.release(); } catch { /* native window may be closing */ }
+      try { releaseDirectAndroidAudio(); } catch { /* native window may be closing */ }
       return;
     }
     const audioOnly = !cameraEnabled && !remoteHasVideo && !screenSharing && !remoteVisualIntent && !visualMediaPending;
     try {
-      bridge.configure?.(call.status === 'connected', audioOnly);
+      configureDirectAndroidAudio(call.status === 'connected', audioOnly);
       syncAndroidAudioRoute();
     } catch { setAndroidRouteError('call.routeUnavailable'); }
   }, [call.status, cameraEnabled, remoteHasVideo, screenSharing, remoteVisualIntent, visualMediaPending, syncAndroidAudioRoute]);

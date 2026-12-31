@@ -126,7 +126,7 @@ internal class CallAudioRouting(
       if (route == "auto") { audio.clearCommunicationDevice(); return true }
       val available = audio.availableCommunicationDevices
       val target = when (route) {
-        "speaker" -> available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        "speaker" -> available.firstOrNull { category(it.type) == "speaker" }
         "earpiece" -> available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
         "headset" -> available.filter { category(it.type) == "headset" }.minByOrNull {
           when (it.type) {
@@ -235,8 +235,25 @@ internal class CallAudioRouting(
     }
   }
 
+  @Suppress("DEPRECATION")
+  private fun availableRoutes(): Set<String> = runCatching {
+    val routes = linkedSetOf("auto")
+    if (Build.VERSION.SDK_INT >= 31) {
+      for (device in audio.availableCommunicationDevices) {
+        val route = category(device.type)
+        if (route != "unknown") routes.add(route)
+      }
+    } else {
+      val devices = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+      val wired = devices.any { isWired(it.type) }
+      if (devices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }) routes.add("speaker")
+      if (!wired && devices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }) routes.add("earpiece")
+      if (wired || devices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }) routes.add("headset")
+    }
+    routes
+  }.getOrDefault(linkedSetOf("auto"))
   @Synchronized fun state(): String =
-    """{"selected":"${policy.selected}","actual":"${policy.actual}","pending":${policy.pending},"error":${policy.error},"proximity":${proximity?.isHeld == true}}"""
+    """{"selected":"${policy.selected}","actual":"${policy.actual}","pending":${policy.pending},"error":${policy.error},"proximity":${proximity?.isHeld == true},"available":[${availableRoutes().joinToString(",") { "\"$it\"" }}]}"""
 
   @Suppress("DEPRECATION")
   @Synchronized fun release() {

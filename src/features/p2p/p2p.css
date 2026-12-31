@@ -305,3 +305,4 @@ html.oc-compact-viewport .oc-runtime--android .p2p-panel {
 .oc-runtime--android .p2p-room-footer{padding-block:3px}
 .oc-runtime--android .p2p-room-footer .p2p-ghost{max-width:65%;min-height:44px}
 html.oc-compact-viewport .oc-runtime--android .p2p-room-footer{display:none}
+.p2p-audio-output{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:center;gap:6px 10px;min-width:0}.p2p-audio-output small{grid-column:1/-1;color:var(--oc-text-muted,#9b9ba8);font-size:11px;overflow-wrap:anywhere}.p2p-audio-output select{min-width:0;max-width:100%}.oc-runtime--android .p2p-audio-output select{font-size:14px;min-height:44px}

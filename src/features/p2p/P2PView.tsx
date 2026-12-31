@@ -4,6 +4,7 @@ import { loadIdentity, type P2PIdentity } from './crypto';
 import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
+import { ANDROID_AUDIO_OWNER_EVENT, isAndroidDirectAudioActive, readAndroidAudioRouteState, type AndroidAudioRoute } from '../call-chat/androidAudio';
 import { getLocale, useLocale } from '../../localization';
 import { loadRooms, saveRooms } from './communityStore';
 import { validReceipt, makeControl, makeDeletionControl, verifyDeletionControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
@@ -93,6 +94,17 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [media, setMedia] = useState<MediaSnapshot | null>(null);
+  const [route, setRoute] = useState(readAndroidAudioRouteState);
+  const [directAudio, setDirectAudio] = useState(isAndroidDirectAudioActive);
+  const [routeRejected, setRouteRejected] = useState(false);
+  useEffect(() => {
+    const refresh = () => { setRoute(readAndroidAudioRouteState()); setDirectAudio(isAndroidDirectAudioActive()); };
+    window.addEventListener('opencord-audio-route', refresh);
+    window.addEventListener(ANDROID_AUDIO_OWNER_EVENT, refresh);
+    refresh();
+    return () => { window.removeEventListener('opencord-audio-route', refresh); window.removeEventListener(ANDROID_AUDIO_OWNER_EVENT, refresh); };
+  }, []);
+  useEffect(() => { if (!media?.inVoice) setRouteRejected(false); }, [media?.inVoice]);
   const [newRoleName, setNewRoleName] = useState('');
   const [newRolePerms, setNewRolePerms] = useState<P2PPermission[]>(['chat', 'speak']);
   const [tab, setTab] = useState<RoomTab>('members');
@@ -211,7 +223,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   function events(scope:number,epoch:number):SessionEvents {
     const live=()=>scope===scopeRef.current&&epoch===sessionEpoch.current&&activeAccount.current===accountId;
     return {
-      onStatus: (text) => {if(live()){setStatus(text);setConnected(sessionRef.current?.isConnected()??false);}},
+      onStatus: (text) => {if(live()){setStatus(text);const online=sessionRef.current?.isConnected()??false;setConnected(online);if(!online)mediaRef.current?.leaveVoice();}},
       onMessage: (entry) => {if(live())setMessages(current=>current.some(item=>item.id===entry.id)?current:[...current,entry].slice(-P2P_LIMITS.maxHistory));},
       onRoster: (members,roles) => {
         if(!live())return;
@@ -664,7 +676,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
         ) : (
           <div className="p2p-voice-actions">
             <button type="button" className={'p2p-ghost'+(sharing?' is-sharing':'')} data-testid="p2p-screen-toggle" disabled={!media?.screenPending&&!sharing&&(!canScreen||!connected)} onClick={() => void toggleScreen()}>{media?.screenPending?tr("Отменить запрос","Cancel request"):sharing?tr("Остановить показ","Stop sharing"):tr("Показать экран","Share screen")}</button>
-            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={!media?.voicePending&&(!canSpeak||!connected)} onClick={() => void toggleVoice()}>{media?.voicePending?tr("Отменить запрос","Cancel request"):tr("Войти в голос","Join voice")}</button>
+            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={!media?.voicePending&&(!canSpeak||!connected||directAudio)} title={directAudio?tr("Личный звонок активен","Direct call is active"):undefined} onClick={() => void toggleVoice()}>{media?.voicePending?tr("Отменить запрос","Cancel request"):tr("Войти в голос","Join voice")}</button>
           </div>
         )}
       </div>
@@ -684,6 +696,16 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
             })}
           </div>
           {remoteStreams}
+          {window.OpenCordAudio && <div className="p2p-field p2p-audio-output">
+            <label htmlFor="p2p-audio-output">{tr('Вывод звука','Audio output')}</label>
+            <select id="p2p-audio-output" data-testid="p2p-audio-output" value={route?.selected ?? 'auto'} disabled={directAudio || !route} onChange={event => {
+              const ok = mediaRef.current?.selectAudioRoute(event.target.value as AndroidAudioRoute) ?? false;
+              setRouteRejected(!ok);setRoute(readAndroidAudioRouteState());
+            }}>
+              {(route?.available ?? ['auto']).map(value => <option key={value} value={value}>{value==='auto'?tr('Автоматически','Automatic'):value==='speaker'?tr('Динамик','Speaker'):value==='earpiece'?tr('Разговорный динамик','Earpiece'):tr('Гарнитура (Bluetooth / проводная)','Headset (Bluetooth / wired)')}</option>)}
+            </select>
+            <small data-testid="p2p-audio-output-status" aria-live="polite">{directAudio?tr('Звук сообщества приостановлен на время личного звонка.','Community audio paused during direct call.'):routeRejected||route?.error?tr('Выбранный выход недоступен.','Selected output unavailable.'):route?.pending?tr('Переключение…','Switching…'):route?.actual==='speaker'?tr('Активен: динамик','Active: speaker'):route?.actual==='earpiece'?tr('Активен: разговорный динамик','Active: earpiece'):route?.actual==='headset'?tr('Активна: гарнитура','Active: headset'):tr('Выход не подтверждён','Output not confirmed')}</small>
+          </div>}
           <div className="p2p-voice-controls">
             <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-mic-toggle" onClick={toggleMic}>{media?.micMuted ? tr("Включить микрофон","Unmute mic") : tr("Микрофон","Microphone")}</button>
             <button type="button" className={'p2p-ghost p2p-btn-sm' + (sharing ? ' is-sharing' : '')} data-testid="p2p-screen-toggle" disabled={!media?.screenPending&&!sharing&&(!canScreen||!connected)} onClick={() => void toggleScreen()}>{media?.screenPending?tr("Отменить запрос","Cancel request"):sharing?tr("Остановить показ","Stop sharing"):tr("Показать экран","Share screen")}</button>

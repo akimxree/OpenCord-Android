@@ -4,6 +4,7 @@
 // sides may add or remove tracks at any time.
 import type { P2PIdentity } from './crypto';
 import { captureAndroidScreen } from '../call-chat/androidScreen';
+import { ANDROID_AUDIO_OWNER_EVENT, isAndroidDirectAudioActive, prepareCommunityAndroidAudio, connectCommunityAndroidAudio, releaseCommunityAndroidAudio, selectCommunityAndroidAudio, type AndroidAudioRoute } from '../call-chat/androidAudio';
 
 export type MediaPeer = { pub: string; state: RTCPeerConnectionState; streams: MediaStream[] };
 export type MediaMember={pub:string;inVoice:boolean;sharing:boolean;muted?:boolean;canSpeak:boolean;canScreen:boolean};
@@ -48,11 +49,15 @@ export class P2PMedia {
   private closed = false;
   private voiceAttempt=0;private screenAttempt=0;private voicePending=false;private screenPending=false;
 
+  private onAudioOwner = () => { if(this.voicePending&&isAndroidDirectAudioActive()){this.leaveVoice();return;}this.updateMic(); this.emit(); };
+  private updateMic(): void { if (this.micStream) for (const track of this.micStream.getAudioTracks()) track.enabled = !this.micMuted && !isAndroidDirectAudioActive(); }
+  selectAudioRoute(route: AndroidAudioRoute): boolean { return selectCommunityAndroidAudio(this, route); }
   constructor(deps: MediaDeps) {
     this.identity = deps.identity;
     this.send = deps.send;
     this.onChange = deps.onChange;
     this.onError = deps.onError;this.onScreenEnded=deps.onScreenEnded;
+    if (window.OpenCordAudio) window.addEventListener(ANDROID_AUDIO_OWNER_EVENT, this.onAudioOwner);
   }
 
   snapshot(): MediaSnapshot {
@@ -62,7 +67,7 @@ export class P2PMedia {
       // roster in this application before rendering or playing remote tracks.
       const member=this.members.get(peer.pub);
       const streams=peer.streams.flatMap(stream=>{
-        const allowed=stream.getTracks().filter(track=>track.readyState==='live'&&!!member&&!member.muted&&(track.kind==='audio'?!!this.micStream&&member.canSpeak&&member.inVoice:member.canScreen&&member.sharing));
+        const allowed=stream.getTracks().filter(track=>track.readyState==='live'&&!!member&&!member.muted&&(track.kind==='audio'?!!this.micStream&&!isAndroidDirectAudioActive()&&member.canSpeak&&member.inVoice:member.canScreen&&member.sharing));
         if(!allowed.length)return [];
         return [allowed.length===stream.getTracks().length?stream:new MediaStream(allowed)];
       });
@@ -241,21 +246,22 @@ export class P2PMedia {
   async joinVoice(): Promise<void> {
     if (this.closed) throw new Error('Комната закрыта.');
     if (this.micStream||this.voicePending) return;
+    if (isAndroidDirectAudioActive()) throw new Error('A direct call is active.');
     if(!this.canCapture('voice'))throw new Error('Community role does not permit voice.');
     const devices = navigator.mediaDevices;
     if (!devices || typeof devices.getUserMedia !== 'function') throw new Error('Микрофон недоступен на этом устройстве.');
-    const attempt=++this.voiceAttempt;this.voicePending=true;this.emit();
+    const attempt=++this.voiceAttempt;this.voicePending=true;prepareCommunityAndroidAudio(this);this.emit();
     let stream: MediaStream;
     try {
       stream = await devices.getUserMedia({ audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true } }, video: false });
     } catch {
       if(this.closed||attempt!==this.voiceAttempt)return;
-      this.voicePending=false;this.emit();throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
+      this.voicePending=false;releaseCommunityAndroidAudio(this);this.emit();throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
     }
-    if(attempt===this.voiceAttempt){this.voicePending=false;this.emit();}
-    if (this.closed || attempt!==this.voiceAttempt || !this.canCapture('voice')) { for (const track of stream.getTracks()) track.stop(); return; }
+    if(attempt===this.voiceAttempt)this.voicePending=false;
+    if (this.closed || attempt!==this.voiceAttempt || !this.canCapture('voice')) { for (const track of stream.getTracks()) track.stop(); if(attempt===this.voiceAttempt)releaseCommunityAndroidAudio(this); return; }
     this.micStream = stream;
-    this.micMuted = false;
+    this.micMuted = false; this.updateMic(); connectCommunityAndroidAudio(this);
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
       if (!member.inVoice && !member.sharing && !this.screenStream) continue;
@@ -279,17 +285,18 @@ export class P2PMedia {
   leaveVoice(): void {
     this.voiceAttempt++;this.voicePending=false;
     const stream = this.micStream;
-    if (!stream) {this.emit();return;}
+    if (!stream) {releaseCommunityAndroidAudio(this);this.emit();return;}
     this.micStream = null;
     this.removeLocalTrack(stream);
     for (const track of stream.getTracks()) track.stop();
+    releaseCommunityAndroidAudio(this);
     if (!this.screenStream) for(const [pub,member] of this.members)if(!member.sharing)this.closePeer(pub);
     this.emit();
   }
 
   setMicMuted(muted: boolean): void {
     this.micMuted = muted;
-    if (this.micStream) for (const track of this.micStream.getAudioTracks()) track.enabled = !muted;
+    this.updateMic();
     this.emit();
   }
 
@@ -377,7 +384,7 @@ export class P2PMedia {
     this.emit();
   }
   dispose(): void {
-    this.closed=true;
+    this.closed=true;window.removeEventListener(ANDROID_AUDIO_OWNER_EVENT, this.onAudioOwner);
     this.leaveVoice();this.stopScreen();
     for(const pub of [...this.peers.keys()])this.closePeer(pub);
     this.members.clear();this.earlyCandidates.clear();

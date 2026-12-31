@@ -32,6 +32,7 @@ internal class CallAudioRouting(
   private var verifyUntil = 0L
   private var published = ""
   private var generation = 0L
+  private var disposed = false
 
   private val devices = object : AudioDeviceCallback() {
     override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { refresh() }
@@ -56,6 +57,7 @@ internal class CallAudioRouting(
 
   @Suppress("DEPRECATION")
   @Synchronized fun prepare(): Boolean {
+    if (disposed) return false
     if (policy.prepared) return true
     try {
       // Never compete with a real cellular call. Android mode is global and
@@ -89,7 +91,7 @@ internal class CallAudioRouting(
   }
 
   @Synchronized fun configure(connected: Boolean, audioOnly: Boolean) {
-    if (!policy.prepared) return
+    if (disposed || !policy.prepared) return
     val becomingConnected = connected && !policy.connected
     policy.configure(connected, audioOnly)
     if (becomingConnected) {
@@ -100,7 +102,7 @@ internal class CallAudioRouting(
   }
 
   @Synchronized fun select(route: String): Boolean {
-    if (!policy.prepared || route !in CallAudioRouteState.selectable) return false
+    if (disposed || !policy.prepared || route !in CallAudioRouteState.selectable) return false
     val accepted = runCatching {
       if (audio.mode == AudioManager.MODE_IN_CALL) false
       else {
@@ -259,7 +261,8 @@ internal class CallAudioRouting(
     runCatching {
       // Do not change a cellular call's mode. Releasing our client mode is
       // safe even if another application's communication route takes over.
-      if (audio.mode == AudioManager.MODE_IN_COMMUNICATION) audio.mode = AudioManager.MODE_NORMAL
+      // MODE_NORMAL releases this client request; it does not take telephony mode.
+      audio.mode = AudioManager.MODE_NORMAL
     }
     main.post {
       synchronized(this) {
@@ -267,5 +270,10 @@ internal class CallAudioRouting(
       }
     }
     publish()
+  }
+
+  @Synchronized fun dispose() {
+    disposed = true
+    release()
   }
 }

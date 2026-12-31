@@ -117,6 +117,11 @@ class MainActivity : TauriActivity() {
   private var pendingCaptureId: String? = null
   @Volatile private var ownedCaptureId: String? = null
   @Volatile private var captureBridgeClosed = false
+  private val mediaBridgeLock = Any()
+  private var mediaBridgeGeneration = 0L
+  private fun <T> withMediaBridge(generation: Long, fallback: T, action: () -> T): T = synchronized(mediaBridgeLock) {
+    if (captureBridgeClosed || mediaBridgeGeneration != generation) fallback else action()
+  }
   private val screenWakePending = java.util.concurrent.atomic.AtomicBoolean(false)
   private val screenWakeDirty = java.util.concurrent.atomic.AtomicBoolean(false)
   private val screenWakeHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -217,16 +222,20 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private class ScreenCaptureBridge(private val activity: MainActivity) {
-    @JavascriptInterface fun request(id: String): Boolean {
-      if (activity.captureBridgeClosed || !ScreenCaptureService.begin(id)) return false
+  private class ScreenCaptureBridge(private val activity: MainActivity, private val generation: Long) {
+    @JavascriptInterface fun request(id: String): Boolean = activity.withMediaBridge(generation, false) {
+      if (!ScreenCaptureService.begin(id)) return@withMediaBridge false
       activity.ownedCaptureId = id
-      activity.runOnUiThread { activity.requestCapture(id) }
-      return true
+      activity.runOnUiThread {
+        activity.withMediaBridge(generation, Unit) { activity.requestCapture(id) }
+      }
+      true
     }
-    @JavascriptInterface fun status(id: String): String = ScreenCaptureService.status(id)
-    @JavascriptInterface fun takeFrame(id: String): String = ScreenCaptureService.takeFrame(id)
-    @JavascriptInterface fun stop(id: String) { activity.runOnUiThread { activity.stopCapture(id) } }
+    @JavascriptInterface fun status(id: String): String = activity.withMediaBridge(generation, "idle") { ScreenCaptureService.status(id) }
+    @JavascriptInterface fun takeFrame(id: String): String = activity.withMediaBridge(generation, "") { ScreenCaptureService.takeFrame(id) }
+    @JavascriptInterface fun stop(id: String) {
+      activity.runOnUiThread { activity.withMediaBridge(generation, Unit) { activity.stopCapture(id) } }
+    }
   }
 
   private val callAudio by lazy {
@@ -237,12 +246,12 @@ class MainActivity : TauriActivity() {
     }
   }
 
-  private class AudioRouteBridge(private val activity: MainActivity) {
-    @JavascriptInterface fun prepare(): Boolean = activity.callAudio.prepare()
-    @JavascriptInterface fun configure(connected: Boolean, audioOnly: Boolean) = activity.callAudio.configure(connected, audioOnly)
-    @JavascriptInterface fun select(route: String): Boolean = activity.callAudio.select(route)
-    @JavascriptInterface fun state(): String = activity.callAudio.state()
-    @JavascriptInterface fun release() = activity.callAudio.release()
+  private class AudioRouteBridge(private val activity: MainActivity, private val generation: Long) {
+    @JavascriptInterface fun prepare(): Boolean = activity.withMediaBridge(generation, false) { activity.callAudio.prepare() }
+    @JavascriptInterface fun configure(connected: Boolean, audioOnly: Boolean) = activity.withMediaBridge(generation, Unit) { activity.callAudio.configure(connected, audioOnly) }
+    @JavascriptInterface fun select(route: String): Boolean = activity.withMediaBridge(generation, false) { activity.callAudio.select(route) }
+    @JavascriptInterface fun state(): String = activity.withMediaBridge(generation, "{}") { activity.callAudio.state() }
+    @JavascriptInterface fun release() = activity.withMediaBridge(generation, Unit) { activity.callAudio.release() }
   }
 
   override fun onResume() {
@@ -300,9 +309,18 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    val bridgeGeneration = synchronized(mediaBridgeLock) {
+      mediaBridgeGeneration += 1
+      if (this.webView != null) {
+        ownedCaptureId?.let { stopCapture(it) }; ownedCaptureId = null
+        callAudio.release()
+        backgroundProjectionRenderer = false
+      }
+      mediaBridgeGeneration
+    }
     this.webView?.let { previous ->
       if (previous.viewTreeObserver.isAlive) previous.viewTreeObserver.removeOnPreDrawListener(nativeInsetsObserver)
-      previous.removeJavascriptInterface("OpenCordInsets")
+      for (bridge in listOf("OpenCordInsets", "OpenCordNavigation", "OpenCordPush", "OpenCordAudio", "OpenCordScreen")) previous.removeJavascriptInterface(bridge)
     }
     this.webView = webView
     webView.addJavascriptInterface(InsetsBridge(this), "OpenCordInsets")
@@ -310,18 +328,21 @@ class MainActivity : TauriActivity() {
     webView.post { refreshNativeInsets() }
     webView.addJavascriptInterface(NavigationBridge(this), "OpenCordNavigation")
     webView.addJavascriptInterface(PushTokenBridge(this), "OpenCordPush")
-    webView.addJavascriptInterface(AudioRouteBridge(this), "OpenCordAudio")
-    webView.addJavascriptInterface(ScreenCaptureBridge(this), "OpenCordScreen")
+    webView.addJavascriptInterface(AudioRouteBridge(this, bridgeGeneration), "OpenCordAudio")
+    webView.addJavascriptInterface(ScreenCaptureBridge(this, bridgeGeneration), "OpenCordScreen")
     ScreenCaptureService.setWakeListener(screenWakeListener)
   }
 
   override fun onDestroy() {
     ScreenCaptureService.clearWakeListener(screenWakeListener)
-    captureBridgeClosed = true
-    backgroundProjectionRenderer = false
-    ownedCaptureId?.let { stopCapture(it) }
+    synchronized(mediaBridgeLock) {
+      captureBridgeClosed = true
+      mediaBridgeGeneration += 1
+      backgroundProjectionRenderer = false
+      ownedCaptureId?.let { stopCapture(it) }; ownedCaptureId = null
+      callAudio.dispose()
+    }
     screenWakeHandler.removeCallbacksAndMessages(null)
-    callAudio.release()
     backDispatchPending = false
     backDispatchGeneration += 1
     appBackCallback.isEnabled = false

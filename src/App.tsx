@@ -382,7 +382,7 @@ export default function App() {
     detailsWasModalRef.current = detailsModal;
     setInfoOpen(!detailsModal);
   }, [detailsModal]);
-  const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId });
+  const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId, accountId: authUser?.id ?? null });
   const [notice, setNotice] = useState('');
   const [notifications, setNotifications] = useState<InboxNotification[]>([]);
   const [audioVideoSettingsOpen, setAudioVideoSettingsOpen] = useState(false);

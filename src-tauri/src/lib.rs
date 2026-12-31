@@ -131,6 +131,15 @@ fn forget_session_token() {
     }
 }
 
+fn auth_retry_after(response: &reqwest::Response) -> String {
+    let seconds = response.headers().get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok());
+    match seconds {
+        Some(seconds) => format!("OPENCORD_RETRY_AFTER:{}", seconds.clamp(1, 86400)),
+        None => "Слишком много попыток. Попробуйте позже.".to_string(),
+    }
+}
+
 #[tauri::command]
 async fn auth_login(app: tauri::AppHandle, username: String, password: String) -> Result<UserDto, String> {
     let api_base = api_base()?;
@@ -152,7 +161,7 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
         return Err(if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             "Неверный логин или пароль.".to_string()
         } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            "Слишком много попыток входа. Попробуйте через минуту.".to_string()
+            auth_retry_after(&response)
         } else {
             format!("Сервер вернул ошибку: HTTP {}", response.status())
         });
@@ -210,7 +219,7 @@ async fn auth_register(app: tauri::AppHandle, username: String, password: String
         return Err(if response.status() == reqwest::StatusCode::BAD_REQUEST {
             "Не удалось зарегистрироваться: имя пользователя занято или данные не соответствуют требованиям.".to_string()
         } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            "Слишком много попыток регистрации. Попробуйте позже.".to_string()
+            auth_retry_after(&response)
         } else {
             format!("Сервер вернул ошибку: HTTP {}", response.status())
         });
@@ -245,7 +254,7 @@ async fn auth_recover(username: String, code: String, new_password: String) -> R
         .json(&serde_json::json!({ "username": username, "code": code, "newPassword": new_password }))
         .send().await
         .map_err(|_| "Не удалось выполнить восстановление доступа.".to_string())?;
-    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS { return Err("Слишком много попыток восстановления. Попробуйте позже.".to_string()); }
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS { return Err(auth_retry_after(&response)); }
     if !response.status().is_success() { return Err("Неверный логин или код восстановления.".to_string()); }
     Ok(())
 }
@@ -621,6 +630,97 @@ struct ConversationSummaryDto {
     last_message: Option<MessageDto>,
     #[serde(default, alias = "updated_at")]
     updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleared_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned_message_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPreferencesDto {
+    pinned: bool,
+    cleared_at: Option<String>,
+    #[serde(default)]
+    pinned_message_ids: Vec<String>,
+}
+
+fn message_after_boundary(created_at: &str, cleared_at: &str) -> bool {
+    match (chrono::DateTime::parse_from_rfc3339(created_at), chrono::DateTime::parse_from_rfc3339(cleared_at)) {
+        (Ok(created), Ok(cleared)) => created > cleared,
+        _ => false,
+    }
+}
+
+async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, prefs: &ConversationPreferencesDto) -> Result<(), String> {
+    let Some(cleared_at) = prefs.cleared_at.as_deref() else { return Ok(()); };
+    // Never reset the Double Ratchet or other conversations' plaintext vault.
+    // Remove only history and cached plaintext at/before the server's boundary.
+    let serial = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    if let Some(mut history) = history_cache_get(app).await? {
+        if history.conversation_id == conversation_id {
+            history.messages.retain(|message| message_after_boundary(&message.created_at, cleared_at));
+            storage::save_json(app, "history-cache.json", &history).await?;
+            history_cache_set(Some(history));
+        }
+    }
+    let _ = load_decrypted_plaintext(app).await?;
+    if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
+        if let Some(items) = cache.as_mut() {
+            let previous = items.len();
+            items.retain(|item| item.conversation_id != conversation_id || item.created_at.as_deref().is_some_and(|created| message_after_boundary(created, cleared_at)));
+            if items.len() != previous { DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst); }
+        }
+    }
+    flush_decrypted_plaintext(app).await?;
+    drop(serial);
+    Ok(())
+}
+
+#[tauri::command]
+async fn conversation_preferences_get(app: tauri::AppHandle, conversation_id: String) -> Result<Option<ConversationPreferencesDto>, String> {
+    let id = uuid::Uuid::parse_str(&conversation_id).map_err(|_| "Некорректный ID переписки.".to_string())?;
+    let response = http_client().get(format!("{}/messages/conversations/{id}/preferences", api_base()?))
+        .bearer_auth(read_session_token()?).send().await.map_err(|_| "Не удалось получить настройки переписки.".to_string())?;
+    // Older servers omit this endpoint. Do not silently fake a write operation.
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let prefs: ConversationPreferencesDto = response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())?;
+    purge_cleared_history(&app, &conversation_id, &prefs).await?;
+    Ok(Some(prefs))
+}
+
+#[tauri::command]
+async fn conversation_preferences_pin(conversation_id: String, pinned: bool) -> Result<ConversationPreferencesDto, String> {
+    let id = uuid::Uuid::parse_str(&conversation_id).map_err(|_| "Некорректный ID переписки.".to_string())?;
+    let response = http_client().patch(format!("{}/messages/conversations/{id}/preferences", api_base()?))
+        .bearer_auth(read_session_token()?).json(&serde_json::json!({ "pinned": pinned })).send().await
+        .map_err(|_| "Не удалось закрепить переписку.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())
+}
+
+#[tauri::command]
+async fn conversation_preferences_clear(app: tauri::AppHandle, conversation_id: String) -> Result<ConversationPreferencesDto, String> {
+    let id = uuid::Uuid::parse_str(&conversation_id).map_err(|_| "Некорректный ID переписки.".to_string())?;
+    let response = http_client().post(format!("{}/messages/conversations/{id}/clear", api_base()?))
+        .bearer_auth(read_session_token()?).send().await.map_err(|_| "Не удалось очистить переписку.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let prefs: ConversationPreferencesDto = response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())?;
+    purge_cleared_history(&app, &conversation_id, &prefs).await?;
+    Ok(prefs)
+}
+
+#[tauri::command]
+async fn conversation_message_pin(message_id: String, pinned: bool) -> Result<ConversationPreferencesDto, String> {
+    let id = uuid::Uuid::parse_str(&message_id).map_err(|_| "Некорректный ID сообщения.".to_string())?;
+    let response = http_client().put(format!("{}/messages/{id}/pin", api_base()?))
+        .bearer_auth(read_session_token()?).json(&serde_json::json!({ "pinned": pinned })).send().await
+        .map_err(|_| "Не удалось закрепить сообщение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())
 }
 
 #[tauri::command]
@@ -2627,6 +2727,8 @@ struct DecryptedPlaintextRecord {
     #[serde(alias = "conversation_id")]
     conversation_id: String,
     content: String,
+    #[serde(default)]
+    created_at: Option<String>,
     #[serde(default, alias = "edited_at")]
     edited_at: Option<String>,
 }
@@ -2694,6 +2796,7 @@ fn remember_plaintext_in_items(items: &mut Vec<DecryptedPlaintextRecord>, conver
             message_id: message_id.to_string(),
             conversation_id: conversation_id.to_string(),
             content: content.to_string(),
+            created_at: existing.created_at,
             edited_at: edited_at.map(str::to_string),
         });
         return changed;
@@ -2702,6 +2805,7 @@ fn remember_plaintext_in_items(items: &mut Vec<DecryptedPlaintextRecord>, conver
         message_id: message_id.to_string(),
         conversation_id: conversation_id.to_string(),
         content: content.to_string(),
+        created_at: None,
         edited_at: edited_at.map(str::to_string),
     });
     if items.len() > DECRYPTED_PLAINTEXT_LIMIT {
@@ -2730,9 +2834,13 @@ async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &
     if load_decrypted_plaintext(app).await.is_err() { return; }
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_mut() {
-            if remember_plaintext_in_items(items, conversation_id, &message.id, &message.content, message.edited_at.as_deref()) {
-                DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst);
+            let mut dirty = remember_plaintext_in_items(items, conversation_id, &message.id, &message.content, message.edited_at.as_deref());
+            if let Some(item) = items.iter_mut().find(|item| item.message_id == message.id && item.conversation_id == conversation_id) {
+                if item.created_at.as_deref() != Some(&message.created_at) {
+                    item.created_at = Some(message.created_at.clone()); dirty = true;
+                }
             }
+            if dirty { DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst); }
         }
     }
 }
@@ -3885,8 +3993,8 @@ async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_
     let api_base = api_base()?;
     use base64::Engine;
     const PREVIEW_LIMIT: u64 = 20 * 1024 * 1024;
-    if !(mime_type.starts_with("image/") || mime_type.starts_with("video/")) {
-        return Err("Предпросмотр доступен только для изображений и видео.".to_string());
+    if !(mime_type.starts_with("image/") || mime_type.starts_with("video/") || mime_type == "audio/webm") {
+        return Err("Предпросмотр доступен только для изображений, видео и голосовых сообщений.".to_string());
     }
     let token = read_session_token()?;
     let response = http_client()
@@ -4320,7 +4428,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
+        .invoke_handler(tauri::generate_handler![push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

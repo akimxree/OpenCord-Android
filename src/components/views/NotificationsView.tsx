@@ -1,4 +1,4 @@
-import { ArrowLeft, Bell, BellRing, Check, Phone, Volume2 } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, Check, Phone, Volume2, UserPlus, Download, MessageCircle } from 'lucide-react';
 import { t, useLocale, type MessageKey, e2eeDisplayText } from '../../localization';
 import { formatMessageTime, type InboxNotification } from '../../features/chat/types';
 import type { UiSoundCategory, UiSoundPreferences } from '../../features/sounds/uiSounds';
@@ -49,7 +49,7 @@ export function NotificationsView({ notifications, notifyMessages, notifyCalls, 
         {notifications.length === 0
           ? <div className="notif-empty"><span><BellRing size={24} /></span><strong>{t('notifications.quiet')}</strong><p>{t('notifications.quietHint')}</p></div>
           : <div className="notif-feed">{notifications.map((item) => <article key={item.id} className={`notif-item${item.read ? '' : ' notif-item--unread'}`}>
-            <span className="notif-item-icon"><Bell size={16} /></span>
+            <span className="notif-item-icon">{item.kind === 'friend' ? <UserPlus size={16}/> : item.kind === 'update' ? <Download size={16}/> : item.kind === 'call' ? <Phone size={16}/> : <MessageCircle size={16}/>}</span>
             <div className="notif-item-body"><strong>{item.senderName}</strong><p>{e2eeDisplayText(item.preview)}</p></div>
             <time>{formatMessageTime(item.createdAt)}</time>
             {!item.read && <i className="notif-unread-dot" aria-hidden="true" />}

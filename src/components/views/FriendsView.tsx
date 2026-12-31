@@ -1,11 +1,14 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowLeft, Ban, Check, LoaderCircle, MessageCircle, Search, UserCheck, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { ArrowLeft, Ban, Check, QrCode, LoaderCircle, MessageCircle, Search, UserCheck, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { Avatar, StatusIndicator } from '../ui';
 import { DevBadge } from '../ui/DevBadge';
+import { ProfileQr } from './ProfileQr';
 import { t, useLocale } from '../../localization';
 import type { FriendUser, FriendsOverview } from '../modals/AppModals';
 
 export type FriendsViewProps = {
+  username: string;
+  onQr: (username: string) => void;
   overview: FriendsOverview | null;
   query: string;
   results: FriendUser[];
@@ -45,9 +48,10 @@ function FriendCard({ user, avatarUrl, children }: { user: FriendUser; avatarUrl
   </div>;
 }
 
-export function FriendsView({ overview, query, results, error, loading, onQuery, onSearch, onAction, onClose, avatarFor }: FriendsViewProps) {
+export function FriendsView({ username, onQr, overview, query, results, error, loading, onQuery, onSearch, onAction, onClose, avatarFor }: FriendsViewProps) {
   useLocale();
   const [tab, setTab] = useState<FriendsTab>('all');
+  const [qrOpen, setQrOpen] = useState(false);
   const data = overview ?? EMPTY_OVERVIEW;
   const online = data.friends.filter((user) => user.status === 'online' || user.status === 'playing');
   const requestCount = data.incoming.length + data.outgoing.length;
@@ -93,6 +97,8 @@ export function FriendsView({ overview, query, results, error, loading, onQuery,
   </section>;
 
   return <div className="feature-view friends-view">
+    {qrOpen && <ProfileQr username={username} onScan={value => { setQrOpen(false); onQr(value); }} onClose={() => setQrOpen(false)} />}
+    <button type="button" className="oc-btn friend-qr-button" onClick={() => setQrOpen(true)}><QrCode size={16}/> {t('friends.qrTitle')}</button>
     <header className="feature-head">
       <div className="feature-head-icon"><Users size={22} /></div>
       <div className="feature-head-text">

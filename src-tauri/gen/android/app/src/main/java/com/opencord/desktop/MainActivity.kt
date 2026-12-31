@@ -7,8 +7,12 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.content.Context
 import android.content.Intent
+import android.app.Activity
+import android.media.projection.MediaProjectionManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.google.firebase.messaging.FirebaseMessaging
@@ -17,6 +21,95 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
+  private var captureRequested = false
+  private fun requestCapture() {
+    if (captureRequested || ScreenCaptureService.state != "idle") return
+    captureRequested = true
+    ScreenCaptureService.state = "pending"
+    try {
+      val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+      startActivityForResult(manager.createScreenCaptureIntent(), 7402)
+    } catch (_: Exception) { captureRequested = false; ScreenCaptureService.state = "error" }
+  }
+
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode != 7402) return
+    val requested = captureRequested
+    captureRequested = false
+    if (requested && resultCode == Activity.RESULT_OK && data != null) {
+      ScreenCaptureService.state = "starting"
+      try { ContextCompat.startForegroundService(this, Intent(this, ScreenCaptureService::class.java).putExtra(ScreenCaptureService.RESULT_DATA, data)) }
+      catch (_: Exception) { ScreenCaptureService.state = "error" }
+    } else ScreenCaptureService.state = if (requested) "denied" else "idle"
+  }
+
+  private fun stopCapture() {
+    captureRequested = false
+    ScreenCaptureService.reset()
+    stopService(Intent(this, ScreenCaptureService::class.java))
+  }
+
+  private class ScreenCaptureBridge(private val activity: MainActivity) {
+    @JavascriptInterface fun request() { activity.runOnUiThread { activity.requestCapture() } }
+    @JavascriptInterface fun status(): String = ScreenCaptureService.state
+    @JavascriptInterface fun takeFrame(): String = ScreenCaptureService.takeFrame()
+    @JavascriptInterface fun stop() { activity.runOnUiThread { activity.stopCapture() } }
+  }
+  private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+  private var previousAudioMode: Int? = null
+  private var previousSpeakerphone = false
+
+  @Suppress("DEPRECATION")
+  private fun routeCallAudio(route: String): Boolean {
+    if (route !in setOf("auto", "speaker", "earpiece", "headset")) return false
+    return try {
+      if (previousAudioMode == null) {
+        previousAudioMode = audioManager.mode
+        previousSpeakerphone = audioManager.isSpeakerphoneOn
+      }
+      audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val devices = audioManager.availableCommunicationDevices
+        val target = when (route) {
+          "speaker" -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+          "earpiece" -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+          "headset" -> devices.firstOrNull { it.type in setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET) }
+          else -> null
+        }
+        if (route == "auto") { audioManager.clearCommunicationDevice(); true }
+        else target != null && audioManager.setCommunicationDevice(target)
+      } else {
+        val headset = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+          it.type in setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+        }
+        if (route == "headset" && headset == null) false
+        else {
+          if (route == "headset" && headset?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) audioManager.startBluetoothSco()
+          else audioManager.stopBluetoothSco()
+          audioManager.isSpeakerphoneOn = route == "speaker"
+          true
+        }
+      }
+    } catch (error: SecurityException) { false }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun releaseCallAudio() {
+    val oldMode = previousAudioMode ?: return
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+      else { audioManager.stopBluetoothSco(); audioManager.isSpeakerphoneOn = previousSpeakerphone }
+      audioManager.mode = oldMode
+    } finally { previousAudioMode = null }
+  }
+
+  private class AudioRouteBridge(private val activity: MainActivity) {
+    @JavascriptInterface @Synchronized
+    fun select(route: String): Boolean = activity.routeCallAudio(route)
+    @JavascriptInterface @Synchronized
+    fun release() { activity.releaseCallAudio() }
+  }
 
   override fun onResume() {
     super.onResume()
@@ -70,9 +163,15 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     this.webView = webView
     webView.addJavascriptInterface(PushTokenBridge(this), "OpenCordPush")
+    webView.addJavascriptInterface(AudioRouteBridge(this), "OpenCordAudio")
+    webView.addJavascriptInterface(ScreenCaptureBridge(this), "OpenCordScreen")
   }
 
   override fun onDestroy() {
+    stopCapture()
+    releaseCallAudio()
+    webView?.removeJavascriptInterface("OpenCordScreen")
+    webView?.removeJavascriptInterface("OpenCordAudio")
     webView = null
     super.onDestroy()
   }

@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# WebView calls these methods by name from the bundled OpenCord frontend.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

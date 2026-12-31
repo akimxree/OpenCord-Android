@@ -1,4 +1,4 @@
-export type CallTone = 'accepted' | 'ended' | 'rejected' | 'error';
+export type CallTone = 'accepted' | 'ended' | 'rejected' | 'error' | 'waiting';
 export type CallLoopTone = 'incoming' | 'outgoing';
 
 let audioContext: AudioContext | null = null;
@@ -74,10 +74,13 @@ export function startCallLoop(kind: CallLoopTone, volume: number): void {
 }
 
 export function playCallTone(tone: CallTone, volume: number): void {
-  stopCallLoop();
+  if (tone !== 'waiting') stopCallLoop();
   const level = Math.max(0, Math.min(1, volume)) * 0.2;
   if (level <= 0) return;
   switch (tone) {
+    case 'waiting':
+      playNote([580, 820], 0.12, level * 0.6);
+      break;
     case 'accepted':
       playNote([660, 880], 0.12, level);
       playNote([880, 1100], 0.16, level, 0.14);

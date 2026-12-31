@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { AndroidAudioRoute } from '../features/call-chat/androidAudio';
+import { captureAndroidScreen } from '../features/call-chat/androidScreen';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
 type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
@@ -31,7 +33,7 @@ type VideoQuality = '720p' | '1080p' | '480p';
 const SETTINGS_KEY = 'opencord.call.settings.v1';
 type PersistedCallSettings = {
   audioInputId: string; audioOutputId: string; videoInputId: string;
-  remoteVolume: number; audioProcessing: AudioProcessing; videoQuality: VideoQuality;
+  remoteVolume: number; peerVolumes?: Record<string, number>; audioProcessing: AudioProcessing; videoQuality: VideoQuality;
   callSoundsEnabled: boolean; callSoundsVolume: number; remoteScreenVolume: number;
 };
 const DEFAULT_CALL_SETTINGS: PersistedCallSettings = {
@@ -48,6 +50,7 @@ function loadCallSettings(): PersistedCallSettings {
       audioInputId: typeof value.audioInputId === 'string' ? value.audioInputId : '',
       audioOutputId: typeof value.audioOutputId === 'string' ? value.audioOutputId : '',
       videoInputId: typeof value.videoInputId === 'string' ? value.videoInputId : '',
+      peerVolumes: value.peerVolumes && typeof value.peerVolumes === 'object' ? Object.fromEntries(Object.entries(value.peerVolumes).filter(([id, volume]) => id.length <= 128 && Number.isFinite(volume) && volume >= 0 && volume <= 1).slice(0, 500)) : {},
       remoteVolume: typeof value.remoteVolume === 'number' && Number.isFinite(value.remoteVolume) ? Math.max(0, Math.min(1, value.remoteVolume)) : 1,
       audioProcessing: {
         echoCancellation: value.audioProcessing?.echoCancellation ?? true,
@@ -128,8 +131,16 @@ async function loadIceServers(): Promise<RTCIceServer[]> {
 
 export function useVoiceCall({ peerId, conversationId }: Options) {
   const [call, setCall] = useState<CallState>(IDLE_CALL);
+  const [waitingCall, setWaitingCall] = useState<CallState | null>(null);
+  const waitingRef = useRef<CallState | null>(null);
+  const waitingTimer = useRef<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
+  const [androidAudioRoute, setAndroidAudioRoute] = useState<AndroidAudioRoute>('auto');
+  const [androidRouteError, setAndroidRouteError] = useState('');
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const cameraFacingRef = useRef<'user' | 'environment'>('user');
+  const cameraSwitchBusyRef = useRef(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
   const [remoteHasVideo, setRemoteHasVideo] = useState(false);
   const [cameraError, setCameraError] = useState('');
@@ -145,7 +156,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [audioInputId, setAudioInputId] = useState(initialSettings.audioInputId);
   const [audioOutputId, setAudioOutputId] = useState(initialSettings.audioOutputId);
   const [videoInputId, setVideoInputId] = useState(initialSettings.videoInputId);
-  const [remoteVolume, setRemoteVolume] = useState(initialSettings.remoteVolume);
+  const [defaultVolume, setDefaultVolume] = useState(initialSettings.remoteVolume);
+  const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>(initialSettings.peerVolumes ?? {});
+  const remoteVolume = call.peerId ? (peerVolumes[call.peerId] ?? defaultVolume) : defaultVolume;
   const [remoteScreenVolume, setRemoteScreenVolume] = useState(initialSettings.remoteScreenVolume);
   const [remoteScreenAudioActive, setRemoteScreenAudioActive] = useState(false);
   const [audioProcessing, setAudioProcessing] = useState<AudioProcessing>(initialSettings.audioProcessing);
@@ -162,6 +175,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const nativeScreenRef = useRef<{ stop: () => void } | null>(null);
+  const nativeScreenAbort = useRef<AbortController | null>(null);
+  const screenStartBusy = useRef(false);
   const screenStatsTimerRef = useRef<number | null>(null);
   const screenSenderParametersRef = useRef<RTCRtpSendParameters | null>(null);
   const screenStatsPreviousRef = useRef<{ timestamp: number; bytesSent: number } | null>(null);
@@ -208,10 +224,10 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   useEffect(() => {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-        audioInputId, audioOutputId, videoInputId, remoteVolume, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume,
+        audioInputId, audioOutputId, videoInputId, remoteVolume: defaultVolume, peerVolumes, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume,
       } satisfies PersistedCallSettings));
     } catch { /* Settings remain usable for this session if storage is unavailable. */ }
-  }, [audioInputId, audioOutputId, videoInputId, remoteVolume, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume]);
+  }, [audioInputId, audioOutputId, videoInputId, defaultVolume, peerVolumes, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume]);
 
 
 
@@ -225,9 +241,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   // below re-ran on every chat switch and sent `end` to the peer.
   const sendSignal = useCallback(async (
     targetUserId: string, callId: string, signalType: CallSignalType,
-    payload: Record<string, unknown> = {},
+    payload: Record<string, unknown> = {}, explicitConversationId?: string,
   ) => {
-    const targetConversation = callConversationIdRef.current || currentConversationIdRef.current;
+    const targetConversation = explicitConversationId || (callConversationIdRef.current || currentConversationIdRef.current);
     if (!targetConversation) throw new Error('Диалог ещё не готов.');
     await invoke('call_signal', { callId, conversationId: targetConversation, targetUserId, signalType, payload });
   }, []);
@@ -248,6 +264,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     screenAudioGainRef.current = null;
     if (screenAudioContextRef.current) void screenAudioContextRef.current.close().catch(() => undefined);
     screenAudioContextRef.current = null;
+    nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
+    nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
+    window.OpenCordAudio?.release();
     screenStreamRef.current?.getTracks().forEach((track) => track.stop());
     screenStreamRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -260,6 +279,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setLocalStream(null);
     setMuted(false);
     setSpeakerEnabled(true);
+    setAndroidAudioRoute('auto'); setAndroidRouteError('');
     setCameraEnabled(false);
     setRemoteHasVideo(false);
     setCameraError('');
@@ -312,7 +332,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const quality = videoQualityRef.current;
     const inputId = videoInputIdRef.current;
     const size = quality === '1080p' ? [1920, 1080] : quality === '480p' ? [640, 480] : [1280, 720];
-    return { ...(inputId ? { deviceId: { exact: inputId } } : {}), width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: 30, max: 30 } };
+    return { ...(inputId ? { deviceId: { exact: inputId } } : { facingMode: { ideal: cameraFacingRef.current } }), width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: 30, max: 30 } };
   }, []);
 
   const acquireMedia = useCallback(async (media: CallMedia) => {
@@ -433,6 +453,18 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     return pc;
   }, [acquireMedia, sendSignal]);
 
+  const clearWaitingCall = useCallback(() => {
+    if (waitingTimer.current !== null) window.clearTimeout(waitingTimer.current);
+    waitingTimer.current = null; waitingRef.current = null; setWaitingCall(null);
+  }, []);
+  const installIncomingCall = useCallback((incoming: CallState) => {
+    remoteCandidatesRef.current = [];
+    reconnectAttemptsRef.current = 0;
+    callConversationIdRef.current = incoming.conversationId;
+    callPeerIdRef.current = incoming.peerId;
+    callRef.current = incoming;
+    setCall(incoming);
+  }, []);
   const finishCall = useCallback(async (signalType?: 'end' | 'reject') => {
     const current = callRef.current;
     if (callSoundsEnabled && current.status !== 'idle') playCallTone(signalType === 'reject' ? 'rejected' : 'ended', callSoundsVolume);
@@ -442,6 +474,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     callConversationIdRef.current = '';
     callPeerIdRef.current = '';
     closeMedia();
+    callRef.current = IDLE_CALL;
     if (mountedRef.current) setCall(IDLE_CALL);
   }, [callSoundsEnabled, callSoundsVolume, closeMedia, sendSignal]);
 
@@ -489,21 +522,40 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     }
   }, [acquireMedia, callSoundsEnabled, callSoundsVolume, createPeerConnection, sendSignal]);
 
+  const declineWaiting = useCallback(async () => {
+    const incoming = waitingRef.current;
+    clearWaitingCall();
+    if (incoming) await sendSignal(incoming.peerId, incoming.callId, 'reject', { reason: 'busy' }, incoming.conversationId).catch(() => undefined);
+  }, [clearWaitingCall, sendSignal]);
+  const acceptWaiting = useCallback(async () => {
+    const incoming = waitingRef.current;
+    if (!incoming) return;
+    if (callRef.current.status !== 'idle') await finishCall('end');
+    if (waitingRef.current !== incoming) return;
+    clearWaitingCall();
+    installIncomingCall(incoming);
+    await accept();
+  }, [accept, clearWaitingCall, finishCall, installIncomingCall]);
+
   const replaceMediaTrack = useCallback(async (kind: 'audio' | 'video', constraints: MediaTrackConstraints) => {
     const current = localStreamRef.current;
     if (!current) return;
     const fresh = await navigator.mediaDevices.getUserMedia({ audio: kind === 'audio' ? constraints : false, video: kind === 'video' ? constraints : false });
     const nextTrack = kind === 'audio' ? fresh.getAudioTracks()[0] : fresh.getVideoTracks()[0];
-    if (!nextTrack) { fresh.getTracks().forEach((track) => track.stop()); throw new Error('Устройство не вернуло медиапоток.'); }
-    const sender = peerConnectionRef.current?.getSenders().find((item) => item.track?.kind === kind);
-    if (sender) await sender.replaceTrack(nextTrack);
-    const oldTracks = current.getTracks().filter((track) => track.kind === kind);
-    if (oldTracks.length) nextTrack.enabled = oldTracks[0].enabled;
-    oldTracks.forEach((track) => { current.removeTrack(track); track.stop(); });
-    current.addTrack(nextTrack);
-    fresh.getTracks().filter((track) => track !== nextTrack).forEach((track) => track.stop());
-    setLocalStream(new MediaStream(current.getTracks()));
-    await refreshDevices();
+    try {
+      if (!nextTrack) throw new Error('Устройство не вернуло медиапоток.');
+      if (localStreamRef.current !== current || callRef.current.status === 'idle') { fresh.getTracks().forEach(track => track.stop()); return; }
+      const sender = kind === 'video' ? cameraVideoSenderRef.current : peerConnectionRef.current?.getSenders().find((item) => item.track?.kind === kind);
+      if (sender && !(kind === 'video' && screenStreamRef.current)) await sender.replaceTrack(nextTrack);
+      if (localStreamRef.current !== current) { fresh.getTracks().forEach(track => track.stop()); return; }
+      const oldTracks = current.getTracks().filter((track) => track.kind === kind);
+      if (oldTracks.length) nextTrack.enabled = oldTracks[0].enabled;
+      oldTracks.forEach((track) => { current.removeTrack(track); track.stop(); });
+      current.addTrack(nextTrack);
+      fresh.getTracks().filter((track) => track !== nextTrack).forEach((track) => track.stop());
+      setLocalStream(new MediaStream(current.getTracks()));
+      await refreshDevices();
+    } catch (error) { fresh.getTracks().forEach(track => track.stop()); throw error; }
   }, [refreshDevices]);
 
   useEffect(() => {
@@ -564,7 +616,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   const changeRemoteVolume = useCallback((value: number) => {
     const volume = Math.max(0, Math.min(1, value));
-    setRemoteVolume(volume);
+    const contact = callRef.current.peerId;
+    if (contact) setPeerVolumes(current => ({ ...current, [contact]: volume }));
+    else setDefaultVolume(volume);
     if (remoteAudioRef.current) remoteAudioRef.current.volume = volume;
   }, []);
 
@@ -632,6 +686,40 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
     setMuted(next);
   }, [muted]);
+
+  const selectAndroidAudioRoute = useCallback((route: AndroidAudioRoute) => {
+    if (!window.OpenCordAudio) { setAndroidRouteError('call.routeUnavailable'); return; }
+    try {
+      if (!window.OpenCordAudio.select(route)) { setAndroidRouteError('call.routeUnavailable'); return; }
+      setAndroidAudioRoute(route); setAndroidRouteError('');
+    } catch { setAndroidRouteError('call.routeUnavailable'); }
+  }, []);
+  useEffect(() => {
+    if (call.status === 'connected' && window.OpenCordAudio) selectAndroidAudioRoute(androidAudioRoute);
+  }, [call.status, androidAudioRoute, selectAndroidAudioRoute]);
+
+  const switchCamera = useCallback(async () => {
+    if (cameraSwitchBusyRef.current || !cameraEnabledRef.current || !localStreamRef.current || screenStreamRef.current) return;
+    cameraSwitchBusyRef.current = true;
+    const current = localStreamRef.current;
+    const previous = cameraFacingRef.current;
+    const actualPrevious = current.getVideoTracks()[0]?.getSettings().facingMode;
+    const next = (actualPrevious || previous) === 'environment' ? 'user' : 'environment';
+    // Most Android devices cannot open front/rear cameras simultaneously.
+    const oldTracks = current.getVideoTracks();
+    oldTracks.forEach(track => { current.removeTrack(track); track.stop(); });
+    try {
+      await replaceMediaTrack('video', { ...videoConstraints(), deviceId: undefined, facingMode: { exact: next } });
+      if (localStreamRef.current !== current) return;
+      cameraFacingRef.current = next;
+      setCameraFacing(next); setVideoInputId(''); videoInputIdRef.current = ''; setCameraError('');
+    } catch (error) {
+      // Restore the previous camera without interrupting voice.
+      try { await replaceMediaTrack('video', { ...videoConstraints(), deviceId: undefined, facingMode: { ideal: previous } }); }
+      catch { setCameraEnabled(false); }
+      setCameraError(error instanceof Error ? error.message : String(error));
+    } finally { cameraSwitchBusyRef.current = false; }
+  }, [replaceMediaTrack, videoConstraints]);
 
   const toggleSpeaker = useCallback(() => setSpeakerEnabled((enabled) => !enabled), []);
   const toggleCamera = useCallback(async () => {
@@ -712,6 +800,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (screenStatsTimerRef.current !== null) window.clearInterval(screenStatsTimerRef.current);
     screenStatsTimerRef.current = null;
     screenStatsPreviousRef.current = null;
+    nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
+    nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
     screenStream.getTracks().forEach((track) => { track.onended = null; track.stop(); });
     screenStreamRef.current = null;
     const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
@@ -754,15 +844,17 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (callRef.current.status !== 'connected') {
       throw new Error('Демонстрация экрана доступна во время активного звонка.');
     }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      throw new Error('Захват экрана недоступен в текущей версии WebView2.');
-    }
+    if (screenStartBusy.current || screenStreamRef.current) return;
+    const androidNative = Boolean(window.OpenCordScreen);
+    if (!androidNative && !navigator.mediaDevices?.getDisplayMedia) { throw new Error('call.shareUnavailable'); }
     const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
     if (!videoSender) throw new Error('Видеоканал ещё не готов. Попробуйте через несколько секунд.');
     // Create/resume the Web Audio graph while the click still has user
     // activation. Otherwise the system-audio graph can stay suspended after
     // the screen picker closes and the remote side receives silence.
-    const preparedAudioContext = screenAudioEnabled ? new AudioContext() : null;
+    screenStartBusy.current = true;
+    const callIdAtStart = callRef.current.callId;
+    const preparedAudioContext = !androidNative && screenAudioEnabled ? new AudioContext() : null;
     if (preparedAudioContext) {
       try {
         if (preparedAudioContext.state === 'suspended') await preparedAudioContext.resume();
@@ -786,15 +878,31 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         systemAudio: screenAudioEnabled ? 'include' : 'exclude',
         monitorTypeSurfaces: 'include',
       };
-      displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+      if (androidNative) {
+        const abort = new AbortController();
+        nativeScreenAbort.current = abort;
+        const capture = await captureAndroidScreen(abort.signal);
+        nativeScreenRef.current = capture;
+        displayStream = capture.stream;
+      } else displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+      if (callRef.current.callId !== callIdAtStart || callRef.current.status !== 'connected') {
+        displayStream.getTracks().forEach(track => track.stop());
+        throw new Error('call.shareUnavailable');
+      }
     } catch (error) {
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+      nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
+      nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
+      screenStartBusy.current = false;
       throw error;
     }
     const displayTrack = displayStream.getVideoTracks()[0];
     if (!displayTrack) {
       displayStream.getTracks().forEach((track) => track.stop());
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+      nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
+      nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
+      screenStartBusy.current = false;
       throw new Error('Не удалось получить видеопоток экрана.');
     }
     try {
@@ -805,7 +913,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       const sourceSettings = displayTrack.getSettings();
       const sourceWidth = sourceSettings.width && sourceSettings.width > 0 ? sourceSettings.width : 1920;
       const sourceHeight = sourceSettings.height && sourceSettings.height > 0 ? sourceSettings.height : 1080;
-      const initialTier = screenShareTier(0, sourceWidth, sourceHeight);
+      const desktopTier = screenShareTier(0, sourceWidth, sourceHeight);
+      const initialTier = androidNative ? { ...desktopTier, bitrate: 2_500_000, fps: 10, label: `${sourceWidth} × ${sourceHeight} · 10 FPS` } : desktopTier;
       const senderParameters = videoSender.getParameters();
       screenSenderParametersRef.current = structuredClone(senderParameters);
       const encodings = senderParameters.encodings?.length ? senderParameters.encodings : [{}];
@@ -847,7 +956,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         setScreenAudioWarning('');
       } else {
         setScreenAudioAvailable(false);
-        setScreenAudioWarning(screenAudioEnabled
+        setScreenAudioWarning(androidNative ? '' : screenAudioEnabled
           ? 'Windows не предоставила звук для выбранного источника. В окне выбора экрана включите «Поделиться системным звуком» или выберите весь экран.'
           : '');
       }
@@ -863,7 +972,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
 
       // Sample sender/ICE statistics for diagnosis without flooding the console.
-      screenStatsTimerRef.current = window.setInterval(() => {
+      if (!androidNative) screenStatsTimerRef.current = window.setInterval(() => {
         const pc = peerConnectionRef.current;
         if (!pc || !screenStreamRef.current) return;
         void pc.getStats().then(async (report) => {
@@ -988,6 +1097,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       setScreenAudioWarning('');
       screenSenderParametersRef.current = null;
       displayStream.getTracks().forEach((track) => track.stop());
+      nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
+      nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
       // A failure after replaceTrack must not leave the peer looking at a
       // stopped screen track: restore the camera track (or silence) first.
       const cameraTrack = cameraEnabledRef.current ? localStreamRef.current?.getVideoTracks()[0] ?? null : null;
@@ -997,7 +1108,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         void localVideoRef.current.play().catch(() => undefined);
       }
       throw error;
-    }
+    } finally { screenStartBusy.current = false; }
   }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, sendSignal]);
 
 
@@ -1027,26 +1138,36 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   useEffect(() => {
     mountedRef.current = true;
+    let active = true;
     let unlisten: (() => void) | undefined;
     void listen<CallSignalEvent>('call-event', ({ payload }) => {
-      if (payload.event !== 'call.signal') return;
+      if (!active || payload.event !== 'call.signal') return;
       const current = callRef.current;
       if (payload.signalType === 'invite') {
-        // An invitation is only relevant for the chat that is open right now.
-        if (payload.conversationId !== currentConversationIdRef.current) return;
-        if (currentPeerIdRef.current && payload.fromUserId !== currentPeerIdRef.current) return;
-        if (current.status !== 'idle') {
-          void sendSignal(payload.fromUserId, payload.callId, 'reject', { reason: 'busy' });
-          return;
-        }
         const invitePayload = payload.payload as { media?: CallMedia };
         const media: CallMedia = invitePayload.media === 'video' ? 'video' : 'audio';
-        remoteCandidatesRef.current = [];
-        reconnectAttemptsRef.current = 0;
-        callConversationIdRef.current = payload.conversationId;
-        callPeerIdRef.current = payload.fromUserId;
-        setCall({ callId: payload.callId, status: 'incoming', error: '', media, conversationId: payload.conversationId, peerId: payload.fromUserId });
+        const incoming: CallState = { callId: payload.callId, status: 'incoming', error: '', media, conversationId: payload.conversationId, peerId: payload.fromUserId };
+        if (payload.callId === current.callId || waitingRef.current?.callId === payload.callId) return;
+        if (current.status !== 'idle') {
+          if (waitingRef.current) {
+            void sendSignal(payload.fromUserId, payload.callId, 'reject', { reason: 'busy' }, payload.conversationId).catch(() => undefined);
+            return;
+          }
+          waitingRef.current = incoming; setWaitingCall(incoming);
+          if (callSoundsEnabledRef.current) playCallTone('waiting', callSoundsVolumeRef.current);
+          waitingTimer.current = window.setTimeout(() => {
+            if (waitingRef.current !== incoming) return;
+            clearWaitingCall();
+            void sendSignal(incoming.peerId, incoming.callId, 'reject', { reason: 'busy' }, incoming.conversationId).catch(() => undefined);
+          }, 30000);
+          return;
+        }
+        installIncomingCall(incoming);
         return;
+      }
+      const waiting = waitingRef.current;
+      if (waiting && waiting.callId === payload.callId && waiting.conversationId === payload.conversationId && waiting.peerId === payload.fromUserId && (payload.signalType === 'end' || payload.signalType === 'reject')) {
+        clearWaitingCall(); return;
       }
       // A signal for the active call is accepted even if the user has opened
       // another chat in the meantime: the call stays pinned to its own
@@ -1086,6 +1207,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
               callConversationIdRef.current = '';
               callPeerIdRef.current = '';
               closeMedia();
+              callRef.current = IDLE_CALL;
               setCall(IDLE_CALL);
               break;
             case 'offer': {
@@ -1126,11 +1248,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
           setStatus('error', error instanceof Error ? error.message : String(error));
         }
       })();
-    }).then((stop) => { unlisten = stop; }).catch((error) => {
-      setStatus('error', `Не удалось подписаться на события звонков: ${String(error)}`);
+    }).then((stop) => { if (active) unlisten = stop; else stop(); }).catch((error) => {
+      if (active) setStatus('error', `Не удалось подписаться на события звонков: ${String(error)}`);
     });
     return () => {
+      active = false;
       unlisten?.();
+      if (waitingTimer.current !== null) window.clearTimeout(waitingTimer.current);
+      waitingTimer.current = null; waitingRef.current = null;
       const current = callRef.current;
       if (current.status !== 'idle') {
         if (current.callId && current.peerId) void sendSignal(current.peerId, current.callId, 'end').catch(() => undefined);
@@ -1145,7 +1270,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     // The listener is registered once per mount. It reads the pinned call and
     // the latest options through refs, so changing conversation, switching
     // chats or changing audio settings never tears the active call down.
-  }, [closeMedia, createPeerConnection, flushRemoteCandidates, sendSignal]);
+  }, [closeMedia, createPeerConnection, flushRemoteCandidates, sendSignal, clearWaitingCall, installIncomingCall]);
 
   useEffect(() => {
     if (remoteAudioRef.current) {
@@ -1339,9 +1464,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, [call.status]);
 
   return {
-    call, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
+    call, waitingCall, declineWaiting, acceptWaiting, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
-    toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,
+    toggleMute, toggleSpeaker, toggleCamera, switchCamera, cameraFacing, androidAudioRoute, androidRouteError, selectAndroidAudioRoute, screenSharing, startScreenShare, stopScreenShare,
     screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,
     remoteScreenAudioActive, remoteScreenVolume, changeRemoteScreenVolume, pingMs,
     devices, audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality,

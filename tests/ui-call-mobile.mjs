@@ -216,8 +216,8 @@ try {
   });
   check('Android call fits the viewport without horizontal overflow', mobileLayout && mobileLayout.scrollWidth <= mobileLayout.innerWidth + 1 && mobileLayout.panel[0] >= -1 && mobileLayout.panel[2] <= mobileLayout.innerWidth + 1, JSON.stringify(mobileLayout));
   check('Android call dock stays reachable and remote control is hidden before sharing', mobileLayout && mobileLayout.dock[1] >= 0 && mobileLayout.dock[3] <= mobileLayout.innerHeight + 1 && mobileLayout.hasRemoteStrip === false, JSON.stringify(mobileLayout));
-  check('Android call exposes neither screen sharing nor remote-access controls',
-    (await a.locator('.call-control[title*="Демонстрац"]').count()) === 0
+  check('Android exposes screen sharing but no unsolicited remote-access controls',
+    (await a.locator('.call-control[title*="Демонстрац"]').count()) === 1
     && (await a.locator('.call-remote-strip, .remote-control-btn, .remote-consent').count()) === 0);
   check('sticker reactions are absent from the Android call',
     (await a.locator('.sticker-palette, .sticker-overlay').count()) === 0);
@@ -324,8 +324,8 @@ try {
     }));
     throw error;
   });
-  check('Android keeps share and remote controls hidden after the desktop share ends',
-    (await a.locator('.call-remote-strip, .remote-control-btn, .call-control[title*="Демонстрац"]').count()) === 0);
+  check('Android clears remote access when desktop ends its share',
+    (await a.locator('.call-remote-strip, .remote-control-btn').count()) === 0);
   await b.locator('.call-control[title="Включить камеру"]').click();
   await a.locator('.video-call-expand').waitFor({ timeout: 15000 });
   check('a remote camera becomes visible after an earlier screen share stopped', true);

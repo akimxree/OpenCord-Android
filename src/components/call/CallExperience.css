@@ -525,3 +525,29 @@ body.oc-call-expanded .call-stage-main { display: flex; width: 100%; height: 100
   .video-call-panel, .video-call-pending-wave i, .is-spinning { animation: none !important; }
   .remote-control-btn, .call-control, .video-call-expand { transition: none; }
 }
+.call-option-range select { max-width: 100%; color: var(--oc-text, #eaf0f9); background: #171d29; border: 1px solid #3c4658; border-radius: 8px; padding: 8px; }
+.auth-requirements { padding: 12px; border: 1px solid var(--oc-border, #38445a); border-radius: 12px; font-size: 12px; line-height: 1.5; text-align: left; }
+.call-stage.call-stage--minimized { position: absolute !important; height: 1px !important; width: 1px !important; overflow: hidden !important; opacity: 0; pointer-events: none; }
+.active-call-banner { position: fixed; z-index: 1250; left: 50%; top: max(45px, env(safe-area-inset-top)); transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 7px; width: max-content; max-width: calc(100vw - 24px); padding: 6px 9px; border-radius: 12px; color: var(--oc-text, white); background: #182b26; border: 1px solid #396551; font-size: 12px; box-shadow: 0 6px 18px #0005; }
+.active-call-banner .oc-btn { min-height: 28px; padding: 4px 8px; }
+.oc-runtime--android .stream-message { touch-action: pan-y; transform: translateX(var(--reply-swipe, 0)); transition: transform 120ms ease-out; }
+.oc-runtime--android .stream-message[style*="--reply-swipe"] { transition: none; }
+.waiting-call-banner { position: fixed; z-index: 10020; top: max(45px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: min(440px, calc(100vw - 24px)); padding: 12px; color: var(--oc-text,white); background: #192734; border: 1px solid #53697c; border-radius: 12px; box-shadow: 0 8px 26px #0008; }
+.waiting-call-banner > div { display: flex; flex-direction: column; flex: 1 1 180px; }
+.conversation-pref-actions { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }
+.conversation-card-title strong svg { vertical-align: middle; color: var(--oc-accent, #ff6b25); }
+.profile-qr { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.profile-qr img, .profile-qr video { max-width: 100%; width: 260px; aspect-ratio: 1; object-fit: contain; border-radius: 12px; background: #fff; }
+.profile-qr video { aspect-ratio: 4 / 3; background: #101019; }
+.friend-qr-button { align-self: flex-start; margin: 12px 0; }
+.media-message-recorder { display: grid; justify-items: center; gap: 12px; text-align: center; }
+.media-message-recorder video { width: min(250px, 85vw); aspect-ratio: 1; object-fit: cover; border-radius: 50%; background: #101019; }
+.attachment-audio-preview { max-width: 100%; min-width: 0; width: 220px; height: 38px; }
+@media (max-width: 640px) { .oc-runtime--android .composer-shell .composer-tools { flex-shrink: 0; } .oc-runtime--android .composer-shell .composer-tool { min-width: 32px; width: 32px; } }
+.mobile-remote-controls { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; gap: 5px; max-height: 34dvh; overflow-y: auto; }
+.mobile-trackpad { height: 62px; min-height: 62px; display: flex; justify-content: center; align-items: center; gap: 7px; touch-action: none; user-select: none; color: #b7c8e1; border: 1px solid #576d88; border-radius: 12px; background: #19212c; }
+.mobile-trackpad-buttons { display: flex; gap: 5px; }
+.mobile-trackpad-buttons button { flex: 1; min-height: 30px; padding: 3px 4px; white-space: normal; font-size: 11px; }
+.mobile-remote-keyboard > div { display: flex; justify-content: center; gap: 3px; margin-bottom: 3px; }
+.mobile-remote-keyboard button { min-width: 0; flex: 1; padding: 6px 0; border-radius: 5px; border: 1px solid #4d596e; color: #eff5ff; background: #1c2431; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .oc-runtime--android .stream-message { transition: none; } }

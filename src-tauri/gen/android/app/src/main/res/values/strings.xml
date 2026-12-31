@@ -1,4 +1,7 @@
 <resources>
     <string name="app_name">"OpenCord"</string>
     <string name="main_activity_title">"OpenCord"</string>
+    <string name="screen_capture_title">OpenCord screen sharing</string>
+    <string name="screen_capture_text">Your screen is being shared with a contact.</string>
+    <string name="screen_capture_stop">Stop</string>
 </resources>

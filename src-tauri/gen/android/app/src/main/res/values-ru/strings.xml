@@ -1,0 +1,5 @@
+<resources>
+    <string name="screen_capture_title">Демонстрация экрана OpenCord</string>
+    <string name="screen_capture_text">Экран передаётся собеседнику.</string>
+    <string name="screen_capture_stop">Остановить</string>
+</resources>

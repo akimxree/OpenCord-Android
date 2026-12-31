@@ -59,9 +59,9 @@ async function assertPannedViewport(page,key,w,h,locale){
   for(const [name,value] of Object.entries({offsetTop:v.top,offsetLeft:v.left,width:v.width,height:v.height,scale:1})){
    Object.defineProperty(vv,name,{configurable:true,value});
   }
-  for(const [edge,pixels] of Object.entries({top:31,left:9,right:11,bottom:22})){
-   document.documentElement.style.setProperty('--oc-safe-area-'+edge,pixels+'px');
-  }
+  window.testNativeInsets={top:31,left:9,right:11,bottom:22};
+  window.OpenCordInsets={getInsets:()=>JSON.stringify(window.testNativeInsets)};
+  window.dispatchEvent(new Event('opencord-native-insets'));
   vv.dispatchEvent(new Event('resize'));vv.dispatchEvent(new Event('scroll'));
  },state);
  await page.waitForTimeout(100);
@@ -93,7 +93,8 @@ async function assertPannedViewport(page,key,w,h,locale){
  await page.evaluate(()=>{
   const vv=window.visualViewport;
   for(const name of ['offsetTop','offsetLeft','width','height','scale'])delete vv[name];
-  for(const edge of ['top','left','right','bottom'])document.documentElement.style.removeProperty('--oc-safe-area-'+edge);
+  window.testNativeInsets={top:0,left:0,right:0,bottom:0};
+  window.dispatchEvent(new Event('opencord-native-insets'));
   vv.dispatchEvent(new Event('resize'));vv.dispatchEvent(new Event('scroll'));
  });
  await page.waitForTimeout(100);await shell(page,key+'-restored-unpanned');
@@ -139,7 +140,7 @@ function mockTauri(locale){
 
 
 try{
- for(const [w,h,locale,dpr=2] of [[390,844,'ru'],[844,390,'en'],[363,792,'ru',3.5]]){
+ for(const [w,h,locale,dpr=2] of process.env.OPENCORD_NATIVE_INSETS_ONLY?[]:[[390,844,'ru'],[844,390,'en'],[363,792,'ru',3.5]]){
   const key=w+'x'+h+'-'+locale;
   const page=await browser.newPage({viewport:{width:w,height:h},isMobile:true,hasTouch:true,deviceScaleFactor:dpr,userAgent:ua,reducedMotion:'reduce',permissions:['microphone']});
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
@@ -174,5 +175,38 @@ try{
   await closeCommunity(page);await shell(page,key+'-community-active-call-back');
   pass(errors.length===0,key+' no page exceptions: '+errors.join('; '));await page.close();
  }
- console.log('Android 0.5.3 community regression checks passed: '+checks);
+ // Physical OnePlus report: CSS env() was zero but the system bar overlaid
+ // Community. Exercise the actual JS bridge contract from initial load at
+ // this device's 363dp viewport, followed by changed native insets and reload.
+ const physical=await browser.newPage({viewport:{width:363,height:792},isMobile:true,hasTouch:true,deviceScaleFactor:3.5,userAgent:ua,reducedMotion:'reduce'});
+ await physical.addInitScript(mockTauri,'ru');
+ await physical.addInitScript(()=>{
+  window.testNativeInsets={top:31,right:0,bottom:24,left:0};
+  window.OpenCordInsets={getInsets:()=>JSON.stringify(window.testNativeInsets)};
+ });
+ await physical.goto(url);await physical.locator('.conversation-card').first().waitFor();
+ const nativeRect=selector=>physical.locator(selector).first().evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,paddingTop:getComputedStyle(el).paddingTop,paddingBottom:getComputedStyle(el).paddingBottom};});
+ pass((await nativeRect('.android-appbar-button')).top>=31,'363dp app bar below native status bar on initial load');
+ pass((await nativeRect('.inbox-panel')).top>=95,'363dp inbox below native status bar and app bar');
+ await physical.locator('.android-appbar-button').first().tap();
+ pass((await nativeRect('.rail-brand')).top>=31,'363dp drawer brand below native status bar');
+ await physical.locator('.rail-profile').tap();await physical.locator('.oc-dialog--account').waitFor();
+ const modal=await nativeRect('.oc-modal-backdrop');
+ pass(modal.paddingTop==='31px'&&modal.paddingBottom==='24px','363dp account portal respects exact native bar insets');
+ await physical.locator('.oc-dialog__close').tap();
+ await physical.locator('.conversation-card').first().tap();
+ pass((await nativeRect('.android-back')).top>=31,'363dp chat back control below native status bar');
+ pass((await nativeRect('.composer-zone')).paddingBottom==='33px','363dp chat composer accounts for native navigation bar once');
+ await physical.locator('.android-back').tap();await openCommunity(physical,'ru');
+ pass((await nativeRect('.p2p-header')).top>=31,'363dp Community header below native status bar with CSS env=0');
+ pass((await nativeRect('.oc-feature-host:not([hidden])')).paddingTop==='31px','363dp Community top inset applied exactly once');
+ if(output)await physical.screenshot({path:output+'/363dp-native-insets-community.png',animations:'disabled'});
+ await physical.evaluate(()=>{window.testNativeInsets={top:43,right:12,bottom:27,left:9};window.dispatchEvent(new Event('opencord-native-insets'));});
+ await physical.waitForTimeout(100);
+ const panel=await nativeRect('.p2p-panel');
+ pass((await nativeRect('.p2p-header')).top>=43&&panel.paddingBottom==='27px'&&(await nativeRect('.oc-feature-host:not([hidden])')).paddingTop==='43px','363dp live native inset event updates header and bottom exactly once');
+ await closeCommunity(physical);await physical.reload();await physical.locator('.conversation-card').first().waitFor();
+ pass((await nativeRect('.android-appbar-button')).top>=31,'363dp bridge re-read after web page reload');
+ await physical.close();
+ console.log('Android 0.5.4 community/native inset regression checks passed: '+checks);
 }finally{await browser.close();}

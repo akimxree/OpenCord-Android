@@ -36,6 +36,21 @@ window.addEventListener("unhandledrejection", (event) => showWindowError(`${Stri
 let maxLayoutHeight = 0; let lastViewportWidth = 0;
 const androidViewport = () => new URLSearchParams(location.search).get("platform") !== "desktop" && (/Android/i.test(navigator.userAgent) || new URLSearchParams(location.search).get("platform") === "android" || (!!(window as any).OpenCordPush || !!(window as any).OpenCordAudio));
 document.documentElement.dataset.ocPlatform=androidViewport()?"android":"desktop";
+function syncNativeInsets() {
+  // Native insets are a read-only numeric fallback for WebViews whose
+  // CSS env() values don't reflect the system bars. Always take max(native,
+  // CSS env) in CSS, so the two sources never count the same inset twice.
+  const bridge = (window as any).OpenCordInsets;
+  if (!bridge?.getInsets) return;
+  try {
+    const insets = JSON.parse(bridge.getInsets());
+    for (const edge of ['top', 'right', 'bottom', 'left']) {
+      const px = insets?.[edge];
+      if (typeof px === 'number' && Number.isFinite(px) && px >= 0)
+        document.documentElement.style.setProperty('--oc-native-inset-' + edge, px + 'px');
+    }
+  } catch { /* Older native versions still fall back to CSS env(). */ }
+}
 function syncVisibleViewport() {
   if (!androidViewport()) return;
   const layoutHeight = window.innerHeight;
@@ -63,7 +78,10 @@ function syncVisibleViewport() {
 }
 
 if (androidViewport()) {
+  syncNativeInsets();
   syncVisibleViewport();
+  window.addEventListener("opencord-native-insets", syncNativeInsets);
+  window.addEventListener("pageshow", syncNativeInsets, { passive: true });
   window.addEventListener('resize', syncVisibleViewport, { passive: true });
   window.addEventListener('orientationchange', syncVisibleViewport, { passive: true });
   window.addEventListener('pageshow', syncVisibleViewport, { passive: true });

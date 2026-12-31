@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.view.ViewTreeObserver
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.media.AudioDeviceInfo
@@ -19,9 +20,57 @@ import com.google.firebase.messaging.FirebaseMessaging
 import androidx.activity.OnBackPressedCallback
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
+
+  // Some Android WebViews report zero CSS safe-area values even when their
+  // content overlaps the system bars. Read only the actual overlapping
+  // drawing insets, in dp (CSS px at the app's initial scale), never IME
+  // insets. Keep native dispatch intact: observing pre-draw avoids replacing
+  // the platform/WebView insets listener and consuming its IME resize events.
+  @Volatile private var nativeInsetsJson = """{"top":0,"right":0,"bottom":0,"left":0}"""
+  private val insetViewLocation = IntArray(2)
+  private val insetDecorLocation = IntArray(2)
+  private var lastInsetTop = 0
+  private var lastInsetRight = 0
+  private var lastInsetBottom = 0
+  private var lastInsetLeft = 0
+  private val nativeInsetsObserver = ViewTreeObserver.OnPreDrawListener {
+    refreshNativeInsets()
+    true
+  }
+  private class InsetsBridge(private val activity: MainActivity) {
+    @JavascriptInterface fun getInsets(): String = activity.nativeInsetsJson
+  }
+  private fun refreshNativeInsets() {
+    val view = webView ?: return
+    if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) return
+    val decor = window.decorView
+    if (decor.width <= 0 || decor.height <= 0) return
+    val windowInsets = ViewCompat.getRootWindowInsets(view) ?: return
+    val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+    view.getLocationInWindow(insetViewLocation)
+    decor.getLocationInWindow(insetDecorLocation)
+    val x = insetViewLocation[0] - insetDecorLocation[0]
+    val y = insetViewLocation[1] - insetDecorLocation[1]
+    val density = view.resources.displayMetrics.density
+    fun dp(overlap: Int, limit: Int): Int =
+      kotlin.math.ceil(overlap.coerceIn(0, limit) / density.coerceAtLeast(.1f)).toInt()
+    val top = dp(bars.top - y, view.height)
+    val left = dp(bars.left - x, view.width)
+    val right = dp(x + view.width - (decor.width - bars.right), view.width)
+    val bottom = dp(y + view.height - (decor.height - bars.bottom), view.height)
+    if (top == lastInsetTop && right == lastInsetRight && bottom == lastInsetBottom && left == lastInsetLeft) return
+    lastInsetTop = top
+    lastInsetRight = right
+    lastInsetBottom = bottom
+    lastInsetLeft = left
+    nativeInsetsJson = """{"top":$top,"right":$right,"bottom":$bottom,"left":$left}"""
+    view.evaluateJavascript("window.dispatchEvent(new Event('opencord-native-insets'))", null)
+  }
   // Handle Android system Back only while the foreground web UI can go back.
   // At the root screen it stays disabled, preserving normal OS navigation.
   private var backDispatchPending = false
@@ -216,6 +265,7 @@ class MainActivity : TauriActivity() {
     isForeground = true
     notifyWebViewPushTokenAvailable()
     screenWakeListener()
+    webView?.post { refreshNativeInsets() }
   }
 
   override fun onPause() {
@@ -263,7 +313,14 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    this.webView?.let { previous ->
+      if (previous.viewTreeObserver.isAlive) previous.viewTreeObserver.removeOnPreDrawListener(nativeInsetsObserver)
+      previous.removeJavascriptInterface("OpenCordInsets")
+    }
     this.webView = webView
+    webView.addJavascriptInterface(InsetsBridge(this), "OpenCordInsets")
+    webView.viewTreeObserver.addOnPreDrawListener(nativeInsetsObserver)
+    webView.post { refreshNativeInsets() }
     webView.addJavascriptInterface(NavigationBridge(this), "OpenCordNavigation")
     webView.addJavascriptInterface(PushTokenBridge(this), "OpenCordPush")
     webView.addJavascriptInterface(AudioRouteBridge(this), "OpenCordAudio")
@@ -280,6 +337,10 @@ class MainActivity : TauriActivity() {
     backDispatchPending = false
     backDispatchGeneration += 1
     appBackCallback.isEnabled = false
+    webView?.let { view ->
+      if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(nativeInsetsObserver)
+      view.removeJavascriptInterface("OpenCordInsets")
+    }
     webView?.removeJavascriptInterface("OpenCordNavigation")
     webView?.removeJavascriptInterface("OpenCordScreen")
     webView?.removeJavascriptInterface("OpenCordAudio")

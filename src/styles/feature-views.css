@@ -111,7 +111,7 @@ button.footer-user:hover { background: rgba(255, 255, 255, .04); }
   cursor: pointer;
 }
 .feature-close:hover { background: rgba(255, 255, 255, .06); color: var(--oc-text); }
-.oc-runtime--android .feature-head { padding: calc(16px + env(safe-area-inset-top)) 14px 14px; gap: 11px; }
+.oc-runtime--android .feature-head { padding: calc(16px + var(--oc-safe-area-top, env(safe-area-inset-top, 0px))) max(14px, var(--oc-safe-area-right, 0px)) 14px max(14px, var(--oc-safe-area-left, 0px)); gap: 11px; }
 .oc-runtime--android .feature-head h2 { font-size: 20px; }
 .oc-runtime--android .feature-close { width: 42px; height: 42px; padding: 0; justify-content: center; }
 .oc-runtime--android .feature-close span { display: none; }
@@ -637,7 +637,7 @@ button.footer-user:hover { background: rgba(255, 255, 255, .04); }
 .oc-runtime--android .friends-tab > b { flex: 0 0 auto; }
 .oc-runtime--android .friends-panel {
   min-width: 0;
-  padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  padding: 10px 12px calc(16px + var(--oc-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
   overflow-x: hidden;
   touch-action: pan-y;
   overscroll-behavior: contain;
@@ -702,7 +702,7 @@ html[data-oc-platform="android"] .profile-qr-tabs .friend-action svg { flex: 0 0
     overflow: visible;
   }
   .oc-runtime--android .feature-head {
-    padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+    padding: calc(8px + var(--oc-safe-area-top, env(safe-area-inset-top, 0px))) max(12px, var(--oc-safe-area-right, 0px)) 8px max(12px, var(--oc-safe-area-left, 0px));
     gap: 8px;
   }
   .oc-runtime--android .feature-head h2 { font-size: 18px; }
@@ -802,7 +802,7 @@ html[data-oc-platform="android"] .account-signout { min-height: 44px; }
    44-pixel-height mobile tap target. The knob ends at a 4-pixel inset. */
 .oc-runtime--android .notifications-layout {
   min-width: 0;
-  padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  padding: 10px 12px calc(16px + var(--oc-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
   overflow-x: hidden;
   touch-action: pan-y;
   overscroll-behavior: contain;

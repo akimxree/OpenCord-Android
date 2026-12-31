@@ -1,6 +1,6 @@
 [package]
 name = "opencord"
-version = "0.5.2"
+version = "0.5.3"
 description = "OpenCord mobile client for Android — end-to-end encrypted messaging, calls and communities"
 authors = ["OpenCord contributors"]
 license = "MIT"

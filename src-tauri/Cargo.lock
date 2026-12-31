@@ -3530,7 +3530,7 @@ dependencies = [
 
 [[package]]
 name = "opencord"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "android-native-keyring-store",
  "base64 0.22.1",

@@ -42,3 +42,36 @@
 .oc-runtime--android .stream-message.reply-swipe-ready .reply-swipe-indicator{background:#FF6B25;color:#111;box-shadow:0 0 0 3px rgba(255,107,37,.22);}
 .oc-runtime--android .stream-message.reply-swipe-ready .stream-bubble{outline:1px solid #FF9360;}
 @media(prefers-reduced-motion:reduce){.oc-runtime--android .stream-message>.stream-message-body,.reply-swipe-indicator{transition:none!important;}.pinned-jump-highlight .stream-bubble{animation:none;outline:2px solid #FF9360;}}
+/* Android 0.5.3: non-scrolling shell surfaces must not become hidden
+   programmatic scroll containers when focus or a pinned jump moves. */
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android,
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android > .conversation-stage,
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android > .conversation-stage.conversation-stage--feature,
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .call-chat-panel {
+  overflow: clip !important;
+}
+html[data-oc-platform="android"]:has(.oc-workspace),
+html[data-oc-platform="android"] body:has(.oc-workspace),
+html[data-oc-platform="android"] #root:has(.oc-workspace) {
+  overflow: clip;
+}
+/* Use the measured visual viewport, not a layout-height media query, because
+   Android WebView may keep its layout viewport large while the IME is open. */
+html.oc-compact-viewport .oc-workspace.oc-runtime--android .pinned-message-strip {
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+}
+html.oc-compact-viewport .oc-runtime--android .pinned-strip-heading {
+  flex: 0 1 auto;
+  max-width: 34%;
+}
+html.oc-compact-viewport .oc-runtime--android .pinned-strip-scroll {
+  flex: 1 1 0%;
+  width: 0;
+}
+html.oc-compact-viewport .oc-workspace.oc-runtime--android :is(.stage-scroll,.call-chat-scroll) {
+  padding-block: 0 !important;
+  min-height: 0 !important;
+}

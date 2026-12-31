@@ -1,5 +1,9 @@
 # Changelog / История изменений
 
+## [0.5.3]
+
+- Keep Android shell fixed when jumping to pinned messages or opening feature views. Compact the pinned bar in short keyboard viewports and scroll only message history.
+
 ## [0.5.2]
 
 - Responsive Android screens, styled global controls, call settings and compact continuation banner.

@@ -48,6 +48,7 @@ function syncVisibleViewport() {
   root.style.setProperty('--oc-viewport-height', height + 'px');
   root.style.setProperty('--oc-keyboard-inset', keyboardInset + 'px');
   root.classList.toggle('oc-keyboard-open', keyboardInset > 80);
+  root.classList.toggle('oc-compact-viewport', height <= 420);
   window.dispatchEvent(new CustomEvent('oc-viewport-change', { detail: { height, keyboardInset } }));
 }
 

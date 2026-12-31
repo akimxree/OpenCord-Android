@@ -2403,8 +2403,14 @@ export default function App() {
   };
   const jumpToPin=(id:string)=>{
     const target=document.getElementById('message-'+id);
-    if(target&&target.getClientRects().length){
-      target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+    const history=callChatVisible?callChatScrollRef.current:scrollRef.current;
+    if(target&&history?.contains(target)&&target.getClientRects().length){
+      // Scroll only the visible history. scrollIntoView also pans the stage
+      // and the WebView document when the keyboard reduces the viewport.
+      const bounds=history.getBoundingClientRect(),messageBounds=target.getBoundingClientRect();
+      const alignment=Math.max(0,(history.clientHeight-messageBounds.height)/2);
+      const top=Math.max(0,Math.min(history.scrollHeight-history.clientHeight,history.scrollTop+messageBounds.top-bounds.top-alignment));
+      history.scrollTo({top,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
       target.classList.add('pinned-jump-highlight');window.setTimeout(()=>target.classList.remove('pinned-jump-highlight'),1100);
     }else setPinPreviewId(id);
   };

@@ -4,6 +4,8 @@ on:
     branches: [test, stable]
   pull_request:
     branches: [test, stable]
+permissions:
+  contents: read
 jobs:
   frontend:
     runs-on: windows-latest
@@ -25,6 +27,7 @@ jobs:
             try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:1420/ | Out-Null; break } catch { Start-Sleep -Seconds 1 }
           }
       - run: npm run test:ui
+      - run: npm run test:ui:050
       - name: Stop Vite dev server
         if: always()
         shell: pwsh
@@ -56,3 +59,66 @@ jobs:
         working-directory: src-tauri
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
+
+  android-native-debug:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: android-debug
+      - run: npm ci
+      - name: Prepare Android SDK and NDK
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (-not $sdk -or -not (Test-Path $sdk)) { throw "Android SDK is missing from runner" }
+          $manager = Join-Path $sdk 'cmdline-tools/latest/bin/sdkmanager.bat'
+          if (-not (Test-Path $manager)) { throw "Android SDK manager is missing" }
+          (1..80 | ForEach-Object { 'y' }) | & $manager --licenses | Out-Null
+          & $manager 'platform-tools' 'platforms;android-37' 'ndk;27.3.13750724'
+          if ($LASTEXITCODE -ne 0) { throw "Android SDK/NDK installation failed" }
+          "ANDROID_HOME=$sdk" >> $env:GITHUB_ENV
+          "ANDROID_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
+          "NDK_HOME=$(Join-Path $sdk 'ndk/27.3.13750724')" >> $env:GITHUB_ENV
+      - name: Write placeholder Firebase config for compile only
+        shell: pwsh
+        run: |
+          # A synthetic project, not the deployed Firebase project or account.
+          # This exists only in the CI workspace; no FCM service is contacted.
+          $config = @{
+            project_info = @{ project_number = "123456789012"; project_id = "opencord-ci-only"; storage_bucket = "opencord-ci-only.invalid" }
+            client = @(@{
+              client_info = @{ mobilesdk_app_id = "1:123456789012:android:0000000000000000"; android_client_info = @{ package_name = "com.opencord.desktop" } }
+              api_key = @(@{ current_key = "CI_NOT_A_REAL_API_KEY" })
+              oauth_client = @()
+              services = @{}
+            })
+            configuration_version = "1"
+          }
+          $config | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 'src-tauri/gen/android/app/google-services.json'
+      - name: Android preflight (no installation or signing)
+        shell: pwsh
+        run: ./scripts/android-preflight.ps1
+      - name: Compile ARM64 debug APK (no release signing or publication)
+        run: npm run tauri android build -- --debug --apk --target aarch64
+      - name: Verify debug APK built
+        shell: pwsh
+        run: |
+          $apk = Get-ChildItem 'src-tauri/gen/android/app/build/outputs/apk' -Recurse -Filter '*.apk' | Where-Object Name -Like '*debug*'
+          if (-not $apk) { throw "Debug APK was not produced" }
+          $apk | Select-Object Name, Length

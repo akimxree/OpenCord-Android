@@ -51,3 +51,4 @@
  .oc-runtime--android .stream-message {transition:none!important;}
  .oc-runtime--android .conversation-stage,.oc-runtime--android .composer-reply-banner,.oc-runtime--android .pinned-message-strip,.oc-runtime--android .composer-media-picker {animation:none!important;}
 }
+.friend-qr-row { display:flex; padding: 8px 14px 0; }.friend-qr-row .friend-qr-button { margin:0; min-height:44px; }

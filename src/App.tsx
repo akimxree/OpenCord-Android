@@ -307,7 +307,7 @@ export default function App() {
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [conversationPreferences, setConversationPreferences] = useState<Record<string, ConversationPreferences>>({});
   const prefsRef = useRef(conversationPreferences); const prefsRevisionRef = useRef<Record<string, number>>({}); const navigationEpochRef = useRef(0);
-  const [conversationMenu, setConversationMenu] = useState<{id:string; name:string} | null>(null); const conversationPressRef = useRef<{timer:number; x:number; y:number} | null>(null); const conversationSuppressClickRef = useRef(0); const [clearHistoryConfirm, setClearHistoryConfirm] = useState<{id:string; scope:'mine'|'both';hideChat?:boolean} | null>(null);
+  const [conversationMenu, setConversationMenu] = useState<{id:string; name:string} | null>(null); const conversationPressRef = useRef<{timer:number; x:number; y:number} | null>(null); const conversationSuppressClickRef = useRef(0); const conversationMenuArmedRef = useRef(true); const messageMenuArmedRef = useRef(true); const [clearHistoryConfirm, setClearHistoryConfirm] = useState<{id:string; scope:'mine'|'both';hideChat?:boolean} | null>(null);
   const [prefsBusy, setPrefsBusy] = useState(false);
   const [clearHistoryError, setClearHistoryError] = useState('');
   const [recordingTarget, setRecordingTarget] = useState<{kind: RecordingKind; id: string} | null>(null);
@@ -2062,7 +2062,7 @@ export default function App() {
     } catch (error) { announce(String(error)); }
   };
   const openMessageMenuAt = (message: Message, x: number, y: number) => {
-    if (message.deletedAt) return;
+    if (message.deletedAt) return; messageMenuArmedRef.current = true;
     setMessageMenu({
       id: message.id,
       x: Math.max(8, Math.min(x, window.innerWidth - 210)),
@@ -2072,7 +2072,7 @@ export default function App() {
   };
   const openMessageMenu = (event: MouseEvent, message: Message) => {
     event.preventDefault(); event.stopPropagation();
-    openMessageMenuAt(message, event.clientX, event.clientY);
+    const touchOrigin = ((event.nativeEvent as PointerEvent).pointerType === 'touch' || (event.nativeEvent as PointerEvent).pointerType === 'pen' || performance.now() < suppressClickUntilRef.current); openMessageMenuAt(message, event.clientX, event.clientY); if (touchOrigin) messageMenuArmedRef.current = false;
   };
   const cancelMessageLongPress = () => {
     if (longPressRef.current !== null) {
@@ -2082,7 +2082,7 @@ export default function App() {
     longPressOriginRef.current = null;
   };
   const endMessageSwipe = (event?: ReactPointerEvent<HTMLElement>) => {
-    const origin = messageSwipeOriginRef.current;
+    if (suppressClickUntilRef.current === Number.POSITIVE_INFINITY) suppressClickUntilRef.current = performance.now() + 100; const origin = messageSwipeOriginRef.current;
     messageSwipeOriginRef.current = null;
     origin?.element.style.removeProperty('--reply-swipe'); origin?.element.classList.remove('reply-swipe-ready');
     cancelMessageLongPress();
@@ -2108,7 +2108,7 @@ export default function App() {
     if (!isAndroidRuntime || (event.pointerType !== 'touch' && event.pointerType !== 'pen') || event.clientX <= 24) return;
     if ((event.target as HTMLElement).closest('button, a, input, textarea')) return;
     cancelMessageLongPress();
-    const pointerY = event.clientY;
+    const pointerY = event.clientY; const originElement = event.currentTarget; const originPointer = event.pointerId;
     messageSwipeOriginRef.current = { x: event.clientX, y: event.clientY, id: event.pointerId, message, element: event.currentTarget, locked:false };
     longPressOriginRef.current = { x: event.clientX, y: event.clientY };
     longPressRef.current = window.setTimeout(() => {
@@ -2117,9 +2117,9 @@ export default function App() {
       messageSwipeOriginRef.current = null;
       // The release that follows a long-press would otherwise click straight
       // through the freshly opened sheet and close it again.
-      suppressClickUntilRef.current = performance.now() + 700;
+      suppressClickUntilRef.current = Number.POSITIVE_INFINITY; try { originElement.setPointerCapture(originPointer); } catch { /* release guard remains active */ }
       if (typeof navigator.vibrate === 'function') navigator.vibrate(8);
-      openMessageMenuAt(message, window.innerWidth - 180, pointerY);
+      openMessageMenuAt(message, window.innerWidth - 180, pointerY); messageMenuArmedRef.current = false;
     }, 430);
   };
   const dismissNotifyPrompt = () => {
@@ -2406,7 +2406,7 @@ export default function App() {
     } else setAndroidDrawerOpen(true);
   };
   const showNotifyPrompt = !isAndroidRuntime && !notifyPromptDismissed && activeView === 'chat' && !audioVideoSettingsOpen && !updatesOpen && !safetyOpen && !preferencesOpen;
-  return <main className={`oc-workspace${infoOpen && !callChatVisible && !featureViewOpen ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}${featureViewOpen ? ' oc-workspace--feature-view' : ''} ${isAndroidRuntime ? `oc-runtime--android android-screen--${androidSurface}${androidDrawerOpen ? ' android-drawer-open' : ''}` : 'oc-runtime--desktop'}`} data-android-screen={isAndroidRuntime ? androidSurface : undefined} onPointerDown={onNavigationPointerDown} onPointerMove={onNavigationPointerMove} onPointerUp={onNavigationPointerUp} onPointerCancel={() => { navigationSwipeOriginRef.current = null; }} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => { if (messageMenu && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }}>
+  return <main className={`oc-workspace${infoOpen && !callChatVisible && !featureViewOpen ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}${featureViewOpen ? ' oc-workspace--feature-view' : ''} ${isAndroidRuntime ? `oc-runtime--android android-screen--${androidSurface}${androidDrawerOpen ? ' android-drawer-open' : ''}` : 'oc-runtime--desktop'}`} data-android-screen={isAndroidRuntime ? androidSurface : undefined} onPointerDown={onNavigationPointerDown} onPointerMove={onNavigationPointerMove} onPointerUp={onNavigationPointerUp} onPointerCancel={() => { navigationSwipeOriginRef.current = null; }} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => { if (messageMenu && messageMenuArmedRef.current && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }}>
     <WindowChrome />
     {voiceCall.waitingCall && <aside className="waiting-call-banner" role="alertdialog" aria-label={t('call.waitingIncoming')}><Phone size={17}/><div><strong>{t('call.waitingIncoming')}</strong><span>{conversations?.find(item => item.peer.id === voiceCall.waitingCall?.peerId)?.peer.displayName || t('peer.connecting')}</span></div><button className="oc-btn" onClick={() => void voiceCall.declineWaiting()}>{t('call.declineShort')}</button><button className="oc-btn oc-btn--primary" onClick={() => { const waiting = voiceCall.waitingCall; if (waiting) void voiceCall.acceptWaiting().then(() => { if (waiting.peerId !== peer?.id) void openFriendChatRef.current(waiting.peerId, false); }); }}>{activeCall ? t('call.endAndAccept') : t('call.acceptShort')}</button></aside>}
     {activeCall && !displayCall && <aside className="active-call-banner" role="status"><Phone size={15}/><span>{t('call.activeElsewhere')}</span><button type="button" className="oc-btn" onClick={() => { if (voiceCall.call.peerId === peer?.id) { setCallMinimized(false); setAndroidScreen('chat'); setActiveView('chat'); } else void openFriendChat(voiceCall.call.peerId); }}>{t('call.returnToCall')}</button>{remotePhase !== 'idle' && <button className="oc-btn" onClick={() => void stopRemoteControl()}>{t('remote.stop')}</button>}<button type="button" className="oc-btn oc-btn--danger" onClick={() => void voiceCall.end()}>{t('call.end')}</button></aside>}
@@ -2551,11 +2551,11 @@ export default function App() {
             if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); }
           };
           return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem}
-            onContextMenu={event => { event.preventDefault(); event.stopPropagation(); if (item.key !== 'current') setConversationMenu({id:item.key,name:itemName}); }}
-            onPointerDown={event => { if (event.pointerType === 'mouse' || item.key === 'current') return; if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); const timer = window.setTimeout(() => { conversationSuppressClickRef.current = performance.now() + 700; setConversationMenu({id:item.key,name:itemName}); conversationPressRef.current = null; }, 500); conversationPressRef.current = {timer,x:event.clientX,y:event.clientY}; }}
+            onContextMenu={event => { event.preventDefault(); event.stopPropagation(); if (item.key !== 'current') { const pointer=(event.nativeEvent as PointerEvent).pointerType; if (pointer === 'touch' || pointer === 'pen' || performance.now() < conversationSuppressClickRef.current) conversationMenuArmedRef.current=false; else conversationMenuArmedRef.current=true; setConversationMenu({id:item.key,name:itemName}); } }}
+            onPointerDown={event => { conversationSuppressClickRef.current=0; if (event.pointerType === 'mouse' || item.key === 'current') return; if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); const element=event.currentTarget, pointerId=event.pointerId; const timer = window.setTimeout(() => { conversationSuppressClickRef.current = Number.POSITIVE_INFINITY; conversationMenuArmedRef.current=false; try { element.setPointerCapture(pointerId); } catch { /* fresh-action guard remains */ } setConversationMenu({id:item.key,name:itemName}); conversationPressRef.current = null; }, 500); conversationPressRef.current = {timer,x:event.clientX,y:event.clientY}; }}
             onPointerMove={event => { const press = conversationPressRef.current; if (press && Math.hypot(event.clientX-press.x,event.clientY-press.y) > 12) {clearTimeout(press.timer); conversationPressRef.current=null;} }}
-            onPointerUp={() => {if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); conversationPressRef.current=null;}}
-            onPointerCancel={() => {if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); conversationPressRef.current=null;}}>
+            onPointerUp={() => {if(conversationSuppressClickRef.current === Number.POSITIVE_INFINITY) conversationSuppressClickRef.current=performance.now()+100; if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); conversationPressRef.current=null;}}
+            onPointerCancel={() => {if(conversationSuppressClickRef.current === Number.POSITIVE_INFINITY) conversationSuppressClickRef.current=performance.now()+100; if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); conversationPressRef.current=null;}}>
             <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} showStatus={isAndroidRuntime} /></div>
             <div className="conversation-card-main"><div className="conversation-card-title"><strong>{conversationPreferences[item.key]?.pinned && <Pin size={12} aria-label={t('chat.pinned')} />} {itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
           </button>;
@@ -2645,8 +2645,8 @@ export default function App() {
       if (!selected) return null;
       const closeMenuThenReact = (emoji: string) => { setMessageMenu(null); void toggleReaction(selected, emoji); };
       return <>
-        {isAndroidRuntime && <div className="message-menu-scrim" aria-hidden="true" onClick={() => { if (performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }} />}
-        <div className={`message-context-menu${isAndroidRuntime ? ' message-context-menu--sheet' : ''}${messageMenu.emojiOpen ? ' is-emoji-open' : ''}`} style={isAndroidRuntime ? undefined : { left: messageMenu.x, top: messageMenu.y }} onClick={(event) => event.stopPropagation()} role="menu" aria-label={t('chat.messageActions')}>
+        {isAndroidRuntime && <div className="message-menu-scrim" aria-hidden="true" onPointerDown={() => {messageMenuArmedRef.current=true;suppressClickUntilRef.current=0;}} onClick={() => { if (messageMenuArmedRef.current && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }} />}
+        <div className={`message-context-menu${isAndroidRuntime ? ' message-context-menu--sheet' : ''}${messageMenu.emojiOpen ? ' is-emoji-open' : ''}`} style={isAndroidRuntime ? undefined : { left: messageMenu.x, top: messageMenu.y }} onPointerDownCapture={() => {messageMenuArmedRef.current=true;}} onKeyDownCapture={event=>{if(event.key==="Enter"||event.key===" ")messageMenuArmedRef.current=true;}} onClickCapture={event=>{if(!messageMenuArmedRef.current){event.preventDefault();event.stopPropagation();}}} onClick={(event) => event.stopPropagation()} role="menu" aria-label={t('chat.messageActions')}>
           {isAndroidRuntime && <span className="message-menu-grip" aria-hidden="true" />}
           <div className="message-menu-reactions" role="group" aria-label={t('chat.quickReactions')}>
             {['👍', '❤️', '🔥', '😂', '🎉', '👀'].map((emoji) => <button type="button" key={emoji} className="message-menu-reaction" aria-label={t('chat.reactionLabel', { emoji })} autoFocus={emoji === '👍'} onClick={() => closeMenuThenReact(emoji)}>{emoji}</button>)}
@@ -2667,7 +2667,7 @@ export default function App() {
     })()}
     {recordingTarget && !activeCall && <MediaMessageRecorder kind={recordingTarget.kind} onClose={() => setRecordingTarget(null)} onSend={file => sendRecordedMessage(file, recordingTarget.id)} />}
     {conversationMenu && <Modal title={conversationMenu.name} closeLabel={t('common.close')} onClose={() => setConversationMenu(null)}>
-      <div className="conversation-context-actions"><button className="oc-btn oc-btn--danger" onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationMenu.id,scope:'mine',hideChat:true}); setConversationMenu(null); }}><Trash2 size={16}/> {t('chat.deleteConversation')}</button><button className="oc-btn oc-btn--danger" onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationMenu.id,scope:'both',hideChat:true}); setConversationMenu(null); }}><Trash2 size={16}/> {t('chat.deleteConversationBoth')}</button></div></Modal>}
+      <div className="conversation-context-actions" onPointerDownCapture={()=>{conversationMenuArmedRef.current=true;}} onKeyDownCapture={event=>{if(event.key==="Enter"||event.key===" ")conversationMenuArmedRef.current=true;}} onClickCapture={event=>{if(!conversationMenuArmedRef.current){event.preventDefault();event.stopPropagation();}}}><button className="oc-btn oc-btn--danger" onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationMenu.id,scope:'mine',hideChat:true}); setConversationMenu(null); }}><Trash2 size={16}/> {t('chat.deleteConversation')}</button><button className="oc-btn oc-btn--danger" onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationMenu.id,scope:'both',hideChat:true}); setConversationMenu(null); }}><Trash2 size={16}/> {t('chat.deleteConversationBoth')}</button></div></Modal>}
     {clearHistoryConfirm && <Modal title={t(clearHistoryConfirm.hideChat ? (clearHistoryConfirm.scope === 'both' ? 'chat.deleteConversationBoth' : 'chat.deleteConversation') : (clearHistoryConfirm.scope === 'both' ? 'chat.clearBoth' : 'chat.clearHistory'))} closeLabel={t('common.close')} description={t(clearHistoryConfirm.hideChat ? (clearHistoryConfirm.scope === 'both' ? 'chat.deleteConversationBothConfirm' : 'chat.deleteConversationConfirm') : (clearHistoryConfirm.scope === 'both' ? 'chat.clearBothConfirm' : 'chat.clearHistoryConfirm'))} onClose={() => setClearHistoryConfirm(null)} footer={<><button className="oc-btn" onClick={() => setClearHistoryConfirm(null)} disabled={prefsBusy}>{t('common.cancel')}</button><button className="oc-btn oc-btn--danger" disabled={prefsBusy} onClick={() => void clearCurrentHistory()}>{t(clearHistoryConfirm.hideChat ? (clearHistoryConfirm.scope === 'both' ? 'chat.deleteConversationBoth' : 'chat.deleteConversation') : (clearHistoryConfirm.scope === 'both' ? 'chat.clearBoth' : 'chat.clearHistory'))}</button></>}>{clearHistoryError && <p role="alert">{clearHistoryError}</p>}</Modal>}
     {deleteConfirmMessageId && <ConfirmDeleteModal onCancel={() => setDeleteConfirmMessageId(null)} onConfirm={() => void deleteMessage(deleteConfirmMessageId)} />}
     {selectedPreview && <div className="attachment-lightbox" role="dialog" aria-modal="true" aria-label={selectedPreview.name} onClick={() => setSelectedPreview(null)}>

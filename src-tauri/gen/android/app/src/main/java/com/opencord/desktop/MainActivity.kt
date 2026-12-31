@@ -24,20 +24,38 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   // Handle Android system Back only while the foreground web UI can go back.
   // At the root screen it stays disabled, preserving normal OS navigation.
+  private var backDispatchPending = false
+  private var backDispatchGeneration = 0L
   private val appBackCallback = object : OnBackPressedCallback(false) {
     override fun handleOnBackPressed() {
+      if (backDispatchPending) return
       val view = webView
       if (view == null) {
         isEnabled = false
         onBackPressedDispatcher.onBackPressed()
         return
       }
-      view.evaluateJavascript("window.dispatchEvent(new Event('opencord-native-back',{cancelable:true}))") { result ->
-        // dispatchEvent returns true only when nobody handled the event.
-        if (result == "true") {
+      backDispatchPending = true
+      val generation = ++backDispatchGeneration
+      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        if (backDispatchPending && backDispatchGeneration == generation) {
+          backDispatchPending = false
           isEnabled = false
           onBackPressedDispatcher.onBackPressed()
         }
+      }, 750)
+      try { view.evaluateJavascript("window.dispatchEvent(new Event('opencord-native-back',{cancelable:true}))") { result ->
+        if (!backDispatchPending || backDispatchGeneration != generation) return@evaluateJavascript
+        backDispatchPending = false
+        // dispatchEvent returns true only when nobody handled the event.
+        if (result != "false") {
+          isEnabled = false
+          onBackPressedDispatcher.onBackPressed()
+        }
+      } } catch (_: Exception) {
+        backDispatchPending = false
+        isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
       }
     }
   }
@@ -198,6 +216,8 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     stopCapture()
     releaseCallAudio()
+    backDispatchPending = false
+    backDispatchGeneration += 1
     appBackCallback.isEnabled = false
     webView?.removeJavascriptInterface("OpenCordNavigation")
     webView?.removeJavascriptInterface("OpenCordScreen")

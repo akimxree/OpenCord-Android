@@ -90,11 +90,18 @@ try {
   check('left swipe does not trigger reply',await page.locator('.composer-reply-banner').count()===0);
   await swipe(px,py,5,-70);
   check('vertical scroll does not trigger reply',await page.locator('.composer-reply-banner').count()===0);
+  // A prolonged real touch release and a click without fresh pointer-down
+  // must never reach reaction/reply/pin/delete actions under the opening sheet.
+  await bubble.scrollIntoViewIfNeeded();const holdBox=await bubble.boundingBox();const hx=Math.max(36,holdBox.x+12),hy=holdBox.y+holdBox.height/2;
+  const pinAction=page.getByRole('menuitem',{name:'Pin message',exact:true});
+  await touch('touchStart',hx,hy);await pinAction.waitFor({timeout:3000});await page.waitForTimeout(1100);await touch('touchEnd',hx,hy);
+  await pinAction.waitFor({timeout:3000});
+  await pinAction.evaluate(element=>element.click());
+  check('long message hold release or click-through cannot pin',await pinAction.isVisible()&&await page.evaluate(()=>!window.calls.some(c=>c.cmd==='conversation_message_pin')));
   // Delay a preferences GET that took its snapshot before the mutation.
   await page.evaluate(()=>{window.slowPrefs=true;window.emit('conversation-preferences',{conversationId:'c-sam',recipientId:'self',preferences:null});});
   await page.waitForTimeout(100);
-  await page.locator('.stream-message').first().click({button:'right'});
-  await page.getByRole('menuitem',{name:'Pin message',exact:true}).tap();
+  await pinAction.tap();
   await page.locator('.pinned-message-strip button').waitFor();
   await page.waitForTimeout(1500);
   check('late stale GET cannot remove visible pinned-message strip',await page.locator('.pinned-message-strip button').isVisible());
@@ -106,10 +113,21 @@ try {
   const bobBox=await bob.boundingBox(); await touch('touchStart',bobBox.x+bobBox.width/2,bobBox.y+bobBox.height/2); await page.waitForTimeout(620); await touch('touchEnd',0,0);
   const menu=page.getByRole('dialog',{name:'Bob'});
   await menu.waitFor();
+  const deleteBoth=menu.getByRole('button',{name:'Delete chat for both',exact:true});
+  await deleteBoth.evaluate(element=>element.click());
+  check('650ms hold release and click-through do not choose two-party delete',await menu.isVisible()&&await page.getByRole('dialog',{name:'Delete chat for both'}).count()===0);
   check('native Back enabled for row modal',await page.evaluate(()=>window.nativeBackEnabled));
   check('native Back closes modal instead of deleting chat',await page.evaluate(()=>!window.dispatchEvent(new Event('opencord-native-back',{cancelable:true}))));
   await menu.waitFor({state:'detached'});
   check('back at root is no longer intercepted',await page.evaluate(()=>!window.nativeBackEnabled));
+  // Hold longer than an arbitrary suppression timer, then release.
+  await touch('touchStart',bobBox.x+bobBox.width/2,bobBox.y+bobBox.height/2);await page.waitForTimeout(1500);await touch('touchEnd',0,0);
+  await menu.waitFor();await deleteBoth.evaluate(element=>element.click());
+  check('1.5-second hold still requires a fresh deliberate tap',await menu.isVisible());
+  await deleteBoth.tap();
+  const bothConfirm=page.getByRole('dialog',{name:'Delete chat for both'});await bothConfirm.waitFor();
+  await bothConfirm.getByRole('button',{name:'Cancel',exact:true}).tap();
+  check('deliberately opening and cancelling two-party confirmation never invokes deletion',await page.evaluate(()=>!window.calls.some(c=>c.cmd==='conversation_preferences_clear_both')));
   await bob.click({button:'right'});await menu.waitFor();
   check('Android chat row long press opens destructive choices',await menu.getByRole('button',{name:'Delete chat',exact:true}).isVisible());
   await menu.getByRole('button',{name:'Delete chat',exact:true}).tap();

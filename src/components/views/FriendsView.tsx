@@ -98,7 +98,6 @@ export function FriendsView({ username, onQr, overview, query, results, error, l
 
   return <div className="feature-view friends-view">
     {qrOpen && <ProfileQr username={username} onScan={value => { setQrOpen(false); onQr(value); }} onClose={() => setQrOpen(false)} />}
-    <button type="button" className="friend-action friend-action--primary friend-qr-button" onClick={() => setQrOpen(true)}><QrCode size={16}/> {t('friends.qrTitle')}</button>
     <header className="feature-head">
       <div className="feature-head-icon"><Users size={22} /></div>
       <div className="feature-head-text">
@@ -116,6 +115,7 @@ export function FriendsView({ username, onQr, overview, query, results, error, l
       <input value={query} onChange={(event) => onQuery(event.target.value)} placeholder={t('friends.search')} aria-label={t('friends.search')} />
       <button type="submit" className="oc-btn oc-btn--primary" disabled={loading || !query.trim()}>{t('friends.find')}</button>
     </form>
+    <div className="friend-qr-row"><button type="button" className="friend-action friend-action--primary friend-qr-button" onClick={() => setQrOpen(true)}><QrCode size={16}/> {t('friends.qrTitle')}</button></div>
 
     {error && <p className="friends-alert" role="alert">{error}</p>}
 

@@ -2646,7 +2646,7 @@ export default function App() {
       </div>
       <div className="rail-bottom">
         <button type="button" className={`rail-item${activeView === 'friends' ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
-        <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label="Сообщества" title="Сообщества" onClick={openCommunity}><Radio size={18} /></button>
+        <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label={t('nav.community')} title={t('nav.community')} onClick={openCommunity}><Radio size={18} /></button>
         <button type="button" className={`rail-item${updatesOpen ? ' rail-item--active' : ''}`} aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button>
         <button type="button" className={`rail-item${safetyOpen ? ' rail-item--active' : ''}`} aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button>
         <button type="button" className={`rail-item${audioVideoSettingsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>

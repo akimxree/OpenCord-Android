@@ -272,8 +272,10 @@ async function run() {
       const ownBubble = await own.locator('.stream-bubble').boundingBox();
       assert.ok(ownBubble.x + ownBubble.width > peerBubble.x + peerBubble.width + 20, 'Telegram-style own bubbles align to the right');
       assert.ok(ownBubble.x + ownBubble.width <= 390 && ownBubble.x >= 0);
-      const androidOwnBg = await own.locator('.stream-bubble').evaluate((el) => getComputedStyle(el).backgroundImage);
-      assert.notEqual(androidOwnBg, 'none');
+      const androidOwnBg = await own.locator('.stream-bubble').evaluate((el) => getComputedStyle(el).backgroundColor);
+      const androidPeerBg = await peer.locator('.stream-bubble').evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert.equal(androidOwnBg, 'rgb(38, 59, 99)', 'Midnight outgoing bubble uses the muted navy palette');
+      assert.notEqual(androidOwnBg, androidPeerBg, 'outgoing remains visually distinct from incoming');
       assert.equal(await own.locator('.stream-avatar').evaluate((el) => getComputedStyle(el).display), 'none');
       assert.equal(await peer.locator('.stream-author').evaluate((el) => getComputedStyle(el).display), 'none');
       pass('Android: bubble timeline differs from PC (right-aligned own bubbles, no author rows)', '');

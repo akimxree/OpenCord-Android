@@ -38,7 +38,7 @@
 .pinned-message-strip{display:flex;flex:0 0 auto;gap:6px;overflow-x:auto;min-width:0;padding:6px 12px;border-bottom:1px solid rgba(255,255,255,.09)}
 .pinned-message-strip button{max-width:100%;min-width:0;white-space:nowrap;overflow:hidden}.pinned-message-strip button span{overflow:hidden;text-overflow:ellipsis}
 
-.oc-runtime--android .stream-message.reply-swipe-ready .stream-bubble { outline:1px solid var(--oc-accent,#ff6b25); }
+.oc-runtime--android .stream-message.reply-swipe-ready .stream-bubble { outline:1px solid var(--oc-accent,var(--color-primary)); }
 @keyframes oc-mobile-pane-in { from {opacity:.55;transform:translateX(10px)} to {opacity:1;transform:translateX(0)} }
 @media(prefers-reduced-motion:no-preference) {
  .oc-runtime--android.android-screen--chat > .conversation-stage { animation:oc-mobile-pane-in 170ms ease-out both; }

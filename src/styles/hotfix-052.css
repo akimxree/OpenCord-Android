@@ -1,5 +1,5 @@
 /* OpenCord 0.5.2: stable mobile shared-space controls and direct-manipulation feedback. */
-.oc-workspace.oc-runtime--android .active-call-banner{position:relative!important;inset:auto!important;transform:none!important;display:flex;align-items:center;justify-content:space-between;flex:0 0 auto;flex-wrap:wrap;gap:7px;box-sizing:border-box;width:auto!important;max-width:100%!important;margin:0;padding:7px 9px;border-radius:12px;background:#141B1A;border:1px solid #3C594F;color:#E5F4ED;box-shadow:none;z-index:auto;}
+.oc-workspace.oc-runtime--android .active-call-banner{position:relative!important;inset:auto!important;transform:none!important;display:flex;align-items:center;justify-content:space-between;flex:0 0 auto;flex-wrap:wrap;gap:7px;box-sizing:border-box;width:auto!important;max-width:100%!important;margin:0;padding:7px 9px;border-radius:12px;background:#141B1A;border:1px solid #3C594F;color:var(--color-text-primary);box-shadow:none;z-index:auto;}
 .oc-workspace.oc-runtime--android .conversation-stage>.active-call-banner{margin:6px 12px;}
 .oc-workspace.oc-runtime--android .oc-feature-host:has(>.active-call-banner){flex-direction:column;}
 .oc-workspace.oc-runtime--android .oc-feature-host>.active-call-banner{margin:8px 12px 0;}
@@ -12,24 +12,24 @@
 .oc-workspace .shared-stat-action:nth-child(n+3){margin-top:7px;}
 .shared-stat-action>span:nth-child(2){min-width:0;flex:1;display:grid;gap:3px;}
 .shared-stat-action strong,.shared-stat-action small{overflow-wrap:anywhere;}
-.shared-stat-action>svg{flex:none;color:#A9ADBB;}
-.shared-stat-action:hover,.shared-stat-action:active{border-color:rgba(255,94,0,.35);background:#201B1B;}
-.shared-stat-action:focus-visible{outline:2px solid #FF9360;outline-offset:1px;}
+.shared-stat-action>svg{flex:none;color:var(--color-text-secondary);}
+.shared-stat-action:hover,.shared-stat-action:active{border-color:rgba(130, 167, 255,.35);background:var(--color-surface-elevated);}
+.shared-stat-action:focus-visible{outline:2px solid var(--color-primary);outline-offset:1px;}
 .shared-stat-action:disabled{opacity:.5;cursor:default;}
 /* Pins occupy their own non-scrolling flex row above history, never inside it. */
 .oc-workspace .pinned-message-strip{display:flex!important;flex-direction:column;flex:0 0 auto!important;min-width:0;width:100%;box-sizing:border-box;gap:5px;padding:7px 10px 8px;overflow:hidden;border-bottom:1px solid rgba(255,255,255,.09);background:#12141A;position:relative;z-index:2;}
-.pinned-strip-heading{display:flex;align-items:center;gap:7px;min-width:0;font:600 10px/1.3 inherit;color:#FF9360;}
+.pinned-strip-heading{display:flex;align-items:center;gap:7px;min-width:0;font:600 10px/1.3 inherit;color:var(--color-primary);}
 .pinned-strip-heading span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;}
-.pinned-strip-heading b{border-radius:8px;background:#37241C;color:#FFD2B4;padding:2px 6px;font-size:10px;}
+.pinned-strip-heading b{border-radius:8px;background:var(--color-surface-hover);color:var(--color-primary-hover);padding:2px 6px;font-size:10px;}
 .pinned-strip-scroll{display:flex;gap:6px;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;touch-action:pan-x;scrollbar-width:thin;padding-block:1px;}
-.oc-workspace .pinned-strip-item{appearance:none;display:flex;align-items:center;gap:7px;flex:0 0 auto;max-width:min(100%,290px);min-height:34px;padding:5px 9px;min-width:0;border:1px solid #423326;border-radius:9px;background:#211B1A;color:#E7DFD7;text-align:left;font:600 12px/1.25 inherit;cursor:pointer;}
+.oc-workspace .pinned-strip-item{appearance:none;display:flex;align-items:center;gap:7px;flex:0 0 auto;max-width:min(100%,290px);min-height:34px;padding:5px 9px;min-width:0;border:1px solid var(--color-accent-muted);border-radius:9px;background:var(--color-surface-elevated);color:var(--color-primary-hover);text-align:left;font:600 12px/1.25 inherit;cursor:pointer;}
 .oc-runtime--android .pinned-strip-item{min-height:44px;}
-.pinned-strip-item svg{flex:none;color:#FF9360;}
+.pinned-strip-item svg{flex:none;color:var(--color-primary);}
 .pinned-strip-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.pinned-strip-item:hover,.pinned-strip-item:active{border-color:#FF9360;background:#30231D;}
-.pinned-strip-item:focus-visible{outline:2px solid #FF9360;outline-offset:1px;}
+.pinned-strip-item:hover,.pinned-strip-item:active{border-color:var(--color-primary);background:var(--color-surface-hover);}
+.pinned-strip-item:focus-visible{outline:2px solid var(--color-primary);outline-offset:1px;}
 .pinned-preview-text{overflow-wrap:anywhere;white-space:pre-wrap;font-size:14px;line-height:1.5;color:inherit;}
-@keyframes oc-pin-jump{0%,60%{outline:2px solid #FF9360;outline-offset:3px;background:rgba(255,94,0,.11);}100%{outline-color:transparent;background:transparent;}}
+@keyframes oc-pin-jump{0%,60%{outline:2px solid var(--color-primary);outline-offset:3px;background:rgba(130, 167, 255,.11);}100%{outline-color:transparent;background:transparent;}}
 .pinned-jump-highlight .stream-bubble{animation:oc-pin-jump 1s ease;}
 /* The row has its own editorial entrance animation, whose filled transform
    previously masked the swipe transform. Move the bubble on a separate node. */
@@ -44,13 +44,13 @@
    the gap created by the drag, rather than over the avatar (or own bubble).
    Reveal it only after the 32px badge has clearance; hide it immediately
    on release/cancel so the returning bubble never sweeps underneath it. */
-.oc-runtime--android .reply-swipe-indicator{display:grid;place-items:center;position:absolute;left:40px;top:50%;width:32px;height:32px;border-radius:50%;background:#2B211B;color:#FF9360;border:1px solid rgba(255,147,96,.28);pointer-events:none;opacity:0;transform:translateY(-50%) scale(calc(.78 + var(--reply-progress,0)*.22));transition:none;}
+.oc-runtime--android .reply-swipe-indicator{display:grid;place-items:center;position:absolute;left:40px;top:50%;width:32px;height:32px;border-radius:50%;background:var(--color-surface-elevated);color:var(--color-primary);border:1px solid rgba(130, 167, 255,.28);pointer-events:none;opacity:0;transform:translateY(-50%) scale(calc(.78 + var(--reply-progress,0)*.22));transition:none;}
 .oc-runtime--android .stream-message--mine .reply-swipe-indicator{left:4px;}
 .oc-runtime--android .stream-message.reply-swipe-dragging .reply-swipe-indicator{opacity:clamp(0,calc((var(--reply-progress,0) - .84)*6.25),1);}
 .oc-runtime--android .stream-message.reply-swipe-dragging .reply-swipe-indicator{transition:none!important;}
-.oc-runtime--android .stream-message.reply-swipe-ready .reply-swipe-indicator{background:#FF6B25;color:#111;box-shadow:0 0 0 3px rgba(255,107,37,.22);}
-.oc-runtime--android .stream-message.reply-swipe-ready .stream-bubble{outline:1px solid #FF9360;}
-@media(prefers-reduced-motion:reduce){.oc-runtime--android .stream-message>.stream-message-body,.reply-swipe-indicator{transition:none!important;}.pinned-jump-highlight .stream-bubble{animation:none;outline:2px solid #FF9360;}}
+.oc-runtime--android .stream-message.reply-swipe-ready .reply-swipe-indicator{background:var(--color-primary);color:#111;box-shadow:0 0 0 3px rgba(130, 167, 255,.22);}
+.oc-runtime--android .stream-message.reply-swipe-ready .stream-bubble{outline:1px solid var(--color-primary);}
+@media(prefers-reduced-motion:reduce){.oc-runtime--android .stream-message>.stream-message-body,.reply-swipe-indicator{transition:none!important;}.pinned-jump-highlight .stream-bubble{animation:none;outline:2px solid var(--color-primary);}}
 /* Android 0.5.3: non-scrolling shell surfaces must not become hidden
    programmatic scroll containers when focus or a pinned jump moves. */
 html[data-oc-platform="android"] .oc-workspace.oc-runtime--android,

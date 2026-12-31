@@ -1,0 +1,171 @@
+/* Midnight: visual composition on top of the existing tested adaptive shell.
+   Layout, touch targets, scroll containers and motion state machines remain in
+   their original component styles. All light is static, not a live blur layer. */
+:root {
+  --midnight-orbit: radial-gradient(ellipse at 50% 105%, rgba(52,86,158,.20), transparent 58%);
+  --midnight-top: radial-gradient(ellipse at 50% -18%, rgba(130,167,255,.17), transparent 49%);
+  --midnight-panel: var(--midnight-top), linear-gradient(170deg,var(--color-surface),var(--color-background));
+  --midnight-card: linear-gradient(155deg,var(--color-surface-elevated),var(--color-surface));
+  --midnight-edge: 1px solid var(--color-border);
+}
+html, body { background:var(--color-background); }
+body { accent-color:var(--color-primary); }
+:focus-visible { outline-color:var(--color-primary-hover) !important; }
+/* Authentication: a single brand wordmark and orbital horizon behind a calm,
+   opaque sign-in card. The illustrations are CSS, not images or animation. */
+.auth-screen {
+  position:relative;
+  isolation:isolate;
+  background:var(--midnight-orbit),radial-gradient(ellipse at 48% 0%,rgba(97,131,199,.15),transparent 44%),var(--color-background) !important;
+}
+.auth-screen::before {
+  content:'OpenCord';
+  position:absolute;
+  z-index:-1;
+  top:5%;left:50%;
+  width:max-content;
+  transform:translateX(-50%);
+  font-size:clamp(72px,16vw,190px);
+  font-weight:700;letter-spacing:-.085em;line-height:1;
+  color:#b6c0d0;
+  background:linear-gradient(180deg,#f3f5fa 0%,#637fae 60%,#11151d 100%);
+  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
+  pointer-events:none;user-select:none;
+}
+.auth-screen::after {
+  content:'';position:absolute;z-index:-1;pointer-events:none;
+  left:-30%;right:-30%;height:39%;bottom:-22%;
+  border:1px solid rgba(130,167,255,.24);border-radius:50%;
+  background:radial-gradient(ellipse at 50% 0%,rgba(67,102,177,.13),transparent 45%);
+}
+.auth-card {
+  position:relative;z-index:1;
+  border:var(--midnight-edge) !important;
+  border-radius:24px !important;
+  background:radial-gradient(ellipse at 50% -20%,rgba(130,167,255,.20),transparent 43%),var(--midnight-orbit),linear-gradient(170deg,#121824,#080a0f 50%,#101722) !important;
+  box-shadow:0 20px 55px rgba(0,0,0,.37),inset 0 1px rgba(243,245,250,.05) !important;
+}
+.auth-brand,.rail-brand { background:var(--color-background) !important;box-shadow:none !important; }
+.auth-card h1 em,.auth-card h1 span { color:var(--color-primary) !important;text-shadow:none !important; }
+.auth-card .auth-field input { border-radius:999px !important;background:rgba(8,10,15,.72) !important;border-color:var(--color-border) !important; }
+.auth-card .auth-field input:focus { border-color:var(--color-primary) !important; }
+.auth-card .auth-field>span { color:var(--color-text-secondary);letter-spacing:.11em; }
+.auth-submit { border-radius:999px !important; }
+.auth-submit:disabled { background:var(--color-surface-elevated) !important;color:var(--color-text-muted) !important;opacity:1 !important;box-shadow:none !important; }
+.auth-card .auth-switch {color:var(--color-primary-hover) !important;text-decoration-thickness:1px;text-underline-offset:3px;}
+@media (min-height:620px) and (max-width:599px) {
+  html[data-oc-platform="android"] .auth-screen::before { top:max(16px,var(--oc-safe-area-top,0px));font-size:clamp(58px,19.5vw,100px); }
+  html[data-oc-platform="android"] .auth-card { margin-block:max(76px,10vh) auto; }
+}
+html[data-oc-platform="android"] .auth-screen:has(input:focus)::before,
+html.oc-keyboard-open[data-oc-platform="android"] .auth-screen::before {opacity:.28;}
+/* Blue-black surfaces and rounded edge treatments, preserving safe-area shell. */
+.oc-workspace,.conversation-stage { background:var(--color-background) !important; }
+.oc-workspace .inbox-panel {background:var(--midnight-panel) !important;border-color:var(--color-border) !important;}
+.oc-workspace .icon-rail {background:var(--midnight-panel) !important;border-color:var(--color-border) !important;}
+.oc-workspace :is(.stage-header,.android-appbar) {background:linear-gradient(180deg,var(--color-surface-elevated),var(--color-surface)) !important;border-bottom:1px solid var(--color-border) !important;}
+.oc-workspace.oc-runtime--android .stage-scroll,
+.oc-workspace .call-chat-panel .stage-scroll {
+  background:var(--midnight-top),var(--midnight-orbit),var(--color-background) !important;
+}
+.oc-workspace .stage-name { color:var(--color-text-primary) !important; }
+.oc-workspace .conversation-card {border-radius:17px !important;}
+.oc-workspace .conversation-card--active {background:linear-gradient(110deg,rgba(130,167,255,.18),rgba(17,21,29,.7)) !important;border-color:var(--color-border) !important;box-shadow:none !important;}
+.oc-workspace .conversation-search {background:rgba(17,21,29,.82) !important;border-radius:999px !important;border-color:var(--color-border) !important;}
+.oc-workspace .conversation-card-title strong,.oc-workspace .conversation-card-main p {color:var(--color-text-primary);}
+.oc-workspace .conversation-card-main p {color:var(--color-text-secondary);}
+.oc-avatar,.oc-workspace .stream-avatar,.p2p-avatar,.p2p-msg-avatar {
+  background:linear-gradient(145deg,#293447,#11151d) !important;
+  color:var(--color-text-primary) !important;
+  box-shadow:none !important;
+}
+/* The status artwork retains its independent green/red/gray meaning. Only
+   selected navigation controls receive neutral white action treatment. */
+.oc-workspace .rail-item--active {background:var(--color-action) !important;color:var(--color-action-text) !important;box-shadow:none !important;}
+.oc-workspace.oc-runtime--android .rail-item--active {background:var(--color-surface-hover) !important;color:var(--color-primary-hover) !important;border-color:var(--color-border-strong) !important;}
+.oc-workspace .rail-item--active i {background:var(--color-primary) !important;}
+.oc-workspace .rail-status.is-active {background:var(--color-surface-hover) !important;box-shadow:inset 0 0 0 1px var(--color-border-strong) !important;}
+/* Message hierarchy: opaque neutral incoming, muted blue outgoing. No heavy
+   glow; the bubble remains visually anchored to its avatar and reply gesture. */
+.oc-workspace.oc-runtime--android .stream-bubble,
+.oc-workspace .call-chat-panel .stream-bubble {
+  background:var(--color-surface-elevated) !important;border-color:var(--color-border) !important;color:var(--color-text-primary) !important;box-shadow:none !important;
+}
+.oc-workspace.oc-runtime--android .stream-message--mine .stream-bubble,
+.oc-workspace .call-chat-panel .stream-message--mine .stream-bubble {
+  background:var(--color-bubble-outgoing) !important;border-color:rgba(130,167,255,.24) !important;color:var(--color-text-primary) !important;
+}
+.oc-workspace .composer-zone {background:var(--color-background) !important;}
+.oc-workspace .composer-shell {background:var(--color-surface-elevated) !important;border-color:var(--color-border) !important;box-shadow:none !important;}
+.oc-workspace .composer-shell textarea::placeholder {color:var(--color-text-muted);}
+.oc-workspace :is(.stage-action--selected,.stage-action:hover) {color:var(--color-primary-hover) !important;background:rgba(130,167,255,.10) !important;}
+/* A coherent action hierarchy: use white only on deliberate primary actions.
+   Danger and live call controls maintain their own semantic colors. */
+.auth-submit:not(:disabled),
+.oc-workspace :is(.oc-button--primary,.oc-btn--primary,.friend-action--primary,.p2p-primary,.p2p-compose button[type=submit],.composer-send):not(:disabled),
+.oc-dialog :is(.oc-btn--primary,.oc-button--primary,.av-settings__test--primary):not(:disabled) {
+  background:var(--color-action) !important;color:var(--color-action-text) !important;border-color:var(--color-action) !important;box-shadow:none !important;
+}
+.auth-submit:hover:not(:disabled),
+.oc-workspace :is(.oc-button--primary,.oc-btn--primary,.friend-action--primary,.p2p-primary,.p2p-compose button[type=submit],.composer-send):hover:not(:disabled),
+.oc-dialog :is(.oc-btn--primary,.oc-button--primary,.av-settings__test--primary):hover:not(:disabled) {
+  background:var(--color-action-hover) !important;border-color:var(--color-action-hover) !important;
+}
+.oc-workspace :is(.composer-send,.p2p-primary):disabled {background:var(--color-surface-hover) !important;color:var(--color-text-muted) !important;box-shadow:none !important;}
+/* Secondary surfaces, details, gallery, notifications, settings and rooms. */
+.oc-workspace :is(.context-panel,.app-feature-view,.friends-view,.notifications-view,.p2p-panel) {
+  background:var(--midnight-panel) !important;border-color:var(--color-border) !important;
+}
+.oc-workspace :is(.friends-group,.notification-card,.security-card,.p2p-card,.p2p-chat,.p2p-voice,.p2p-voice-tile,.p2p-room-card,.p2p-stream-card.has-video),
+.oc-dialog :is(.av-settings__card,.av-settings__section,.account-card,.history-transfer-card,.peer-profile-card) {
+  border-color:var(--color-border) !important;background:var(--midnight-card) !important;border-radius:18px;
+  box-shadow:none !important;
+}
+.oc-workspace :is(.feature-tab.is-active,.p2p-tab.is-active) {background:var(--color-surface-hover) !important;color:var(--color-primary-hover) !important;border-color:var(--color-border-strong) !important;box-shadow:none !important;}
+.oc-dialog {background:var(--midnight-panel) !important;border-color:var(--color-border) !important;border-radius:24px;box-shadow:0 24px 64px rgba(0,0,0,.48) !important;}
+.oc-dialog::before {background:var(--midnight-top);}
+.oc-dialog :is(input:not([type=checkbox]):not([type=range]):not([type=file]),select,textarea) {background:var(--color-background);border-color:var(--color-border);}
+.oc-dialog .oc-dialog__title>span {color:var(--color-primary);text-shadow:none;}
+.oc-dialog :is(.av-settings__card,.av-settings__section) {border:var(--midnight-edge);}
+.oc-dialog :is(input[type=checkbox],input[type=range]),.oc-workspace input[type=range] {accent-color:var(--color-primary);}
+.oc-modal-backdrop,.av-settings-backdrop {background:rgba(5,8,14,.80) !important;}
+/* Don't run live background blur over Android chat or the video/decode path.
+   Preserve timing for spinners, explicit transition/gesture settle and the
+   active call controls; ornamental breathing/pulsing is static on mobile. */
+html[data-oc-platform="android"] :is(.oc-modal-backdrop,.av-settings-backdrop,.video-call-dock,.video-call-controls,.video-call-quality,.video-call-name-tag,.video-call-scene-status,.remote-consent-overlay,.sticker-palette,.message-context-menu,.call-options-popover,.call-device-settings) {
+  backdrop-filter:none !important;-webkit-backdrop-filter:none !important;
+}
+html[data-oc-platform="android"] :is(.voice-call-avatar,.call-live-indicator i) {animation:none !important;}
+html[data-oc-platform="android"] :is(.video-call-dock,.call-options-popover,.call-device-settings) {background:rgba(17,21,29,.96) !important;border-color:var(--color-border) !important;}
+html[data-oc-platform="android"] :is(.oc-dialog,.p2p-panel) {transform-origin:center bottom;}
+@media(prefers-reduced-motion:reduce) {
+  .auth-screen::before,.auth-screen::after {animation:none !important;transition:none !important;}
+  .oc-dialog,.p2p-panel {animation:none !important;transition:none !important;}
+}
+/* Selectors retain the platform-native inputs' keyboard/accessibility behavior,
+   but the browser chrome is replaced by the same compact line-control system. */
+.oc-workspace .friends-tab--active {background:var(--color-action) !important;color:var(--color-action-text) !important;border-radius:999px;}
+.oc-workspace .friends-tab--active b {background:var(--color-surface-elevated) !important;color:var(--color-action) !important;}
+.oc-workspace .friends-search-panel button:not(:disabled) {background:var(--color-action) !important;color:var(--color-action-text) !important;box-shadow:none !important;}
+.oc-workspace .friend-qr-button:not(:disabled) {background:var(--color-surface-elevated) !important;color:var(--color-primary-hover) !important;border-color:var(--color-border-strong) !important;}
+.oc-dialog input[type=range],.oc-workspace input[type=range] {
+  appearance:none;-webkit-appearance:none;background:transparent !important;cursor:pointer;
+}
+.oc-dialog input[type=range]::-webkit-slider-runnable-track,.oc-workspace input[type=range]::-webkit-slider-runnable-track {
+  height:6px;border:1px solid var(--color-border-strong);border-radius:999px;
+  background:linear-gradient(to right,var(--color-primary) 0,var(--color-primary) var(--range-progress,0%),var(--color-surface-hover) var(--range-progress,0%),var(--color-surface-hover) 100%);box-sizing:border-box;
+}
+.oc-dialog input[type=range]::-webkit-slider-thumb,.oc-workspace input[type=range]::-webkit-slider-thumb {
+  appearance:none;-webkit-appearance:none;width:15px;height:15px;margin-top:-5.5px;border:1px solid var(--color-primary-hover);border-radius:50%;background:var(--color-primary);box-shadow:none;
+}
+.oc-dialog input[type=range]:focus-visible::-webkit-slider-thumb,.oc-workspace input[type=range]:focus-visible::-webkit-slider-thumb {outline:2px solid var(--color-primary-hover);outline-offset:3px;}
+.oc-dialog input[type=range]:disabled,.oc-workspace input[type=range]:disabled {opacity:.45;cursor:not-allowed;}
+.oc-dialog input[type=checkbox],.oc-workspace input[type=checkbox] {
+  appearance:none;-webkit-appearance:none;display:inline-grid;flex:none;place-content:center;
+  border:1px solid var(--color-border-strong);border-radius:4px;background:var(--color-background);cursor:pointer;
+}
+.oc-dialog input[type=checkbox]::before,.oc-workspace input[type=checkbox]::before {content:'';width:9px;height:9px;clip-path:polygon(14% 44%,0 65%,43% 99%,100% 16%,82% 0,40% 67%);background:var(--color-action-text);transform:scale(0);}
+.oc-dialog input[type=checkbox]:checked,.oc-workspace input[type=checkbox]:checked {background:var(--color-primary);border-color:var(--color-primary-hover);}
+.oc-dialog input[type=checkbox]:checked::before,.oc-workspace input[type=checkbox]:checked::before {transform:scale(1);}
+
+.p2p-chat-notice>svg {flex:none;color:var(--color-primary);margin-top:1px;}

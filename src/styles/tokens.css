@@ -18,38 +18,44 @@
 :root {
   color-scheme: dark;
   /* UI Kit palette */
-  --color-background: #030304;
-  --color-surface: #101114;
-  --color-surface-elevated: #141519;
-  --color-surface-hover: #1b1d22;
-  --color-primary: #ff5e00;
-  --color-secondary: #ff007a;
-  --color-accent: #ff5e00;
-  --color-accent-secondary: #00d2ff;
+  --color-background: #080a0f;
+  --color-surface: #11151d;
+  --color-surface-elevated: #171d29;
+  --color-surface-hover: #202a3b;
+  --color-primary: #82a7ff;
+  --color-primary-hover: #a1bdff;
+  --color-accent-muted: #637fae;
+  --color-bubble-outgoing: #263b63;
+  --color-action: #f0f3f9;
+  --color-action-hover: #dce6fc;
+  --color-action-text: #11151d;
+  --color-secondary: var(--color-primary);
+  --color-accent: var(--color-primary);
+  --color-accent-secondary: var(--color-primary-hover);
   --color-accent-green: #7cffcb;
   --color-success: #00e676;
   --color-danger: #ff3b5c;
-  --color-text-primary: #f1f1f4;
-  --color-text-secondary: #c0c1c9;
-  --color-text-muted: #9a9ca8;
-  --color-text-subtle: #70727d;
-  --color-border: #25262d;
-  --color-border-strong: #343640;
-  --color-interactive-hover: rgba(255,94,0,.09);
-  --color-interactive-pressed: rgba(255,0,122,.14);
-  --color-interactive-focus: rgba(0,210,255,.28);
+  --color-text-primary: #f3f5fa;
+  --color-text-secondary: #b6c0d0;
+  --color-text-muted: #8794a8;
+  --color-text-subtle: #64748b;
+  --color-border: #293447;
+  --color-border-strong: #40516b;
+  --color-interactive-hover: rgba(130, 167, 255,.09);
+  --color-interactive-pressed: rgba(130, 167, 255,.14);
+  --color-interactive-focus: rgba(130, 167, 255,.28);
   --color-status-online: #00e676;
   --color-status-dnd: #ff3b5c;
-  --color-status-offline: #70727d;
+  --color-status-offline: #8794a8;
   /* Compatibility aliases for existing components. These are solid surfaces. */
-  --color-surface-glass: #141519;
-  --color-surface-glass-strong: #101114;
-  --color-surface-glass-soft: #1b1d22;
-  --color-border-glass: #25262d;
-  --color-border-glass-highlight: #343640;
-  --ember: #ff5e00;
-  --ember-light: #ff8a45;
-  --ember-dark: #b93600;
+  --color-surface-glass: var(--color-surface-elevated);
+  --color-surface-glass-strong: var(--color-surface);
+  --color-surface-glass-soft: var(--color-surface-hover);
+  --color-border-glass: #293447;
+  --color-border-glass-highlight: #40516b;
+  --ember: #82a7ff;
+  --ember-light: #82a7ff;
+  --ember-dark: #637fae;
   /* Spacing: 4 / 8 / 12 / 16 / 24 / 32 */
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
   --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px; --space-12: 48px;
@@ -67,37 +73,37 @@
   --shadow-sm: 0 2px 8px rgba(0,0,0,.22);
   --shadow-md: 0 12px 32px rgba(0,0,0,.32);
   --shadow-lg: 0 24px 64px rgba(0,0,0,.52);
-  --shadow-focus: 0 0 0 2px rgba(0,210,255,.28);
-  --shadow-glow-primary: 0 0 24px rgba(255,0,122,.22);
-  --shadow-glow-cyan: 0 0 20px rgba(0,210,255,.12);
+  --shadow-focus: 0 0 0 2px rgba(130, 167, 255,.28);
+  --shadow-glow-primary: 0 0 24px rgba(130, 167, 255,.22);
+  --shadow-glow-cyan: 0 0 20px rgba(130, 167, 255,.12);
   --shadow-glass: none;
   /* Premium glow system — restrained, hierarchical, never used on long text. */
   /* Comma-separated RGB channels: used as rgba(var(--glow-rgb-*), alpha). */
-  --glow-rgb-accent: 255, 72, 78;
-  --glow-rgb-pink: 255, 0, 122;
+  --glow-rgb-accent: 130, 167, 255;
+  --glow-rgb-pink: 67, 102, 177;
   --glow-rgb-mint: 124, 255, 203;
   --glow-rgb-danger: 255, 59, 92;
-  --glow-accent-sm: 0 0 14px rgba(var(--glow-rgb-accent),.26);
-  --glow-accent: 0 6px 22px rgba(var(--glow-rgb-accent),.28), 0 0 40px rgba(var(--glow-rgb-pink),.14);
-  --glow-accent-lg: 0 10px 30px rgba(var(--glow-rgb-accent),.34), 0 0 60px rgba(var(--glow-rgb-pink),.18);
-  --glow-accent-border: 0 0 0 1px rgba(255,94,0,.34), 0 0 22px rgba(var(--glow-rgb-accent),.20);
+  --glow-accent-sm: 0 2px 12px rgba(var(--glow-rgb-accent),.12);
+  --glow-accent: 0 6px 20px rgba(var(--glow-rgb-accent),.14);
+  --glow-accent-lg: 0 10px 28px rgba(var(--glow-rgb-accent),.18);
+  --glow-accent-border: 0 0 0 1px rgba(130, 167, 255,.34), 0 0 22px rgba(var(--glow-rgb-accent),.20);
   --glow-mint: 0 0 14px rgba(var(--glow-rgb-mint),.38);
   --glow-mint-soft: 0 0 0 1px rgba(var(--glow-rgb-mint),.22), 0 0 22px rgba(var(--glow-rgb-mint),.12);
   --glow-danger: 0 0 18px rgba(var(--glow-rgb-danger),.34);
-  --glow-focus: 0 0 0 3px rgba(255,94,0,.20), 0 0 18px rgba(var(--glow-rgb-accent),.22);
-  --halo-panel: radial-gradient(120% 80% at 50% 0%, rgba(255,94,0,.055), transparent 62%);
-  --gradient-accent-hover: linear-gradient(135deg,#ff7a24,#ff1f86);
-  --gradient-surface: linear-gradient(165deg,#121317 0%,#0c0d10 100%);
-  --gradient-surface-raised: linear-gradient(165deg,#18191f 0%,#101115 100%);
+  --glow-focus: 0 0 0 3px rgba(130, 167, 255,.20), 0 0 18px rgba(var(--glow-rgb-accent),.22);
+  --halo-panel: radial-gradient(120% 80% at 50% 0%, rgba(130, 167, 255,.055), transparent 62%);
+  --gradient-accent-hover: var(--color-primary-hover);
+  --gradient-surface: linear-gradient(165deg,var(--color-surface) 0%,var(--color-background) 100%);
+  --gradient-surface-raised: linear-gradient(165deg,var(--color-surface-elevated) 0%,var(--color-surface) 100%);
   /* Control sizes */
   --control-sm: 32px; --control-md: 40px; --control-lg: 48px;
   /* Panel widths */
   --rail-width: 72px; --inbox-width: 292px; --context-width: 304px;
   /* Action gradient only. Panels remain opaque. */
-  --gradient-app: #030304;
-  --gradient-accent: linear-gradient(135deg,#ff5e00,#ff007a);
-  --gradient-accent-soft: linear-gradient(135deg,rgba(255,94,0,.12),rgba(255,0,122,.10));
-  --gradient-cyan: linear-gradient(115deg,#7cffcb,#00d2ff);
-  --gradient-glass: #141519;
+  --gradient-app: #080a0f;
+  --gradient-accent: var(--color-primary);
+  --gradient-accent-soft: linear-gradient(135deg,rgba(130, 167, 255,.12),rgba(130, 167, 255,.10));
+  --gradient-cyan: linear-gradient(115deg,#7cffcb,#82a7ff);
+  --gradient-glass: #11151d;
   --blur-glass-light: 0px; --blur-glass-medium: 0px; --blur-glass-heavy: 0px;
 }

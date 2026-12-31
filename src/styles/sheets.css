@@ -55,11 +55,11 @@ html, body, #root { min-width: 0 !important; min-height: 0 !important; }
   place-items: center;
   border: 1px solid var(--oc-line);
   border-radius: 12px;
-  background: #141519;
-  color: #C6C7CE;
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
   cursor: pointer;
 }
-.oc-sheet-close:hover { border-color: rgba(255, 94, 0, .4); background: #1A1719; color: #fff; }
+.oc-sheet-close:hover { border-color: rgba(130, 167, 255, .4); background: var(--color-surface); color: #fff; }
 
 .oc-sheet-grip {
   position: absolute;
@@ -81,7 +81,7 @@ html, body, #root { min-width: 0 !important; min-height: 0 !important; }
   background: linear-gradient(180deg, rgba(255, 255, 255, .34), rgba(255, 255, 255, .12));
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .05);
 }
-.oc-sheet-grip:hover::before { background: linear-gradient(180deg, rgba(255, 174, 140, .65), rgba(255, 120, 110, .3)); }
+.oc-sheet-grip:hover::before { background: linear-gradient(180deg, rgba(161, 189, 255, .65), rgba(255, 120, 110, .3)); }
 .oc-sheet-grip:focus-visible { outline: none; }
 .oc-sheet--dragging { transition: none !important; }
 .oc-sheet--dragging .oc-sheet-grip { cursor: grabbing; }

@@ -8,8 +8,6 @@ import android.view.WindowManager
 import android.view.ViewTreeObserver
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.content.Context
 import android.content.Intent
 import android.app.Activity
@@ -205,59 +203,20 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface fun stop(id: String) { activity.runOnUiThread { activity.stopCapture(id) } }
   }
 
-  private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-  private var previousAudioMode: Int? = null
-  private var previousSpeakerphone = false
-
-  @Suppress("DEPRECATION")
-  private fun routeCallAudio(route: String): Boolean {
-    if (route !in setOf("auto", "speaker", "earpiece", "headset")) return false
-    return try {
-      if (previousAudioMode == null) {
-        previousAudioMode = audioManager.mode
-        previousSpeakerphone = audioManager.isSpeakerphoneOn
+  private val callAudio by lazy {
+    CallAudioRouting(this) {
+      runOnUiThread {
+        webView?.evaluateJavascript("window.dispatchEvent(new Event('opencord-audio-route'))", null)
       }
-      audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val devices = audioManager.availableCommunicationDevices
-        val target = when (route) {
-          "speaker" -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-          "earpiece" -> devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-          "headset" -> devices.firstOrNull { it.type in setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET) }
-          else -> null
-        }
-        if (route == "auto") { audioManager.clearCommunicationDevice(); true }
-        else target != null && audioManager.setCommunicationDevice(target)
-      } else {
-        val headset = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
-          it.type in setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
-        }
-        if (route == "headset" && headset == null) false
-        else {
-          if (route == "headset" && headset?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) audioManager.startBluetoothSco()
-          else audioManager.stopBluetoothSco()
-          audioManager.isSpeakerphoneOn = route == "speaker"
-          true
-        }
-      }
-    } catch (error: SecurityException) { false }
-  }
-
-  @Suppress("DEPRECATION")
-  private fun releaseCallAudio() {
-    val oldMode = previousAudioMode ?: return
-    try {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
-      else { audioManager.stopBluetoothSco(); audioManager.isSpeakerphoneOn = previousSpeakerphone }
-      audioManager.mode = oldMode
-    } finally { previousAudioMode = null }
+    }
   }
 
   private class AudioRouteBridge(private val activity: MainActivity) {
-    @JavascriptInterface @Synchronized
-    fun select(route: String): Boolean = activity.routeCallAudio(route)
-    @JavascriptInterface @Synchronized
-    fun release() { activity.releaseCallAudio() }
+    @JavascriptInterface fun prepare(): Boolean = activity.callAudio.prepare()
+    @JavascriptInterface fun configure(connected: Boolean, audioOnly: Boolean) = activity.callAudio.configure(connected, audioOnly)
+    @JavascriptInterface fun select(route: String): Boolean = activity.callAudio.select(route)
+    @JavascriptInterface fun state(): String = activity.callAudio.state()
+    @JavascriptInterface fun release() = activity.callAudio.release()
   }
 
   override fun onResume() {
@@ -333,7 +292,7 @@ class MainActivity : TauriActivity() {
     captureBridgeClosed = true
     ownedCaptureId?.let { stopCapture(it) }
     screenWakeHandler.removeCallbacksAndMessages(null)
-    releaseCallAudio()
+    callAudio.release()
     backDispatchPending = false
     backDispatchGeneration += 1
     appBackCallback.isEnabled = false

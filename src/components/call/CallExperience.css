@@ -595,3 +595,4 @@ body.oc-call-expanded .oc-modal-backdrop:has(.call-options-modal),body.oc-call-e
   .call-panel--android .mobile-remote-controls { max-height:34dvh; }
 }
 @media (prefers-reduced-motion:reduce) { .call-options-modal *, .call-panel--android * { animation:none !important; transition:none !important; } }
+.av-settings__route-hint { margin: 0; color: #aeb1bc; font-size: 12px; line-height: 1.5; }

@@ -83,10 +83,36 @@ function stubDisplayMedia({ android }) {
   window.__mediaCalls = [];
   window.__androidCameraTracks = [];
   window.__androidRoutes = [];
-  if (android) window.OpenCordAudio = { select(route){ window.__androidRoutes.push(route); return true; }, release(){ window.__androidRoutes.push('released'); } };
+  if (android) {
+    let prepared=false, connected=false, audioOnly=false, transition=0;
+    window.__audioState={selected:'auto',actual:'unknown',pending:false,error:false,proximity:false};
+    window.__headsetAvailable=false;
+    const publish=()=>{
+      const state=window.__audioState;
+      state.proximity=prepared&&connected&&audioOnly&&!state.pending&&state.actual==='earpiece'&&['auto','earpiece'].includes(state.selected);
+      window.dispatchEvent(new Event('opencord-audio-route'));
+    };
+    window.OpenCordAudio={
+      prepare(){prepared=true;window.__androidRoutes.push('prepared');window.__audioState.actual='earpiece';publish();return true;},
+      configure(active,only){connected=active;audioOnly=only;publish();},
+      select(route){
+        window.__androidRoutes.push(route);
+        const state=window.__audioState;
+        if(route==='headset'&&!window.__headsetAvailable){state.error=true;publish();return false;}
+        state.selected=route;state.pending=true;state.error=false;publish();
+        const epoch=++transition;
+        setTimeout(()=>{if(prepared&&epoch===transition){state.actual=route==='auto'?'earpiece':route;state.pending=false;publish();}},200);
+        return true;
+      },
+      state(){return JSON.stringify(window.__audioState);},
+      release(){prepared=false;connected=false;audioOnly=false;transition++;window.__androidRoutes.push('released');Object.assign(window.__audioState,{selected:'auto',actual:'unknown',pending:false,error:false});publish();},
+    };
+    window.__audioPrepared=()=>prepared;
+  }
+
   const originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   navigator.mediaDevices.getUserMedia = async constraints => {
-    const record = {constraints};
+    const record = {constraints,preparedBeforeAudio:android&&constraints.audio?window.__audioPrepared():undefined};
     window.__mediaCalls.push(record);
     try {
       // The Windows Edge fake camera source repeatedly terminates when a
@@ -245,8 +271,28 @@ try {
   check('closing in-call chat restores the connected call without hanging up',await a.locator('.video-call-panel--connected').isVisible());
   await a.locator('.call-control--options').tap();
   const audioRoute = a.locator('.call-options-popover select');
+  check('Android communication mode is prepared before WebRTC microphone acquisition',await a.evaluate(()=>window.__mediaCalls.find(x=>x.constraints.audio)?.preparedBeforeAudio===true));
+  await a.waitForFunction(()=>window.__audioState.proximity);
+  check('connected audio-only auto earpiece activates proximity policy',true);
+  await audioRoute.selectOption('speaker');
+  await a.waitForFunction(()=>window.__audioState.pending&&!window.__audioState.proximity);
+  check('speaker selection releases proximity while Android routing is pending',true);
+  await a.waitForFunction(()=>window.__audioState.actual==='speaker'&&!window.__audioState.pending);
+  check('speaker is confirmed separately from the accepted route request',await a.locator('[data-testid="android-actual-route"]').isVisible());
   await audioRoute.selectOption('earpiece');
-  check('Android route selection invokes the native bridge for earpiece', await a.evaluate(()=>window.__androidRoutes.includes('earpiece')));
+  await a.waitForFunction(()=>window.__audioState.actual==='earpiece'&&window.__audioState.proximity);
+  check('earpiece route confirms and reacquires proximity only for voice call',await a.evaluate(()=>window.__androidRoutes.includes('earpiece')));
+  await audioRoute.selectOption('headset');
+  await a.locator('.call-option-warning').waitFor();
+  check('unavailable headset retains the confirmed earpiece and shows failure',await audioRoute.inputValue()==='earpiece');
+  await a.evaluate(()=>window.__headsetAvailable=true);
+  await audioRoute.selectOption('headset');
+  await a.waitForFunction(()=>window.__audioState.actual==='headset'&&!window.__audioState.pending);
+  check('available headset confirms output without proximity',await a.evaluate(()=>!window.__audioState.proximity));
+  await audioRoute.selectOption('auto');
+  await a.waitForFunction(()=>window.__audioState.actual==='earpiece'&&window.__audioState.proximity);
+  check('automatic route follows confirmed Android earpiece',await audioRoute.inputValue()==='auto');
+
   const volumeControl = a.locator('.call-options-popover input[type=range]').first();
   await volumeControl.fill('0.4');
   await a.waitForFunction(()=>Math.abs(document.querySelector('.video-call-panel audio').volume - 0.4) < 0.02);
@@ -299,6 +345,8 @@ try {
     throw error;
   });
   check('Android sees decoded desktop screen-share frames', true);
+  await a.waitForFunction(()=>!window.__audioState.proximity);
+  check('remote presentation suppresses proximity lock',true);
   await a.locator('.call-remote-strip.is-idle .remote-control-btn--primary').waitFor();
   check('Remote-assistance request is available only while desktop shares; local share remains available',
     (await a.locator('.call-remote-strip.is-idle .remote-control-btn--primary').count()) === 1
@@ -412,12 +460,18 @@ try {
   await b.locator('.call-control[title="Включить камеру"]').click();
   await a.locator('.video-call-expand').waitFor({ timeout: 15000 });
   check('a remote camera becomes visible after an earlier screen share stopped', true);
+  await a.waitForFunction(()=>!window.__audioState.proximity);
+  check('remote camera suppresses proximity lock',true);
   await b.locator('.call-control[title="Выключить камеру"]').click();
   await a.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
   check('turning the remote camera off removes the stale video control', true);
+  await a.waitForFunction(()=>window.__audioState.proximity);
+  check('voice-only call reacquires proximity when remote camera stops',true);
   await a.locator('.call-control').filter({ has: a.locator('svg.lucide-screen-share') }).tap();
   await b.waitForFunction(()=>{const video=document.querySelector('.video-call-remote-video');return video?.videoWidth>0&&video.readyState>=2;},null,{timeout:15000});
   check('Desktop decodes Android-originated synthetic screen frames over WebRTC',true);
+  await a.waitForFunction(()=>!window.__audioState.proximity);
+  check('local screen sharing suppresses proximity lock',true);
   await a.locator('.call-control').filter({has:a.locator('svg.lucide-screen-share-off')}).tap();
   await b.locator('.video-call-expand').waitFor({state:'detached'});
   await a.locator('.call-control[title="Включить камеру"]').tap();
@@ -444,6 +498,8 @@ try {
     selfPreview.tile && selfPreview.tile[0] > 50 && selfPreview.tile[1] > 35
     && selfPreview.video && selfPreview.video[0] > 50 && selfPreview.video[1] > 35
     && selfPreview.width > 0 && selfPreview.paused === false && !selfPreview.overflow, JSON.stringify(selfPreview));
+  await a.waitForFunction(()=>!window.__audioState.proximity);
+  check('local camera suppresses proximity lock',true);
   await a.locator('.call-control[title="Выключить камеру"]').tap();
   await a.locator('.video-call-self-tile').waitFor({ state: 'detached', timeout: 10000 });
   // Enable again, request rear camera, and trigger a native-source termination.
@@ -460,6 +516,7 @@ try {
   await a.locator('.call-control--hangup').tap();
   await b.locator('.video-call-panel').waitFor({ state: 'detached', timeout: 15000 });
   check('remote control and call can be stopped cleanly', true);
+  check('hangup releases native route and proximity lock',await a.evaluate(()=>!window.__audioPrepared()&&!window.__audioState.proximity&&window.__audioState.actual==='unknown'));
   check('no browser errors during the call flow', errors.length === 0, JSON.stringify(errors));
   console.log('Call/share checks passed: ' + passed);
 } finally {

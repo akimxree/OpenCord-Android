@@ -3,7 +3,7 @@ import {
   Activity, SwitchCamera, Maximize2, MessageSquare, Mic, MicOff, Minimize2, Phone, PhoneOff,
   ScreenShare, ScreenShareOff, Settings2, ShieldCheck, Video, VideoOff, Volume2,
 } from 'lucide-react';
-import type { AndroidAudioRoute } from '../../features/call-chat/androidAudio';
+import type { AndroidAudioRoute, AndroidActualAudioRoute } from '../../features/call-chat/androidAudio';
 import { MobileRemoteControls } from './MobileRemoteControls';
 import { Modal } from '../ui';
 import { t, useLocale, localizeCallError } from '../../localization';
@@ -23,6 +23,8 @@ export interface CallPanelProps {
   cameraEnabled: boolean;
   onSwitchCamera: () => void;
   androidAudioRoute: AndroidAudioRoute;
+  androidActualAudioRoute: AndroidActualAudioRoute;
+  androidRoutePending: boolean;
   androidRouteError: string;
   onAudioRoute: (route: AndroidAudioRoute) => void;
   remoteVolume: number;
@@ -94,7 +96,7 @@ export function formatCallDuration(seconds: number) {
 
 export function CallPanel({
   displayCall = true, contactName, avatarUrl, isAndroidRuntime = false, status, error, muted, cameraEnabled,
-  remoteHasVideo, cameraWarning, onSwitchCamera, androidAudioRoute, androidRouteError, onAudioRoute, remoteVolume, onRemoteVolume, screenSharing, screenAudioEnabled, screenAudioVolume,
+  remoteHasVideo, cameraWarning, onSwitchCamera, androidAudioRoute, androidActualAudioRoute, androidRoutePending, androidRouteError, onAudioRoute, remoteVolume, onRemoteVolume, screenSharing, screenAudioEnabled, screenAudioVolume,
   screenAudioAvailable, screenAudioWarning, screenQualityLabel, pingMs, remoteScreenActive, remoteScreenAudioActive,
   remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
   chatOpen, unreadChatCount, remotePhase, remoteGranted,
@@ -175,6 +177,8 @@ export function CallPanel({
   const optionsContent = <div className={`call-options-popover${isAndroidRuntime?' call-options-popover--modal':''}`} role={isAndroidRuntime?undefined:'dialog'} aria-label={isAndroidRuntime?undefined:t('call.mediaOptions')}>
     {!isAndroidRuntime && <div className="call-options-heading"><span><Settings2 size={15}/>{t('call.mediaOptions')}</span><button type="button" className="call-options-close" aria-label={t('common.close')} onClick={()=>setShowOptions(false)}>×</button></div>}
           {isAndroidRuntime && <label className="call-option-range"><span>{t('call.audioRoute')}</span><select aria-label={t('call.audioRoute')} value={androidAudioRoute} onChange={event => onAudioRoute(event.target.value as AndroidAudioRoute)}>{(['auto', 'speaker', 'earpiece', 'headset'] as const).map(route => <option key={route} value={route}>{t(('call.route.' + route) as 'call.route.auto' | 'call.route.speaker' | 'call.route.earpiece' | 'call.route.headset')}</option>)}</select></label>}
+          {isAndroidRuntime && androidRoutePending && <div className="call-option-quality" role="status">{t('call.routeSwitching')}</div>}
+          {isAndroidRuntime && androidActualAudioRoute !== 'unknown' && <div className="call-option-quality" data-testid="android-actual-route" role="status"><i />{t('call.routeActual', { route: t(('call.route.' + androidActualAudioRoute) as 'call.route.speaker' | 'call.route.earpiece' | 'call.route.headset') })}</div>}
           {androidRouteError && <p className="call-option-warning" role="status">{t('call.routeUnavailable')}</p>}
           <label className="call-option-range"><span>{t('call.contactVolume')}</span><input aria-label={t('call.contactVolume')} type="range" min="0" max="1" step="0.01" value={remoteVolume} onChange={event => onRemoteVolume(Number(event.target.value))}/><output>{Math.round(remoteVolume * 100)}%</output></label>
           {isAndroidRuntime && cameraEnabled && !screenSharing && <button type="button" className="oc-btn" onClick={onSwitchCamera}><SwitchCamera size={17} /> {t('call.switchCamera')}</button>}

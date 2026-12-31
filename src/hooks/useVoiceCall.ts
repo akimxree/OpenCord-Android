@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { AndroidAudioRoute } from '../features/call-chat/androidAudio';
+import { readAndroidAudioRouteState, type AndroidAudioRoute, type AndroidActualAudioRoute } from '../features/call-chat/androidAudio';
 import { captureAndroidScreen } from '../features/call-chat/androidScreen';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
@@ -158,6 +158,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const [androidAudioRoute, setAndroidAudioRoute] = useState<AndroidAudioRoute>('auto');
   const [androidRouteError, setAndroidRouteError] = useState('');
+  const [androidActualAudioRoute, setAndroidActualAudioRoute] = useState<AndroidActualAudioRoute>('unknown');
+  const [androidRoutePending, setAndroidRoutePending] = useState(false);
+  const [visualMediaPending, setVisualMediaPending] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
   const cameraFacingRef = useRef<'user' | 'environment'>('user');
   const cameraSwitchBusyRef = useRef(false);
@@ -175,7 +178,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [devices, setDevices] = useState<DeviceChoices>({ audioInputs: [], audioOutputs: [], videoInputs: [] });
   const [initialSettings] = useState(loadCallSettings);
   const [audioInputId, setAudioInputId] = useState(initialSettings.audioInputId);
-  const [audioOutputId, setAudioOutputId] = useState(initialSettings.audioOutputId);
+  const [audioOutputId, setAudioOutputId] = useState(window.OpenCordAudio ? '' : initialSettings.audioOutputId);
   const [videoInputId, setVideoInputId] = useState(initialSettings.videoInputId);
   const [defaultVolume, setDefaultVolume] = useState(initialSettings.remoteVolume);
   const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>(initialSettings.peerVolumes ?? {});
@@ -287,11 +290,11 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     screenAudioContextRef.current = null;
     nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
     nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
-    window.OpenCordAudio?.release();
     screenStreamRef.current?.getTracks().forEach((track) => track.stop());
     screenStreamRef.current = null;
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
+    try { window.OpenCordAudio?.release(); } catch { /* native window may be closing */ }
     remoteCandidatesRef.current = [];
     remoteVideoStopGuardRef.current = null;
     setRemoteStream(null);
@@ -301,6 +304,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setMuted(false);
     setSpeakerEnabled(true);
     setAndroidAudioRoute('auto'); setAndroidRouteError('');
+    setAndroidActualAudioRoute('unknown'); setAndroidRoutePending(false); setVisualMediaPending(false);
     setCameraEnabled(false);
     setRemoteHasVideo(false);
     setCameraError('');
@@ -319,7 +323,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const list = await navigator.mediaDevices.enumerateDevices();
     setDevices({
       audioInputs: list.filter((d) => d.kind === 'audioinput'),
-      audioOutputs: list.filter((d) => d.kind === 'audiooutput'),
+      audioOutputs: window.OpenCordAudio ? [] : list.filter((d) => d.kind === 'audiooutput'),
       videoInputs: list.filter((d) => d.kind === 'videoinput'),
     });
   }, []);
@@ -358,6 +362,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   const acquireMedia = useCallback(async (media: CallMedia) => {
     if (localStreamRef.current) return localStreamRef.current;
+    try { if (window.OpenCordAudio?.prepare && !window.OpenCordAudio.prepare()) setAndroidRouteError('call.routeUnavailable'); } catch { setAndroidRouteError('call.routeUnavailable'); }
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('WebRTC или доступ к устройствам недоступен в текущем WebView.');
     }
@@ -488,15 +493,18 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, []);
   const finishCall = useCallback(async (signalType?: 'end' | 'reject') => {
     const current = callRef.current;
+    const targetConversation = current.conversationId || callConversationIdRef.current;
+    // Ending a call is a local action too: don't keep the proximity screen
+    // lock, mic or route while waiting for a slow signalling request.
     if (callSoundsEnabled && current.status !== 'idle') playCallTone(signalType === 'reject' ? 'rejected' : 'ended', callSoundsVolume);
-    if (signalType && current.callId && current.peerId) {
-      try { await sendSignal(current.peerId, current.callId, signalType); } catch { /* Local teardown must still complete. */ }
-    }
+    callRef.current = IDLE_CALL;
     callConversationIdRef.current = '';
     callPeerIdRef.current = '';
     closeMedia();
-    callRef.current = IDLE_CALL;
     if (mountedRef.current) setCall(IDLE_CALL);
+    if (signalType && current.callId && current.peerId) {
+      try { await sendSignal(current.peerId, current.callId, signalType, {}, targetConversation); } catch { /* Local teardown already completed. */ }
+    }
   }, [callSoundsEnabled, callSoundsVolume, closeMedia, sendSignal]);
 
   const start = useCallback(async () => {
@@ -652,6 +660,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, [replaceMediaTrack, videoQuality]);
 
   const selectAudioOutput = useCallback(async (id: string) => {
+    if (window.OpenCordAudio) return;
     setAudioOutputId(id);
     const audio = remoteAudioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
     if (audio?.setSinkId) await audio.setSinkId(id);
@@ -732,16 +741,49 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setMuted(next);
   }, [muted]);
 
+  const syncAndroidAudioRoute = useCallback(() => {
+    const state = readAndroidAudioRouteState();
+    if (!state) return false;
+    setAndroidAudioRoute(state.selected);
+    setAndroidActualAudioRoute(state.actual);
+    setAndroidRoutePending(state.pending);
+    setAndroidRouteError(state.error ? 'call.routeUnavailable' : '');
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const routeChanged = () => { syncAndroidAudioRoute(); };
+    window.addEventListener('opencord-audio-route', routeChanged);
+    return () => window.removeEventListener('opencord-audio-route', routeChanged);
+  }, [syncAndroidAudioRoute]);
+
   const selectAndroidAudioRoute = useCallback((route: AndroidAudioRoute) => {
     if (!window.OpenCordAudio) { setAndroidRouteError('call.routeUnavailable'); return; }
     try {
-      if (!window.OpenCordAudio.select(route)) { setAndroidRouteError('call.routeUnavailable'); return; }
-      setAndroidAudioRoute(route); setAndroidRouteError('');
+      const accepted = window.OpenCordAudio.select(route);
+      if (!syncAndroidAudioRoute() && accepted) { setAndroidAudioRoute(route); setAndroidRouteError(''); }
+      if (!accepted) setAndroidRouteError('call.routeUnavailable');
     } catch { setAndroidRouteError('call.routeUnavailable'); }
-  }, []);
+  }, [syncAndroidAudioRoute]);
+
   useEffect(() => {
-    if (call.status === 'connected' && window.OpenCordAudio) selectAndroidAudioRoute(androidAudioRoute);
-  }, [call.status, androidAudioRoute, selectAndroidAudioRoute]);
+    const bridge = window.OpenCordAudio;
+    if (!bridge) return;
+    if (call.status === 'idle' || call.status === 'error') {
+      try { bridge.release(); } catch { /* native window may be closing */ }
+      return;
+    }
+    const audioOnly = !cameraEnabled && !remoteHasVideo && !screenSharing && !remoteScreenAudioActive && !visualMediaPending;
+    try {
+      bridge.configure?.(call.status === 'connected', audioOnly);
+      syncAndroidAudioRoute();
+    } catch { setAndroidRouteError('call.routeUnavailable'); }
+  }, [call.status, cameraEnabled, remoteHasVideo, screenSharing, remoteScreenAudioActive, visualMediaPending, syncAndroidAudioRoute]);
+
+  // Legacy/test bridges have no native call-state callback.
+  useEffect(() => {
+    if (call.status === 'connected' && window.OpenCordAudio && !window.OpenCordAudio.configure) selectAndroidAudioRoute('auto');
+  }, [call.status, selectAndroidAudioRoute]);
 
   const switchCamera = useCallback(async () => {
     if (cameraSwitchBusyRef.current || cameraToggleBusyRef.current || screenStartBusy.current || !cameraEnabledRef.current || !localStreamRef.current || screenStreamRef.current) return;
@@ -788,6 +830,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const current = localStreamRef.current;
     if (!current) return;
     cameraToggleBusyRef.current = true;
+    if (!cameraEnabled) setVisualMediaPending(true);
     try {
     const publishVideoState = (camera: boolean) => {
       const callId = callRef.current.callId;
@@ -876,7 +919,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       setCameraError(error instanceof Error ? error.message : String(error));
     }
-    } finally { cameraToggleBusyRef.current = false; }
+    } finally { cameraToggleBusyRef.current = false; setVisualMediaPending(false); }
   }, [cameraEnabled, refreshDevices, sendSignal, videoConstraints, watchCameraTrack]);
 
   const stopScreenShare = useCallback(async () => {
@@ -939,7 +982,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     // Create/resume the Web Audio graph while the click still has user
     // activation. Otherwise the system-audio graph can stay suspended after
     // the screen picker closes and the remote side receives silence.
-    screenStartBusy.current = true;
+    screenStartBusy.current = true; setVisualMediaPending(true);
     const callIdAtStart = callRef.current.callId;
     const activeConnection = peerConnectionRef.current;
     const stillCurrent = () => peerConnectionRef.current === activeConnection && Boolean(activeConnection) && callRef.current.callId === callIdAtStart && callRef.current.status === 'connected';
@@ -982,7 +1025,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
       nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
       nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
-      screenStartBusy.current = false;
+      screenStartBusy.current = false; setVisualMediaPending(false);
       throw error;
     }
     const displayTrack = displayStream.getVideoTracks()[0];
@@ -991,7 +1034,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
       nativeScreenRef.current?.stop(); nativeScreenRef.current = null;
       nativeScreenAbort.current?.abort(); nativeScreenAbort.current = null;
-      screenStartBusy.current = false;
+      screenStartBusy.current = false; setVisualMediaPending(false);
       throw new Error('Не удалось получить видеопоток экрана.');
     }
     let displayRevoked = false;
@@ -1210,7 +1253,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       throw error;
     } finally {
-      screenStartBusy.current = false;
+      screenStartBusy.current = false; setVisualMediaPending(false);
       if (displayRevoked && screenStreamRef.current === displayStream) void stopScreenShare();
     }
   }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, sendSignal]);
@@ -1381,8 +1424,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       remoteAudioRef.current.srcObject = remoteStream;
       remoteAudioRef.current.muted = !speakerEnabled;
       remoteAudioRef.current.volume = remoteVolume;
-      const audioElement = remoteAudioRef.current as HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
-      if (audioOutputId && audioElement.setSinkId) void audioElement.setSinkId(audioOutputId).catch(() => undefined);
+      const audioElement = remoteAudioRef.current as HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void>; sinkId?: string };
+      const sink = window.OpenCordAudio ? '' : audioOutputId;
+      if (audioElement.setSinkId && audioElement.sinkId !== sink && (sink || audioElement.sinkId)) void audioElement.setSinkId(sink).catch(() => undefined);
       if (remoteStream) void remoteAudioRef.current.play().catch(() => {
         setStatus('error', 'Браузер заблокировал воспроизведение звука.');
       });
@@ -1493,8 +1537,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (!audio) return;
     audio.srcObject = remoteScreenAudioStream;
     audio.volume = remoteScreenVolume;
-    const sinkAudio = audio as HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
-    if (audioOutputId && sinkAudio.setSinkId) void sinkAudio.setSinkId(audioOutputId).catch(() => undefined);
+    const sinkAudio = audio as HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void>; sinkId?: string };
+    const sink = window.OpenCordAudio ? '' : audioOutputId;
+    if (sinkAudio.setSinkId && sinkAudio.sinkId !== sink && (sink || sinkAudio.sinkId)) void sinkAudio.setSinkId(sink).catch(() => undefined);
     if (remoteScreenAudioStream) void audio.play().catch(() => undefined);
   }, [audioOutputId, remoteScreenAudioStream, remoteScreenVolume]);
 
@@ -1570,7 +1615,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   return {
     call, waitingCall, declineWaiting, acceptWaiting, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
-    toggleMute, toggleSpeaker, toggleCamera, switchCamera, cameraFacing, androidAudioRoute, androidRouteError, selectAndroidAudioRoute, screenSharing, startScreenShare, stopScreenShare,
+    toggleMute, toggleSpeaker, toggleCamera, switchCamera, cameraFacing, androidAudioRoute, androidActualAudioRoute, androidRoutePending, androidRouteError, selectAndroidAudioRoute, screenSharing, startScreenShare, stopScreenShare,
     screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,
     remoteScreenAudioActive, remoteScreenVolume, changeRemoteScreenVolume, pingMs,
     devices, audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality,

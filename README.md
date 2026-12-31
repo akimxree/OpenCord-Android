@@ -43,6 +43,12 @@ The 0.5.4 release series expanded persistent community admission/retry, local me
   <img src="docs/screenshots/android-settings.png" alt="Settings on Android" width="24%">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/android-call.png" alt="Connected Android call" width="24%">
+  <img src="docs/screenshots/android-community.png" alt="Private P2P community on Android" width="24%">
+  <img src="docs/screenshots/android-video-message.png" alt="Video-message recorder on Android" width="24%">
+  <img src="docs/screenshots/android-attachments.png" alt="Shared attachment gallery on Android" width="24%">
+</p>
 Product screenshots are captured from the application with synthetic UI fixtures; UI copy is shown in the fixture locale.
 
 ### Download and install

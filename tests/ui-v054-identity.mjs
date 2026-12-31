@@ -56,15 +56,15 @@ const presenceGeometry=page=>page.locator('.stage-presence').evaluate(el=>{
  const letter=[...range.getClientRects()].find(r=>r.width>0);const name=el.closest('.stage-id-text').querySelector('.stage-peer-name');
  const info=el.closest('.stage-id-text').querySelector('.plain-icon');const avatar=el.closest('.stage-identity').querySelector('.stage-avatar');
  const i=rect(icon),g=rect(glyph),n=rect(name),l=rect(label),p=rect(el),a=rect(avatar),b=rect(info);
- const shape=getComputedStyle(glyph),mark=getComputedStyle(glyph,'::after');
- return {i,g,n,l,p,a,b,first:letter?.toJSON(),status:icon.dataset.status,aria:icon.getAttribute('aria-label'),color:shape.color,ring:shape.borderTopWidth,shadow:shape.boxShadow,decoration:mark.content,markWidth:mark.width,markHeight:mark.height,icons:el.closest('.stage-identity').querySelectorAll('.oc-status').length};
+ const shape=getComputedStyle(glyph);const circle=glyph.querySelector('circle');const inner=glyph.querySelector('circle+circle');const path=glyph.querySelector('path');
+ return {i,g,n,l,p,a,b,first:letter?.toJSON(),status:icon.dataset.status,aria:icon.getAttribute('aria-label'),color:shape.color,svg:glyph.tagName==='svg',stroke:glyph.getAttribute('stroke-width'),strokeCap:glyph.getAttribute('stroke-linecap'),viewBox:glyph.getAttribute('viewBox'),ring:circle?.getAttribute('r'),dot:inner?.getAttribute('r'),path:path?.getAttribute('d'),shadow:shape.boxShadow,filter:shape.filter,icons:el.closest('.stage-identity').querySelectorAll('.oc-status').length};
 });
 function checkPresence(tag,m,status){
  check(tag+' one labelled status glyph', m.icons===1&&m.status===status&&!!m.aria,m);
- check(tag+' compact round glyph, no glow',m.g.width===9&&m.g.height===9&&m.shadow==='none',m);
+ check(tag+' crisp 12px line glyph, no glow',m.svg&&m.g.width===12&&m.g.height===12&&m.stroke==='1.7'&&m.strokeCap==='round'&&m.viewBox==='0 0 16 16'&&m.shadow==='none'&&m.filter==='none',m);
  check(tag+' aligned with first status line',m.first&&Math.abs((m.i.top+m.i.height/2)-(m.first.top+m.first.height/2))<=2&&m.first.left-m.i.right>=2&&m.first.left-m.i.right<=6,m);
  check(tag+' tightly adjacent under name and clear of profile/avatar',m.l.top-m.n.bottom>=-1&&m.l.top-m.n.bottom<=6&&m.p.left>=m.a.right+1&&m.p.right<=m.b.left+1,m);
- check(tag+' familiar shape for '+status,status==='online'?m.decoration==='none'&&m.ring==='0px':status==='offline'?m.decoration==='none'&&m.ring==='2px':status==='do-not-disturb'?m.markWidth==='5px'&&m.markHeight==='1.5px':m.decoration!=='none',m);
+ check(tag+' distinct vector shape for '+status,m.ring==='6.25'&&(status==='online'?m.dot==='2.15'&&!m.path:status==='offline'?!m.dot&&!m.path:status==='do-not-disturb'?m.path==='M5.2 8h5.6'&&!m.dot:m.path==='m6.8 5.3 4.1 2.7-4.1 2.7z'&&!m.dot),m);
 }
 const noOverflow=(m)=>m.texts.length>0&&m.texts.every(r=>r.left>=m.parent.left-1&&r.right<=m.parent.right+1&&r.top>=m.header.top-1&&r.bottom<=m.header.bottom+1)&&m.parent.right<=m.header.right+1&&m.parent.left>=m.header.left-1;
 try{
@@ -77,7 +77,14 @@ try{
    const g=await badgeGap(card.locator('.conversation-card-title'));
    check(tag+' list badge next to '+name,g.gap>=-1&&g.gap<=7&&g.badge.right<=g.parent.right+1,g);
   }
-  if(output)await page.screenshot({path:output+'/'+tag+'-list.png'});
+    if(output)await page.screenshot({path:output+'/'+tag+'-list.png'});
+  await page.locator('.android-appbar-button').first().tap();await settled(page);
+  const menu=await page.locator('.rail-statuses .rail-status').evaluateAll(buttons=>buttons.map(b=>{const icon=b.querySelector('.oc-status'),svg=icon.querySelector('svg'),r=svg.getBoundingClientRect();return {status:icon.dataset.status,width:r.width,height:r.height,stroke:svg.getAttribute('stroke-width'),circles:svg.querySelectorAll('circle').length,path:svg.querySelector('path')?.getAttribute('d'),label:b.getAttribute('aria-label')};}));
+  check(tag+' self status controls share optical weight and labels',menu.length===3&&menu.every(m=>m.width===16&&m.height===16&&m.stroke==='1.7'&&m.label),menu);
+  check(tag+' invisible only self eye-off, not remote offline',menu.map(m=>m.status).join(',')==='online,do-not-disturb,invisible'&&menu[2].circles===0&&menu[2].path?.startsWith('M2 2l12 12')&&(await page.locator('.conversation-card .oc-status--invisible').count())===0,menu);
+  if(output)await page.screenshot({path:output+'/'+tag+'-self-status.png'});
+  await page.locator('.rail-status--offline').tap();await page.locator('#oc-primary-rail').waitFor({state:'hidden'});
+  check(tag+' invisible correctly sends server offline',await page.evaluate(()=>window.calls.some(c=>c.cmd==='presence_set'&&c.args.status==='offline')));
   for(const name of ['Anna','Boris']){
    await page.locator('.conversation-card').filter({hasText:name}).first().tap();await page.locator('.stage-name').waitFor();await page.locator('.verified-mark').waitFor();await settled(page);
    const g=await badgeGap(page.locator('.stage-name'));check(tag+' header badge next to '+name,g.gap>=-1&&g.gap<=7&&g.badge.right<=g.parent.right+1&&g.name.width>=25,g);
@@ -98,6 +105,7 @@ try{
    await page.locator('.stage-presence .oc-status[data-status='+tone+']').waitFor();await settled(page);
    checkPresence(tag+' ordinary '+tone,await presenceGeometry(page),tone);
    const current=await measurePresence(page);check(tag+' '+tone+' status text bounded',noOverflow(current),current);
+   if(output)await page.screenshot({path:output+'/'+tag+'-'+tone+'-header.png'});
   }
   await page.close();
  }

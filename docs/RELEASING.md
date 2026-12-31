@@ -228,3 +228,7 @@ If the Ed25519 update key is compromised, rotate the public key in a manually di
 - **APK:** существующий закрытый JKS OpenCord и два пароля. Пароль нельзя узнать из APK. Восстановить утерянный ключ невозможно, а новый ключ не сможет обновить установленное приложение с тем же package ID.
 - **manifest.json:** закрытый Ed25519-ключ, соответствующий открытому ключу `H0iUuVe+rVwp4X7du12sdqHpiUrJgcyi3g8A0OVCayY=`. Без него подпись для текущих клиентов не создать; при утере требуется выпустить новый клиент с другим открытым ключом и распространить его вручную.
 - **Новый ключ для форка:** создаётся командами `keytool` и `node scripts/generate_update_key.mjs`, приведёнными выше. Оба закрытых ключа и пароли хранятся только вне репозитория и резервируются отдельно.
+
+## 0.5.1 account-local cache isolation
+
+History and pending outbox caches are keyed by authenticated account and normalized server origin. Untagged older cache files are preserved on disk, but cannot be safely assigned to an account and are not automatically loaded. An older installation must reconnect and authenticate to initialize its scoped cache. No E2EE identity, ratchet session or signing key is moved or discarded by this migration.

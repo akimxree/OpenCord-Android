@@ -42,7 +42,7 @@
     "test:ui:p2p": "node tests/ui-p2p.mjs",
     "test:ui:call": "node tests/ui-call-mobile.mjs",
     "test:ui:050": "node tests/ui-v050-android.mjs",
-    "test:ui:051": "node tests/ui-v051-android.mjs && node tests/ui-android-051-layout.mjs && node tests/ui-media-recording-051.mjs"
+    "test:ui:051": "node tests/ui-v051-android.mjs && node tests/ui-android-051-layout.mjs && node tests/ui-media-recording-051.mjs && node tests/ui-account-race-051.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

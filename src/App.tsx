@@ -666,8 +666,17 @@ export default function App() {
   const activeViewRef = useRef(activeView);
   const androidScreenRef = useRef(androidScreen);
   const authUserIdRef = useRef<string | null>(authUser?.id ?? null);
+  const authSessionEpochRef = useRef(0);
+  // Update before any effects so an old account's responses cannot commit
+  // between the auth render and passive-effect cleanup. Logout -> same-user
+  // login also changes the epoch, not just the user id.
+  if (authUserIdRef.current !== (authUser?.id ?? null)) {
+    authUserIdRef.current = authUser?.id ?? null;
+    authSessionEpochRef.current += 1;
+  }
+  const sessionIsCurrent = (epoch: number, owner: string | null | undefined) => Boolean(owner && authUserIdRef.current === owner && authSessionEpochRef.current === epoch);
 
-  useEffect(() => { setConversationPreferences({}); prefsRef.current = {}; prefsRevisionRef.current = {}; navigationEpochRef.current += 1; setNotifications([]); }, [authUser?.id]);
+  useEffect(() => { setConversationPreferences({}); prefsRef.current = {}; prefsRevisionRef.current = {}; navigationEpochRef.current += 1; setNotifications([]); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(""); setFriendsError(""); setFriendsLoading(false); setPrefsBusy(false); setMessageMenu(null); setConversationMenu(null); setClearHistoryConfirm(null); setPeerProfile(null); setRecordingTarget(null); setSelectedPreview(null); setReplyTarget(null); setDraft(""); setAttachmentsByMessage({}); setAttachmentPreviews({}); attachmentPreviewsRef.current={}; setActiveView("chat"); setAndroidScreen("list"); setPreferencesOpen(false); }, [authUser?.id]);
   useEffect(() => { peerRef.current = peer; }, [peer]);
   useEffect(() => {
     if (!authUser || !conversationId) return;
@@ -704,7 +713,7 @@ export default function App() {
     setMessages((current) => current.map((item) => ({ ...item, time: formatMessageTime(item.createdAt) })));
   }, [locale]);
   useEffect(() => {
-    const userId = authUser?.id;
+    const userId = authUser?.id; const cacheEpoch=authSessionEpochRef.current;
     if (!userId || !peer || !conversationId) return;
     const cachePeer = peer;
     const cacheConversationId = conversationId;
@@ -726,7 +735,7 @@ export default function App() {
           replyToContent: item.replyToContent ?? null,
         })),
       };
-      void invoke('local_history_save', { cache }).catch(() => {});
+      if(sessionIsCurrent(cacheEpoch,userId))void invoke('local_history_save', { cache, accountId:userId }).catch(() => {});
     }, 500);
     return () => window.clearTimeout(timer);
   }, [authUser?.id, peer, conversationId, messages, conversationPreferences]);
@@ -857,10 +866,10 @@ export default function App() {
   useEffect(() => {
     outboxLoadedRef.current = false;
     if (!authUser) { outboxRef.current = []; setOutbox([]); return; }
-    let active = true;
-    invoke<OutboxEntry[]>('local_outbox_load')
+    let active = true; const epoch=authSessionEpochRef.current, owner=authUser.id;
+    invoke<OutboxEntry[]>('local_outbox_load', {accountId:authUser.id})
       .then((entries) => {
-        if (!active) return;
+        if (!active || !sessionIsCurrent(epoch,owner))return;
         const valid = (entries ?? []).filter((entry) => entry && entry.clientId && entry.content && entry.conversationId);
         outboxRef.current = valid;
         outboxLoadedRef.current = true;
@@ -868,13 +877,14 @@ export default function App() {
         if (valid.length) setMessages((current) => mergeOutboxMessages(current, valid, conversationIdRef.current));
         if (wsConnectedRef.current) flushOutboxRef.current();
       })
-      .catch(() => { outboxLoadedRef.current = true; });
+      .catch(() => { if(active&&sessionIsCurrent(epoch,owner))outboxLoadedRef.current = true; });
     return () => { active = false; };
   }, [authUser?.id]);
   useEffect(() => {
     if (!authUser || !outboxLoadedRef.current) return;
+    const epoch=authSessionEpochRef.current, owner=authUser.id;
     const timer = window.setTimeout(() => {
-      void invoke('local_outbox_save', { entries: outbox }).catch(() => {});
+      if(sessionIsCurrent(epoch,owner))void invoke('local_outbox_save', { entries: outbox, accountId:owner }).catch(() => {});
     }, 200);
     return () => window.clearTimeout(timer);
   }, [outbox, authUser?.id]);
@@ -887,7 +897,7 @@ export default function App() {
   useEffect(() => { callChatOpenRef.current = callChatOpen; }, [callChatOpen]);
   useEffect(() => { activeViewRef.current = activeView; }, [activeView]);
   useEffect(() => { androidScreenRef.current = androidScreen; }, [androidScreen]);
-  useEffect(() => { authUserIdRef.current = authUser?.id ?? null; }, [authUser?.id]);
+
   useEffect(() => {
     const syncFocus = () => setWindowFocused(document.visibilityState === 'visible' && document.hasFocus());
     window.addEventListener('focus', syncFocus);
@@ -950,7 +960,7 @@ export default function App() {
     });
   };
 
-  const loadAttachmentsForMessage = async (messageId: string) => { const targetId = conversationIdRef.current; const valid = () => targetId === conversationIdRef.current && messageIdsRef.current.has(messageId);
+  const loadAttachmentsForMessage = async (messageId: string) => { const targetId = conversationIdRef.current, epoch=authSessionEpochRef.current, owner=authUserIdRef.current; const valid = () => sessionIsCurrent(epoch,owner) && targetId === conversationIdRef.current && messageIdsRef.current.has(messageId);
     try {
       const attachments = await invoke<Attachment[]>('attachments_list', { messageId }); if (!valid()) return;
       setAttachmentsByMessage((current) => ({ ...current, [messageId]: attachments }));
@@ -1058,7 +1068,7 @@ export default function App() {
         setAndroidScreen('chat');
         setAndroidDrawerOpen(false);
         setPreferencesOpen(false);
-        void invoke('local_history_save', { cache: conversation }).catch(() => {});
+        void invoke('local_history_save', { cache: conversation, accountId:authUser!.id }).catch(() => {});
         window.OpenCordPush?.clearPendingConversationId?.();
         await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       } catch (error) {
@@ -1113,7 +1123,7 @@ export default function App() {
         messageIdsRef.current = new Set(mapped.map((item) => item.id));
         setMessages(mapped);
         setHasMoreHistory(conversation.messages.length >= 50);
-        void invoke('local_history_save', { cache: conversation }).catch(() => {});
+        void invoke('local_history_save', { cache: conversation, accountId:authUser!.id }).catch(() => {});
         setMessages((current) => mergeOutboxMessages(current, outboxRef.current, conversation.conversationId));
         const focused = document.visibilityState === 'visible' && document.hasFocus();
         const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
@@ -1138,7 +1148,7 @@ export default function App() {
         // Server is unreachable: fall back to the last locally cached copy of
         // this conversation (attachments/receipts will refresh after reconnect).
         try {
-          const cached = await invoke<DirectConversation | null>('local_history_load');
+          const cached = await invoke<DirectConversation | null>('local_history_load', {accountId:authUser.id});
           if (!latest()) return;
           if (!cached) { setMessagesError(String(error)); return; }
           setPeer({ ...cached.peer, ...(presenceSnapshotRef.current[cached.peer.id] ?? {}), status: presenceSnapshotRef.current[cached.peer.id]?.status ?? cached.peer.status });
@@ -1569,14 +1579,14 @@ export default function App() {
     if (key === 'calls') { setNotifyCalls(value); localStorage.setItem('opencord-notify-calls', String(value)); }
     if (key === 'sounds') { setNotifySounds(value); localStorage.setItem('opencord-notify-sounds', String(value)); }
   };
-  const flushOutbox = async () => {
+  const flushOutbox = async () => { const epoch=authSessionEpochRef.current, owner=authUser?.id;
     if (!authUser || !wsConnectedRef.current || outboxBusyRef.current || outboxRef.current.length === 0) return;
     outboxBusyRef.current = true;
     try {
       for (const entry of [...outboxRef.current]) {
         try {
           const sent = await invoke<ApiMessage>('messages_send', { conversationId: entry.conversationId, content: entry.content, replyToMessageId: entry.replyToMessageId ?? null, clientId: entry.clientId });
-          if (authUserIdRef.current !== authUser.id) return;
+          if (!sessionIsCurrent(epoch,owner)) return;
           if (conversationIdRef.current === entry.conversationId) {
           messageIdsRef.current.delete(entry.clientId);
           messageIdsRef.current.add(sent.id);
@@ -1810,20 +1820,22 @@ export default function App() {
     finally { setAvatarUploading(false); }
   };
   const saveProfile = async () => {
-    if (!authUser) return;
+    if (!authUser) return; const epoch=authSessionEpochRef.current, owner=authUser.id;
     const name = profileDraft.trim();
     const bio = profileBioDraft.trim();
     const privacyChanged = showBioDraft !== (authUser.showBio ?? true) || showAvatarDraft !== (authUser.showAvatar ?? true) || showBannerDraft !== (authUser.showBanner ?? true) || showLastSeenDraft !== (authUser.showLastSeen ?? true);
     if (!name || (name === authUser.displayName && bio === (authUser.bio ?? '') && !privacyChanged)) return;
     setProfileSaving(true); setProfileError('');
-    try { const updated = await invoke<NonNullable<typeof authUser>>('profile_update', { displayName: name, bio, showBio: showBioDraft, showAvatar: showAvatarDraft, showBanner: showBannerDraft, showLastSeen: showLastSeenDraft }); setAuthUser(updated); setProfileDraft(updated.displayName); setProfileBioDraft(updated.bio ?? ''); setShowBioDraft(updated.showBio ?? true); setShowAvatarDraft(updated.showAvatar ?? true); setShowBannerDraft(updated.showBanner ?? true); setShowLastSeenDraft(updated.showLastSeen ?? true); }
-    catch (error) { setProfileError(localizeError(String(error))); }
-    finally { setProfileSaving(false); }
+    try { const updated = await invoke<NonNullable<typeof authUser>>('profile_update', { displayName: name, bio, showBio: showBioDraft, showAvatar: showAvatarDraft, showBanner: showBannerDraft, showLastSeen: showLastSeenDraft }); if(!sessionIsCurrent(epoch,owner))return; setAuthUser(updated); setProfileDraft(updated.displayName); setProfileBioDraft(updated.bio ?? ''); setShowBioDraft(updated.showBio ?? true); setShowAvatarDraft(updated.showAvatar ?? true); setShowBannerDraft(updated.showBanner ?? true); setShowLastSeenDraft(updated.showLastSeen ?? true); }
+    catch (error) { if(sessionIsCurrent(epoch,owner))setProfileError(localizeError(String(error))); }
+    finally { if(sessionIsCurrent(epoch,owner))setProfileSaving(false); }
   };
   const loadFriends = async () => {
+    const epoch=authSessionEpochRef.current, owner=authUser?.id;
+    if (!sessionIsCurrent(epoch,owner)) return;
     setFriendsError('');
-    try { setFriendsOverview(await invoke<FriendsOverview>('friends_overview')); }
-    catch (error) { setFriendsError(localizeError(String(error))); }
+    try { const overview=await invoke<FriendsOverview>('friends_overview'); if(sessionIsCurrent(epoch,owner)) setFriendsOverview(overview); }
+    catch (error) { if(sessionIsCurrent(epoch,owner))setFriendsError(localizeError(String(error))); }
   };
   loadFriendsRef.current = loadFriends;
   // Presence events arrive for every user; patch the visible lists in place so
@@ -1835,10 +1847,12 @@ export default function App() {
     setConversations((current) => current ? current.map((item) => item.peer.id === userId ? { ...item, peer: { ...item.peer, status, lastSeenAt } } : item) : current);
   };
   const loadConversations = async () => {
+    const epoch=authSessionEpochRef.current, owner=authUser?.id;
+    if (!sessionIsCurrent(epoch,owner)) return;
     try {
       const revisions = { ...prefsRevisionRef.current };
       const list = await invoke<ConversationSummary[]>('conversations_list');
-      if (!Array.isArray(list)) return;
+      if (!sessionIsCurrent(epoch,owner) || !Array.isArray(list)) return;
       for (const item of list) {
         const id = item.conversationId;
         if ((revisions[id] ?? 0) !== (prefsRevisionRef.current[id] ?? 0)) continue;
@@ -1856,9 +1870,10 @@ export default function App() {
   };
   loadConversationsRef.current = loadConversations;
   const openFriends = async () => {
+    const epoch=authSessionEpochRef.current, owner=authUser?.id;
     setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
     setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
-    await loadFriends(); setFriendsLoading(false);
+    await loadFriends(); if(sessionIsCurrent(epoch,owner)) setFriendsLoading(false);
   };
   const setPrefsFor = (id: string, value: ConversationPreferences) => {
     if (!value || !Array.isArray(value.pinnedMessageIds)) throw new Error(t('chat.preferencesUnavailable'));
@@ -1867,23 +1882,23 @@ export default function App() {
     prefsRevisionRef.current[id] = (prefsRevisionRef.current[id] ?? 0) + 1; prefsRef.current = { ...prefsRef.current, [id]: value };
     setConversationPreferences(current => ({ ...current, [id]: value }));
   };
-  const toggleConversationPin = async () => {
+  const toggleConversationPin = async () => { const epoch=authSessionEpochRef.current, owner=authUser?.id;
     const id = conversationId;
     if (!id || prefsBusy) return;
     setPrefsBusy(true); prefsRevisionRef.current[id] = (prefsRevisionRef.current[id] ?? 0) + 1;
-    try { setPrefsFor(id, await invoke<ConversationPreferences>('conversation_preferences_pin', { conversationId: id, pinned: !prefsRef.current[id]?.pinned })); }
-    catch (error) { announce(String(error)); }
-    finally { setPrefsBusy(false); }
+    try { const response=await invoke<ConversationPreferences>('conversation_preferences_pin', { conversationId: id, pinned: !prefsRef.current[id]?.pinned }); if(sessionIsCurrent(epoch,owner))setPrefsFor(id,response); }
+    catch (error) { if(sessionIsCurrent(epoch,owner))announce(String(error)); }
+    finally { if(sessionIsCurrent(epoch,owner))setPrefsBusy(false); }
   };
-  const togglePinnedMessage = async (message: Message) => {
+  const togglePinnedMessage = async (message: Message) => { const epoch=authSessionEpochRef.current, owner=authUser?.id;
     const id = conversationId;
     if (!id || message.pending || message.deletedAt || prefsBusy) return;
     setPrefsBusy(true); setMessageMenu(null); prefsRevisionRef.current[id] = (prefsRevisionRef.current[id] ?? 0) + 1;
-    try { setPrefsFor(id, await invoke<ConversationPreferences>('conversation_message_pin', { messageId: message.id, pinned: !prefsRef.current[id]?.pinnedMessageIds.includes(message.id) })); }
-    catch (error) { announce(String(error)); }
-    finally { setPrefsBusy(false); }
+    try { const response=await invoke<ConversationPreferences>('conversation_message_pin', { messageId: message.id, pinned: !prefsRef.current[id]?.pinnedMessageIds.includes(message.id) }); if(sessionIsCurrent(epoch,owner))setPrefsFor(id,response); }
+    catch (error) { if(sessionIsCurrent(epoch,owner))announce(String(error)); }
+    finally { if(sessionIsCurrent(epoch,owner))setPrefsBusy(false); }
   };
-  const clearCurrentHistory = async () => {
+  const clearCurrentHistory = async () => { const epoch=authSessionEpochRef.current, owner=authUser?.id;
     const confirmed = clearHistoryConfirm;
     const id = confirmed?.id;
     if (!confirmed) return;
@@ -1891,38 +1906,40 @@ export default function App() {
     setPrefsBusy(true); setClearHistoryError(''); prefsRevisionRef.current[id] = (prefsRevisionRef.current[id] ?? 0) + 1;
     try {
       const result = await invoke<ConversationPreferences>(confirmed.scope === 'both' ? 'conversation_preferences_clear_both' : 'conversation_preferences_clear', confirmed.scope === 'both' ? { conversationId: id, confirmBoth: true, ...(confirmed.hideChat ? {hideChat:true} : {}) } : { conversationId: id, ...(confirmed.hideChat ? {hideChat:true} : {}) });
+      if(!sessionIsCurrent(epoch,owner))return;
       setPrefsFor(id, result);
       if (conversationIdRef.current === id) { setHasMoreHistory(false); if (confirmed.hideChat && result.hiddenAt) { setAndroidScreen('list'); setCallChatOpen(false); if (activeCall) setCallMinimized(true); } }
       setClearHistoryConfirm(null);
       void loadConversationsRef.current();
-    } catch (error) { setClearHistoryError(localizeError(String(error))); }
-    finally { setPrefsBusy(false); }
+    } catch (error) { if(sessionIsCurrent(epoch,owner))setClearHistoryError(localizeError(String(error))); }
+    finally { if(sessionIsCurrent(epoch,owner))setPrefsBusy(false); }
   };
-  const searchFriends = async (value = friendsQuery, exact = false) => {
+  const searchFriends = async (value = friendsQuery, exact = false) => { const epoch=authSessionEpochRef.current, owner=authUser?.id;
     const query = value.trim(); if (!query) return;
     setFriendsLoading(true); setFriendsError('');
-    try { const results = await invoke<FriendUser[]>('friends_search', { query }); setFriendsResults(exact ? results.filter(user => user.username === query) : results); }
-    catch (error) { setFriendsError(localizeError(String(error))); }
-    finally { setFriendsLoading(false); }
+    try { const results = await invoke<FriendUser[]>('friends_search', { query }); if(sessionIsCurrent(epoch,owner))setFriendsResults(exact ? results.filter(user => user.username === query) : results); }
+    catch (error) { if(sessionIsCurrent(epoch,owner))setFriendsError(localizeError(String(error))); }
+    finally { if(sessionIsCurrent(epoch,owner))setFriendsLoading(false); }
   };
-  const addFriendFromQr = async (username: string) => {
+  const addFriendFromQr = async (username: string) => { const epoch=authSessionEpochRef.current, owner=authUser?.id;
     if (!authUser || username === authUser.username) return;
     setFriendsLoading(true); setFriendsError('');
     try {
       const results = await invoke<FriendUser[]>('friends_search', { query: username });
-      const friend = results.find(item => item.username === username);
+      if(!sessionIsCurrent(epoch,owner))return; const friend = results.find(item => item.username === username);
       if (!friend || friend.id === authUser.id) throw new Error(t('friends.qrInvalid'));
-      const overview = await invoke<FriendsOverview>('friends_overview');
+      const overview = await invoke<FriendsOverview>('friends_overview'); if(!sessionIsCurrent(epoch,owner))return;
       if (overview.blocked.some(item => item.id === friend.id)) throw new Error(t('friends.qrInvalid'));
       if (!overview.friends.some(item => item.id === friend.id) && !overview.outgoing.some(item => item.id === friend.id)) {
-        await invoke(overview.incoming.some(item => item.id === friend.id) ? 'friends_accept' : 'friends_request', { userId: friend.id });
+        if(!sessionIsCurrent(epoch,owner))return; await invoke(overview.incoming.some(item => item.id === friend.id) ? 'friends_accept' : 'friends_request', { userId: friend.id, accountId: owner });
       }
-      setFriendsQuery(''); setFriendsResults([]); await loadFriends();
-    } catch (error) { setFriendsError(localizeError(String(error))); }
-    finally { setFriendsLoading(false); }
+      if(!sessionIsCurrent(epoch,owner))return; setFriendsQuery(''); setFriendsResults([]); await loadFriends();
+    } catch (error) { if(sessionIsCurrent(epoch,owner))setFriendsError(localizeError(String(error))); }
+    finally { if(sessionIsCurrent(epoch,owner))setFriendsLoading(false); }
   };
   const openFriendChat = async (userId: string, explicit = true) => {
-    const epoch = ++navigationEpochRef.current;
+    const accountEpoch=authSessionEpochRef.current, owner=authUser?.id;
+    const epoch = ++navigationEpochRef.current; const valid=()=>sessionIsCurrent(accountEpoch,owner)&&epoch===navigationEpochRef.current;
     window.OpenCordPush?.clearPendingConversationId?.();
     setHistoryLoading(false); setMessagesLoading(true); setFriendsError('');
     // Keep the call panel mounted, but show the selected conversation separately.
@@ -1931,15 +1948,15 @@ export default function App() {
     setReplyTarget(null); setDraft(''); setEditingMessageId(null); setMediaPickerOpen(false); clearClipboardImage(); setClearHistoryConfirm(null); setRecordingTarget(null);
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
-      if (epoch !== navigationEpochRef.current) return;
+      if (!valid()) return;
       if (explicit) {
         const id = conversation.conversationId;
         const observed = await invoke<ConversationPreferences|null>('conversation_preferences_get', {conversationId:id}).catch(() => null);
-        if (epoch !== navigationEpochRef.current) return;
+        if (!valid()) return;
         if (observed?.hiddenAt) {
           prefsRevisionRef.current[id] = (prefsRevisionRef.current[id] ?? 0) + 1;
           const reopened = await invoke<ConversationPreferences>('conversation_preferences_unhide', {conversationId:id});
-          if (epoch !== navigationEpochRef.current) return;
+          if (!valid()) return;
           setPrefsFor(id, reopened);
         } else if (observed) setPrefsFor(id, observed);
       }
@@ -1963,7 +1980,7 @@ export default function App() {
       setInboxOpen(false);
       setAttachmentsByMessage({});
       setAttachmentPreviews({});
-      void invoke('local_history_save', { cache: conversation }).catch(() => {});
+      void invoke('local_history_save', { cache: conversation, accountId:authUser!.id }).catch(() => {});
       const focusedNow = document.visibilityState === 'visible' && document.hasFocus();
       const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
       if (incomingIds.length) {
@@ -1973,23 +1990,23 @@ export default function App() {
       }
       await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       void loadConversationsRef.current();
-    } catch (error) { if (epoch === navigationEpochRef.current) setFriendsError(localizeError(String(error))); }
-    finally { if (epoch === navigationEpochRef.current) setMessagesLoading(false); }
+    } catch (error) { if (valid()) setFriendsError(localizeError(String(error))); }
+    finally { if (valid()) setMessagesLoading(false); }
   };
   openFriendChatRef.current = openFriendChat;
   const friendAction = async (command: string, userId: string) => {
-    setFriendsError('');
+    const epoch=authSessionEpochRef.current, owner=authUser?.id; if(!sessionIsCurrent(epoch,owner))return;setFriendsError('');
     if (command === 'open_direct') { void openFriendChat(userId); return; }
-    try { await invoke(command, { userId }); await loadFriends(); if (command === 'friends_request' || command === 'friends_block') setFriendsResults((current) => current.filter((item) => item.id !== userId)); }
-    catch (error) { setFriendsError(localizeError(String(error))); }
+    try { await invoke(command, { userId, accountId:owner }); if(!sessionIsCurrent(epoch,owner))return; await loadFriends(); if(sessionIsCurrent(epoch,owner)&&(command === 'friends_request' || command === 'friends_block')) setFriendsResults((current) => current.filter((item) => item.id !== userId)); }
+    catch (error) { if(sessionIsCurrent(epoch,owner))setFriendsError(localizeError(String(error))); }
   };
   const openPeerProfile = async () => {
-    if (!peer?.id) return;
+    const epoch=authSessionEpochRef.current, owner=authUser?.id; if (!peer?.id || !sessionIsCurrent(epoch,owner)) return;
     setPeerProfileError(''); setPeerProfile({ id: peer.id, username: peer.username, displayName: peerName, status: peer.status, bio: '', lastSeenAt: peer.lastSeenAt ?? null });
-    try { const profile = await invoke<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null }>('profile_get', { userId: peer.id }); setPeerProfile(profile); }
-    catch (error) { setPeerProfileError(localizeError(String(error))); }
+    try { const profile = await invoke<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null }>('profile_get', { userId: peer.id }); if(sessionIsCurrent(epoch,owner))setPeerProfile(profile); }
+    catch (error) { if(sessionIsCurrent(epoch,owner))setPeerProfileError(localizeError(String(error))); }
   };
-  const send = async () => {
+  const send = async () => { const epoch=authSessionEpochRef.current, owner=authUser?.id;
     if (sending || sendingClipboardImage || uploading || messagesLoading) return;
     const text = draft.trim();
     if (!text && clipboardImage) { await sendClipboardImage(); return; }
@@ -2006,7 +2023,7 @@ export default function App() {
     const clientId = pendingSendRef.current.clientId;
     try {
       const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyId, clientId });
-      if (authUserIdRef.current !== authUser.id || conversationIdRef.current !== conversationId) { void loadConversationsRef.current(); return; }
+      if (!sessionIsCurrent(epoch,owner) || conversationIdRef.current !== conversationId) { void loadConversationsRef.current(); return; }
       messageIdsRef.current.add(sent.id);
       setMessages((items) => items.some((item) => item.id === sent.id) ? items : [...items, {
         id: sent.id,
@@ -2021,7 +2038,7 @@ export default function App() {
       playSound('messageOutgoing');
       requestAnimationFrame(() => { inputRef.current?.focus(); });
     } catch (error) {
-      if (authUserIdRef.current !== authUser.id) return;
+      if (!sessionIsCurrent(epoch,owner)) return;
       if (isOfflineError(error)) {
         // Offline queue: persist the logical message keyed by clientId and show
         // it as pending; it will be retried idempotently after reconnect.

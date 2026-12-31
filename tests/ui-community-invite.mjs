@@ -87,6 +87,7 @@ try{
  await guest.getByTestId('p2p-saved-room').filter({hasText:'Private persistent room'}).waitFor();
  await guest.getByTestId('p2p-open-saved').click();
  await host.getByTestId('p2p-participant').filter({hasText:'Guest'}).waitFor({timeout:30000});
+ assert.equal(await guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:guest-community'))[0].hostAccountVerified),true);
  console.log('PASS guest reconnects automatically with stored verified membership');
  // An authenticated DM control alone is insufficient: this one has no
  // signature by the saved owner key. It must not delete the live room.

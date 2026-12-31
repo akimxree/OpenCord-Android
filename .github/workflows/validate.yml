@@ -1,7 +1,7 @@
 name: Validate Android client
 on:
   push:
-    branches: [test, stable, 'stem/opencord-0.5.0-*', 'stem/opencord-0.5.1-*', 'stem/opencord-0.5.2-*', 'stem/opencord-0.5.3-*']
+    branches: [test, stable, 'stem/opencord-0.5.0-*', 'stem/opencord-0.5.1-*', 'stem/opencord-0.5.2-*', 'stem/opencord-0.5.3-*', 'stem/opencord-0.5.4-*']
   pull_request:
     branches: [test, stable]
 permissions:
@@ -32,6 +32,7 @@ jobs:
       - run: npm run test:ui:051
       - run: npm run test:ui:052
       - run: npm run test:ui:053
+      - run: npm run test:ui:054
       - name: Stop Vite dev server
         if: always()
         shell: pwsh

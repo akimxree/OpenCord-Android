@@ -1,20 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { Mic, Video, Square, Send } from 'lucide-react';
 import { Modal } from '../ui';
-import { t } from '../../localization';
+import { t, useLocale } from '../../localization';
+import { MediaPlayer } from '../ui/MediaPlayer';
+import './MediaMessageRecorder.css';
 
 export type RecordingKind = 'voice' | 'video';
-const MAX_BYTES = 16 * 1024 * 1024;
-// 720p at a stable 30 FPS, with a target payload of ~14.7 MB for a full
-// 60-second message (1.9 Mb/s video + 64 kb/s audio). Keep the 16 MiB
-// hard cap independently because encoders may exceed the bitrate target.
-const VIDEO_BITRATE = 1_900_000;
-const AUDIO_BITRATE = 64_000;
+const MAX_BYTES = 19 * 1024 * 1024;
+// Full HD at 30 FPS. A 35-second clip targets ~17.0 MB (3.8 Mb/s
+// video + 96 kb/s audio), preserving headroom inside the 19 MiB ceiling
+// for real encoder variability. Voice recordings retain their existing limit.
+const VIDEO_BITRATE = 3_800_000;
+const AUDIO_BITRATE = 96_000;
 const VOICE_BITRATE = 48_000;
-const VIDEO_MIME_TYPES = [
-  'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm',
-  'video/mp4;codecs=avc1.42001E,mp4a.40.2', 'video/mp4',
-];
+const WEBM_VIDEO = ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm'];
+const MP4_VIDEO = ['video/mp4;codecs=avc1.420028,mp4a.40.2', 'video/mp4'];
+// Android's native Chromium may provide an efficient platform H.264 encoder;
+// prefer it where supported, but do not assume availability or hardware use.
+function videoMimeTypes(): string[] {
+  const android = /Android/i.test(navigator.userAgent) || new URLSearchParams(location.search).get('platform') === 'android';
+  return android ? [...MP4_VIDEO, ...WEBM_VIDEO] : [...WEBM_VIDEO, ...MP4_VIDEO];
+}
 const VOICE_MIME_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4'];
 
 function recordingMime(kind: RecordingKind, value: string): { type: string; extension: string } | null {
@@ -25,6 +31,7 @@ function recordingMime(kind: RecordingKind, value: string): { type: string; exte
 }
 
 export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: RecordingKind; onSend: (file: File) => Promise<void>; onClose: () => void }) {
+  const locale=useLocale();
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const preview = useRef<HTMLVideoElement>(null);
@@ -36,11 +43,14 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
   const stopTimer = useRef<number | null>(null);
   const startedAt = useRef(0);
   const [elapsed, setElapsed] = useState(0);
+  const [recordedDuration,setRecordedDuration]=useState(0);
+  const [captureInfo,setCaptureInfo]=useState('');
+  const [sizeLimited,setSizeLimited]=useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState('');
   const [state, setState] = useState<'ready' | 'starting' | 'recording' | 'stopping' | 'preview' | 'sending'>('ready');
   const [error, setError] = useState('');
-  const limit = kind === 'video' ? 60 : 120;
+  const limit = kind === 'video' ? 35 : 120;
   const release = () => {
     if (stopTimer.current !== null) clearInterval(stopTimer.current);
     stopTimer.current = null;
@@ -66,10 +76,10 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
     starting.current = true;
     const session = ++generation.current;
     const valid = () => active.current && !cancelled.current && generation.current === session;
-    setError(''); setElapsed(0); setState('starting'); cancelled.current = false;
+    setError(''); setElapsed(0); setCaptureInfo('');setSizeLimited(false);setRecordedDuration(0); setState('starting'); cancelled.current = false;
     try {
       if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) throw new Error(t('chat.mediaRecorderUnavailable'));
-      const mimes = kind === 'video' ? VIDEO_MIME_TYPES : VOICE_MIME_TYPES;
+      const mimes = kind === 'video' ? videoMimeTypes() : VOICE_MIME_TYPES;
       const supported = mimes.filter(mime => {
         try { return typeof MediaRecorder.isTypeSupported !== 'function' || MediaRecorder.isTypeSupported(mime); }
         catch { return false; }
@@ -80,13 +90,29 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
       // lower-capability devices. Do not retry denied permissions.
       const media = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: { ideal: 1 }, sampleRate: { ideal: 48_000 } },
-        video: kind === 'video' ? { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } } : false,
+        video: kind === 'video' ? { facingMode: { ideal: 'user' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30, max: 30 } } : false,
       });
       if (!valid()) { media.getTracks().forEach(track => track.stop()); return; }
       stream.current = media;
       const videoTrack = media.getVideoTracks()[0];
-      if (videoTrack && 'contentHint' in videoTrack) {
-        try { videoTrack.contentHint = 'motion'; } catch { /* optional browser setting */ }
+      if (videoTrack) {
+        if ('contentHint' in videoTrack) try { videoTrack.contentHint = 'motion'; } catch { /* optional browser setting */ }
+        // Some WebViews expose a low initial mode even when the device can
+        // supply a better profile. Make one best-effort, non-fatal adjustment.
+        const first=videoTrack.getSettings();
+        try {
+          const caps=videoTrack.getCapabilities?.();
+          const maxW=caps?.width?.max ?? 0,maxH=caps?.height?.max ?? 0;
+          const lowPixels=(first.width??0)*(first.height??0)<1920*1080;
+          const lowFps=(first.frameRate??30)<27&&(caps?.frameRate?.max??0)>=30;
+          if ((lowPixels&&maxW*maxH>=1920*1080)||lowFps) {
+            const portrait=(first.height??0)>(first.width??0);
+            await videoTrack.applyConstraints({width:{ideal:portrait?1080:1920},height:{ideal:portrait?1920:1080},frameRate:{ideal:30,max:30}});
+          }
+        } catch { /* use the negotiated lower-capability camera */ }
+        if(!valid()){media.getTracks().forEach(track=>track.stop());return;}
+        const settings=videoTrack.getSettings();
+        setCaptureInfo([settings.width&&settings.height?`${settings.width}×${settings.height}`:'',settings.frameRate?`${Math.round(settings.frameRate)} FPS`:''].filter(Boolean).join(' · '));
       }
       if (preview.current) { preview.current.srcObject = media; void preview.current.play().catch(() => undefined); }
 
@@ -110,6 +136,11 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
             release(); return;
           }
           chunks.push(event.data);
+          // Keep the accepted clip if a variable-rate encoder approaches the
+          // hard cap early, but still reject an oversized final chunk.
+          if(size>=MAX_BYTES-1024*1024&&current.state==='recording'){
+            setSizeLimited(true);setState('stopping');current.stop();
+          }
         };
         current.onerror = () => {
           if (!valid() || recorder.current !== current) return;
@@ -127,7 +158,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
           const recording = new File(chunks, `${kind === 'voice' ? 'voice' : 'video-message'}-${crypto.randomUUID()}.${encoded.extension}`, { type: encoded.type });
           const object = URL.createObjectURL(recording);
           if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-          previewUrlRef.current = object; setFile(recording); setUrl(object); setState('preview');
+          previewUrlRef.current = object; setFile(recording); setUrl(object);setRecordedDuration(Math.max(0.1,(Date.now()-startedAt.current)/1000)); setState('preview');
         };
         recorder.current = current;
         try {
@@ -157,16 +188,21 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
     try { await onSend(file); if (active.current) onClose(); }
     catch (problem) { if (active.current) { setError(String(problem)); setState('preview'); } }
   };
-  return <Modal title={t(kind === 'voice' ? 'chat.voiceMessage' : 'chat.videoMessage')} onClose={onClose} closeLabel={t('common.close')}>
-    <section className="media-message-recorder">
-      {kind === 'video' && state !== 'preview' && state !== 'sending' && <video ref={preview} autoPlay muted playsInline/>}
-      {(state === 'preview' || state === 'sending') && (kind === 'video' ? <video src={url} controls playsInline/> : <audio src={url} controls/>)}
-      <p>{t('chat.recordingDuration', { seconds: elapsed, limit })}</p>
-      {state === 'ready' && <button className="oc-btn oc-btn--primary" onClick={() => void start()}>{kind === 'voice' ? <Mic size={16}/> : <Video size={16}/>} {t('chat.recordStart')}</button>}
-      {state === 'recording' && <button className="oc-btn oc-btn--danger" onClick={stop}><Square size={16}/> {t('chat.recordStop')}</button>}
-      {state === 'preview' && <button className="oc-btn oc-btn--primary" onClick={() => void send()}><Send size={16}/> {t('common.send')}</button>}
-      {(state === 'starting' || state === 'stopping' || state === 'sending') && <p role="status">{t('common.loading')}</p>}
-      {error && <p role="alert">{error}</p>}
+  return <Modal title={t(kind === 'voice' ? 'chat.voiceMessage' : 'chat.videoMessage')} onClose={onClose} closeLabel={t('common.close')}
+    size="md" className="media-message-modal" footer={<div className="media-recorder-actions">
+      {state === 'ready' && <button className="oc-btn oc-btn--primary" onClick={()=>void start()}>{kind==='voice'?<Mic size={18}/>:<Video size={18}/>} {t('chat.recordStart')}</button>}
+      {state === 'recording' && <button className="oc-btn oc-btn--danger" onClick={stop}><Square size={18}/> {t('chat.recordStop')}</button>}
+      {state === 'preview' && <button className="oc-btn oc-btn--primary" onClick={()=>void send()}><Send size={18}/> {t('common.send')}</button>}
+      {(state==='starting'||state==='stopping'||state==='sending')&&<p role="status">{t('common.loading')}</p>}
+    </div>}>
+    <section className="media-message-recorder" data-kind={kind} data-state={state}>
+      {kind==='video'&&state!=='preview'&&state!=='sending'&&<div className="media-recorder-camera"><video ref={preview} autoPlay muted playsInline/>{state==='ready'&&<Video size={24} aria-hidden="true"/>}</div>}
+      {kind==='voice'&&state!=='preview'&&state!=='sending'&&<div className="media-recorder-voice"><Mic size={30}/></div>}
+      {(state==='preview'||state==='sending')&&<MediaPlayer src={url} kind={kind==='video'?'video':'audio'} durationHint={recordedDuration}/>}
+      <p className="media-recorder-duration">{t('chat.recordingDuration',{seconds:elapsed,limit})}</p>
+      {kind==='video'&&<p className="media-recorder-quality">{captureInfo ? (locale==='ru'?'Камера: ':'Camera: ')+captureInfo : (locale==='ru'?'1080p · до 30 кадров/с при поддержке камеры':'1080p · up to 30 FPS when supported by the camera')}</p>}
+      {sizeLimited&&<p role="status">{locale==='ru'?'Запись остановлена досрочно из-за ограничения размера.':'Recording stopped early to stay within the file size limit.'}</p>}
+      {error&&<p role="alert">{error}</p>}
       <p>{t('chat.recordingReview')}</p>
     </section>
   </Modal>;

@@ -88,7 +88,7 @@ Confirm that no JKS, PEM, `google-services.json`, APK, password file, user expor
 
 ## Optional unsigned universal compilation (not a release)
 
-The manually dispatched **Build Android universal UNSIGNED (not for installation)** workflow checks that the optimized code can produce one APK for arm64-v8a, armeabi-v7a, x86 and x86_64 without any signing inputs. Its isolated CI checkout temporarily removes the release signing assignment and restores the tracked Gradle file immediately afterward. It verifies package `com.opencord.desktop`, versionName 0.5.1, versionCode 5001, minSdk 24, targetSdk 36, all four ABIs, and the absence of valid signing. It has read-only GitHub permissions, no publication step and a three-day artifact retention.
+The manually dispatched **Build Android universal UNSIGNED (not for installation)** workflow checks that the optimized code can produce one APK for arm64-v8a, armeabi-v7a, x86 and x86_64 without any signing inputs. Its isolated CI checkout temporarily removes the release signing assignment and restores the tracked Gradle file immediately afterward. It verifies package `com.opencord.desktop`, versionName 0.5.2, versionCode 5002, minSdk 24, targetSdk 36, all four ABIs, and the absence of valid signing. It has read-only GitHub permissions, no publication step and a three-day artifact retention.
 
 **Do not install or sign the CI artifact for publication.** Its Firebase client configuration is synthetic, intended only to compile the native project. Use the original signing-key host to rebuild the APK with genuine production `google-services.json` supplied separately by the maintainer. Firebase client configuration is not the backend service-account credential. Do not copy the latter into an APK, CI artifact or repository.
 

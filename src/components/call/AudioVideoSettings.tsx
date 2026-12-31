@@ -46,6 +46,7 @@ export function AudioVideoSettings(p: Props) {
     try {
       setDevicesError('');
       const list = await invoke<DeviceInfo[]>('devices_list');
+      if (!Array.isArray(list)) throw new Error(t('settings.devicesLoadError'));
       setDeviceList(list);
       const map: Record<string, string> = {};
       await Promise.all(list.filter((device) => device.publicKey).map(async (device) => { map[device.id] = await formatFingerprint(device.publicKey as string); }));

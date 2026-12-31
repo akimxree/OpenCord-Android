@@ -1,7 +1,7 @@
-# OpenCord Android 0.5.1 hotfix checklist
+# OpenCord Android 0.5.2 visual and usability checklist
 
-- Candidate: v0.5.1, versionCode 5001, package com.opencord.desktop, minSdk 24, targetSdk 36, universal four ABIs.
-- Run all UI regressions including test:ui:051, TypeScript, production build and native Rust tests. Verify original APK certificate and original update-manifest signing key before publishing. Do not publish compile-only CI artifacts.
+- Candidate: v0.5.2, versionCode 5002, package com.opencord.desktop, minSdk 24, targetSdk 36, universal four ABIs.
+- Run all UI regressions including test:ui:051 and test:ui:052, TypeScript, production build and native Rust tests. Verify original APK certificate and original update-manifest signing key before publishing. Do not publish compile-only CI artifacts.
 
 ---
 

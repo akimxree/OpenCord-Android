@@ -165,6 +165,7 @@
    the app controls the flow; keep window dialogs styled minimally. */
 
 /* ---------- Shared dialog content helpers ---------- */
+.oc-workspace .oc-btn,
 .oc-dialog .av-settings__test,
 .oc-dialog .oc-btn {
   display: inline-flex;
@@ -180,14 +181,17 @@
   font-size: 12px;
   font-weight: 650;
 }
+.oc-workspace .oc-btn:hover:not(:disabled),
 .oc-dialog .av-settings__test:hover:not(:disabled),
 .oc-dialog .oc-btn:hover:not(:disabled) {
   border-color: rgba(255, 94, 0, .42);
   background: rgba(255, 94, 0, .10);
   box-shadow: var(--glow-accent-sm);
 }
+.oc-workspace .oc-btn:disabled,
 .oc-dialog .av-settings__test:disabled,
 .oc-dialog .oc-btn:disabled { opacity: .45; cursor: not-allowed; }
+.oc-workspace .oc-btn--primary,
 .oc-dialog .oc-btn--primary,
 .oc-dialog .av-settings__test.oc-btn--primary,
 .oc-dialog .av-settings__test--primary {
@@ -196,6 +200,7 @@
   color: #0a0808;
   box-shadow: var(--glow-accent);
 }
+.oc-workspace .oc-btn--primary:hover:not(:disabled),
 .oc-dialog .oc-btn--primary:hover:not(:disabled),
 .oc-dialog .av-settings__test.oc-btn--primary:hover:not(:disabled),
 .oc-dialog .av-settings__test--primary:hover:not(:disabled) {
@@ -203,18 +208,20 @@
   box-shadow: var(--glow-accent-lg);
   filter: none;
 }
+.oc-workspace .oc-btn--danger,
 .oc-dialog .oc-btn--danger {
   border-color: rgba(var(--glow-rgb-danger), .32);
   background: linear-gradient(115deg, #ff3b5c, #d91c65);
   color: #fff;
   box-shadow: 0 6px 20px rgba(var(--glow-rgb-danger), .20);
 }
+.oc-workspace .oc-btn--danger:hover:not(:disabled),
 .oc-dialog .oc-btn--danger:hover:not(:disabled) {
   border-color: rgba(var(--glow-rgb-danger), .5);
   background: linear-gradient(115deg, #ff506d, #e62a75);
   box-shadow: var(--glow-danger);
 }
-.oc-dialog .oc-btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.oc-workspace .oc-btn-row, .oc-dialog .oc-btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .oc-dialog .av-settings__hint,
 .oc-dialog .oc-hint {
@@ -1173,3 +1180,34 @@ select:focus-visible {
   .oc-dialog__footer { padding: 12px 20px; }
   .oc-dialog .recovery-codes { columns: 1; }
 }
+
+/* Shared OpenCord controls used both inside dialogs and app surfaces. */
+.oc-workspace .oc-btn,
+.oc-dialog .oc-btn {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  appearance: none;
+  padding-block: 8px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.oc-workspace .oc-btn svg,
+.oc-dialog .oc-btn svg { flex: 0 0 auto; }
+.oc-workspace .oc-btn--danger {
+  border-color: rgba(var(--glow-rgb-danger), .32);
+  background: rgba(var(--glow-rgb-danger), .10);
+  color: #FFB0BA;
+  box-shadow: none;
+}
+.oc-workspace .oc-btn--danger:hover:not(:disabled),
+.oc-workspace .oc-btn--danger:active:not(:disabled) {
+  border-color: rgba(var(--glow-rgb-danger), .55);
+  background: rgba(var(--glow-rgb-danger), .18);
+  color: #FFE0E4;
+  box-shadow: var(--glow-danger);
+}
+.oc-workspace .oc-btn:focus-visible,
+.oc-dialog .oc-btn:focus-visible { outline: 2px solid #FFAB84; outline-offset: 2px; }

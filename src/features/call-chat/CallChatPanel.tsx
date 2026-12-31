@@ -1,6 +1,7 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
-import { Download, File, FileImage, Film, Mic, Reply, X } from 'lucide-react';
+import { useEffect, useRef, type ReactNode, type RefObject, type PointerEvent, type MouseEvent } from 'react';
+import { Download, File, FileImage, Film, Mic, Reply, Pin, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
+import { MediaPlayer } from '../../components/ui/MediaPlayer';
 import type { Attachment, Message } from '../chat/types';
 import { formatBytes } from '../chat/types';
 import { t, useLocale, e2eeDisplayText } from '../../localization';
@@ -17,6 +18,13 @@ export interface CallChatPanelProps {
   attachmentPreviews: Record<string, string>;
   scrollRef: RefObject<HTMLDivElement | null>;
   composer: ReactNode;
+  pinnedBar?:ReactNode;
+  pinnedIds?:string[];
+  onMessageContextMenu?:(event:MouseEvent<HTMLElement>,message:Message)=>void;
+  onMessagePointerDown?:(event:PointerEvent<HTMLElement>,message:Message)=>void;
+  onMessagePointerMove?:(event:PointerEvent<HTMLElement>)=>void;
+  onMessagePointerUp?:(event:PointerEvent<HTMLElement>)=>void;
+  onMessagePointerCancel?:()=>void;
   onClose: () => void;
   onReply: (message: Message) => void;
   onReaction: (message: Message, emoji: string) => void;
@@ -33,7 +41,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  */
 export function CallChatPanel({
   contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
-  attachmentPreviews, scrollRef, composer, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
+  attachmentPreviews, scrollRef, composer, pinnedBar, pinnedIds, onMessageContextMenu, onMessagePointerDown, onMessagePointerMove, onMessagePointerUp, onMessagePointerCancel, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
   const nearBottomRef = useRef(true);
@@ -65,6 +73,7 @@ export function CallChatPanel({
           <button type="button" className="call-chat-close" aria-label={t('callChat.close')} title={t('callChat.closeTitle')} onClick={onClose}><X size={16} /></button>
         </div>
       </header>
+      {pinnedBar}
       <div className="call-chat-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
         <div className="message-stream">
           {messagesLoading && <div className="message-state">{t('chat.loading')}</div>}
@@ -82,8 +91,8 @@ export function CallChatPanel({
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
-            return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
-              {!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
+            return <article key={message.id} id={`message-${message.id}`} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
+              <span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span>{!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className="stream-message-body">
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
@@ -97,8 +106,8 @@ export function CallChatPanel({
                     {preview && isImage
                       ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title={t('chat.openImage')}><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
                       : preview && isVideo
-                        ? <video className="attachment-video-preview" src={preview} controls preload="metadata" />
-                        : preview && isAudio ? <audio className="attachment-audio-preview" src={preview} controls preload="metadata"/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
+                        ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename}/>
+                        : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename}/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
                     <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)}</small></span>
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;
@@ -109,7 +118,7 @@ export function CallChatPanel({
                   <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>
                   {QUICK_REACTIONS.map((emoji) => <button type="button" key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={() => onReaction(message, emoji)}>{emoji}</button>)}
                 </div>
-                <div className="stream-meta">
+                <div className="stream-meta">{pinnedIds?.includes(message.id)&&<Pin size={13} aria-label={t("chat.pinned")}/>}
                   <time>{message.time}</time>
                   {message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}
                   {message.mine && !message.deletedAt && (message.pending ? <span className="message-receipt-state">{t('chat.pending')}</span> : <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>)}

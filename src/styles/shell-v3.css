@@ -1090,3 +1090,56 @@
     transition: none !important;
   }
 }
+/* Android details and long chat identity. Non-modal buttons inherit the
+   shared .oc-btn theme; layout keeps all three actions tappable. */
+.oc-runtime--android .conversation-pref-actions {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  margin-block: 8px 13px;
+}
+.oc-runtime--android .conversation-pref-actions .oc-btn {
+  min-height: 44px;
+  width: 100%;
+  justify-content: flex-start;
+  text-align: start;
+}
+.oc-runtime--android .context-profile h2,
+.oc-runtime--android .context-profile-note,
+.oc-runtime--android .context-section {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oc-runtime--android .context-profile { padding-block: 18px; }
+.oc-runtime--android .context-scroll { touch-action: pan-y; overscroll-behavior: contain; }
+.oc-runtime--android .stage-identity,
+.oc-runtime--android .stage-id-text,
+.oc-runtime--android .stage-name { min-width: 0; max-width: 100%; }
+.oc-runtime--android .stage-name {
+  overflow: hidden;
+  white-space: nowrap;
+}
+.oc-runtime--android .stage-peer-name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.oc-runtime--android .stage-name .verified-mark,
+.oc-runtime--android .stage-name .oc-dev-badge { flex: 0 0 auto; }
+.oc-runtime--android .stage-header .stage-actions { flex: 0 0 auto; }
+.oc-runtime--android .stage-id-text .plain-icon {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+}
+.oc-runtime--android .stage-presence {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

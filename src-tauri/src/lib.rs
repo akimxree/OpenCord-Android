@@ -3905,6 +3905,112 @@ async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: 
     Ok(AttachmentUploadResult { message, attachment: uploaded.attachment })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentGalleryWireItem { attachment: AttachmentDto, message: MessageDto }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentGalleryWirePage { items: Vec<AttachmentGalleryWireItem>, next_cursor: Option<String> }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentGalleryItem { attachment: AttachmentDto, sender_id: String, message_created_at: String, available: bool }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentGalleryPage { items: Vec<AttachmentGalleryItem>, next_cursor: Option<String> }
+
+fn gallery_attachment_requires_key(attachment: &AttachmentDto, message: &MessageDto) -> bool {
+    has_e2ee_prefix(&message.content) || message.content.starts_with(ATTACH_MARKER_PREFIX) || attachment.original_filename == "encrypted-file"
+}
+
+/// Conversation-wide gallery, not an extrapolation from the currently loaded history.
+/// The server enforces membership/clear/deletion, and this command exports metadata
+/// only. E2EE keys/ciphertext never cross the WebView boundary. Missing keys remain
+/// unavailable; do not reset ratchets or try to bypass the existing E2EE workflow.
+#[tauri::command]
+async fn conversation_attachments_list(app: tauri::AppHandle, conversation_id: String, cursor: Option<String>, account_id: Option<String>) -> Result<AttachmentGalleryPage, String> {
+    let id=uuid::Uuid::parse_str(&conversation_id).map_err(|_|"Invalid conversation ID".to_string())?;
+    if cursor.as_ref().is_some_and(|value|value.is_empty() || value.len()>512) { return Err("Invalid attachment cursor".into()); }
+    let origin=api_base()?; let token=read_session_token()?;
+    require_cache_account(&app,account_id.as_deref()).await?;
+    ensure_session_current(&token,&origin)?;
+    let mut request=http_client().get(format!("{origin}/messages/conversations/{id}/attachments")).bearer_auth(&token).query(&[("limit","30")]);
+    if let Some(value)=cursor.as_deref(){request=request.query(&[("cursor",value)]);}
+    let response=request.send().await.map_err(|_|"Could not load conversation attachments.".to_string())?;
+    ensure_session_current(&token,&origin)?;
+    if !response.status().is_success(){return Err(api_error(response.status()));}
+    let mut page: AttachmentGalleryWirePage=response.json().await.map_err(|_|"Invalid attachment gallery response.".to_string())?;
+    ensure_session_current(&token,&origin)?;
+    if page.items.len()>50{return Err("Invalid attachment gallery page size".into());}
+    let boundary=history_clear_cutoff(&app,&conversation_id).await;
+    ensure_session_current(&token,&origin)?;
+    page.items.retain(|item| item.attachment.message_id==item.message.id && item.message.deleted_at.is_none() && boundary.as_ref().is_none_or(|cutoff|message_after_boundary(&item.message.created_at,cutoff)));
+    let initial_keys=load_attachment_keys(&app).await?;
+    ensure_session_current(&token,&origin)?;
+    let requires_key:Vec<bool>=page.items.iter().map(|item|gallery_attachment_requires_key(&item.attachment,&item.message)).collect();
+    // Recover only missing encrypted metadata, in chronological order within this
+    // page. Repeated message IDs are decrypted once; older, unavailable ratchet
+    // keys are never resurrected through trust resets.
+    let mut order:Vec<usize>=(0..page.items.len()).collect();
+    order.sort_by(|&a,&b|page.items[a].message.created_at.cmp(&page.items[b].message.created_at).then_with(||page.items[a].message.id.cmp(&page.items[b].message.id)));
+    let mut handled=std::collections::HashSet::new();
+    for index in order {
+        ensure_session_current(&token,&origin)?;
+        let item=&mut page.items[index];
+        if requires_key[index] && has_e2ee_prefix(&item.message.content) && !initial_keys.iter().any(|key|key.attachment_id==item.attachment.id) && handled.insert(item.message.id.clone()) {
+            decrypt_message_content_for_session(&app,&conversation_id,&mut item.message,&token,&origin).await?;
+        }
+    }
+    ensure_session_current(&token,&origin)?;
+    let keys=load_attachment_keys(&app).await?;
+    ensure_session_current(&token,&origin)?;
+    let items=page.items.into_iter().zip(requires_key).map(|(item,protected)| {
+        let mut attachment=item.attachment;
+        let meta=keys.iter().find(|key|key.attachment_id==attachment.id);
+        let available=!protected || meta.is_some();
+        if let Some(meta)=meta {
+            if !meta.filename.is_empty(){attachment.original_filename=meta.filename.clone();}
+            if !meta.mime_type.is_empty(){attachment.mime_type=meta.mime_type.clone();}
+        } else if !available {
+            attachment.original_filename=String::new();
+            attachment.mime_type="application/octet-stream".into();
+        }
+        AttachmentGalleryItem{attachment,sender_id:item.message.sender_id,message_created_at:item.message.created_at,available}
+    }).collect();
+    Ok(AttachmentGalleryPage{items,next_cursor:page.next_cursor})
+}
+
+/// A specific authorized visible message for pinned preview. The server route
+/// names both conversation and message, preventing cross-conversation lookup.
+#[tauri::command]
+async fn message_get(app: tauri::AppHandle, conversation_id: String, message_id: String, account_id: Option<String>) -> Result<MessageDto,String> {
+    let cid=uuid::Uuid::parse_str(&conversation_id).map_err(|_|"Invalid conversation ID".to_string())?;
+    let mid=uuid::Uuid::parse_str(&message_id).map_err(|_|"Invalid message ID".to_string())?;
+    let origin=api_base()?; let token=read_session_token()?;
+    require_cache_account(&app,account_id.as_deref()).await?;
+    ensure_session_current(&token,&origin)?;
+    let response=http_client().get(format!("{origin}/messages/conversations/{cid}/messages/{mid}")).bearer_auth(&token).send().await.map_err(|_|"Could not load pinned message.".to_string())?;
+    ensure_session_current(&token,&origin)?;
+    if !response.status().is_success(){return Err(api_error(response.status()));}
+    let mut message:MessageDto=response.json().await.map_err(|_|"Invalid message response.".to_string())?;
+    ensure_session_current(&token,&origin)?;
+    if message.id!=message_id || message.deleted_at.is_some() || history_clear_cutoff(&app,&conversation_id).await.is_some_and(|cutoff|!message_after_boundary(&message.created_at,&cutoff)){return Err("Message is unavailable.".into());}
+    decrypt_message_content_for_session(&app,&conversation_id,&mut message,&token,&origin).await?;
+    ensure_session_current(&token,&origin)?;
+    Ok(message)
+}
+
+#[cfg(test)]
+mod attachment_gallery_tests {
+    use super::*;
+    fn attachment(name:&str)->AttachmentDto { AttachmentDto{id:"a".into(),message_id:"m".into(),original_filename:name.into(),mime_type:"application/octet-stream".into(),size_bytes:123,created_at:"2026-01-01T00:00:00Z".into()} }
+    fn message(content:&str)->MessageDto { serde_json::from_value(serde_json::json!({"id":"m","senderId":"u","content":content,"createdAt":"2026-01-01T00:00:00Z","reactions":[],"receipts":[]})).unwrap() }
+    #[test] fn missing_key_protected_metadata_never_falls_back_to_raw_file_name() {
+        assert!(gallery_attachment_requires_key(&attachment("encrypted-file"),&message("file")));
+        assert!(gallery_attachment_requires_key(&attachment("file.pdf"),&message("OCE2E1:opaque")));
+        assert!(gallery_attachment_requires_key(&attachment("file.pdf"),&message("OCATT1:opaque")));
+        assert!(!gallery_attachment_requires_key(&attachment("legacy.pdf"),&message("legacy file")));
+    }
+}
 #[tauri::command]
 async fn attachments_list(app: tauri::AppHandle, message_id: String) -> Result<Vec<AttachmentDto>, String> {
     let api_base = api_base()?;
@@ -4201,7 +4307,7 @@ async fn attachments_upload_clipboard(
 }
 
 #[tauri::command]
-async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_type: String) -> Result<String, String> {
+async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_type: String, account_id: Option<String>) -> Result<String, String> {
     let api_base = api_base()?;
     use base64::Engine;
     const PREVIEW_LIMIT: u64 = 20 * 1024 * 1024;
@@ -4209,11 +4315,14 @@ async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_
         return Err("Предпросмотр доступен только для изображений, видео и голосовых сообщений.".to_string());
     }
     let token = read_session_token()?;
+    if let Some(owner)=account_id.as_deref(){require_cache_account(&app,Some(owner)).await?;}
+    ensure_session_current(&token,&api_base)?;
     let response = http_client()
         .get(format!("{api_base}/attachments/{attachment_id}"))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .send().await
         .map_err(|_| "Не удалось загрузить предпросмотр.".to_string())?;
+    ensure_session_current(&token,&api_base)?;
     if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
@@ -4222,6 +4331,7 @@ async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_
     }
     let bytes = response.bytes().await
         .map_err(|_| "Не удалось прочитать файл для предпросмотра.".to_string())?;
+    ensure_session_current(&token,&api_base)?;
     let bytes = if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
         decrypt_attachment_bytes(&key, &bytes)?
     } else {
@@ -4236,13 +4346,17 @@ async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_
     if bytes.len() as u64 > PREVIEW_LIMIT {
         return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
     }
+    ensure_session_current(&token,&api_base)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:{mime_type};base64,{encoded}"))
 }
 
 #[tauri::command]
-async fn attachments_download(app: tauri::AppHandle, attachment_id: String, filename: String) -> Result<bool, String> {
+async fn attachments_download(app: tauri::AppHandle, attachment_id: String, filename: String, account_id: Option<String>) -> Result<bool, String> {
     let api_base = api_base()?;
+    let token=read_session_token()?;
+    if let Some(owner)=account_id.as_deref(){require_cache_account(&app,Some(owner)).await?;}
+    ensure_session_current(&token,&api_base)?;
     // Android SAF returns a content:// URI, not a filesystem path. Open it
     // through Tauri's Android fs plugin; desktop keeps the native rfd dialog.
     #[cfg(target_os = "android")]
@@ -4250,7 +4364,7 @@ async fn attachments_download(app: tauri::AppHandle, attachment_id: String, file
         let Some(path) = app.dialog().file().set_file_name(&filename).blocking_save_file() else {
             return Ok(false);
         };
-        let mut options = tauri_plugin_fs::OpenOptions::new();
+        ensure_session_current(&token,&api_base)?; let mut options = tauri_plugin_fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         app.fs().open(path, options)
             .map_err(|error| format!("Не удалось открыть выбранное место для сохранения: {error}"))?
@@ -4265,12 +4379,13 @@ async fn attachments_download(app: tauri::AppHandle, attachment_id: String, file
             };
         path
     };
-    let token = read_session_token()?;
+    ensure_session_current(&token,&api_base)?;
     let response = http_client()
         .get(format!("{api_base}/attachments/{attachment_id}"))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .send().await
         .map_err(|_| "Не удалось скачать файл. Проверьте соединение.".to_string())?;
+    ensure_session_current(&token,&api_base)?;
     if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
@@ -4278,6 +4393,7 @@ async fn attachments_download(app: tauri::AppHandle, attachment_id: String, file
         // The current E2EE format decrypts a complete payload in memory. Keep
         // that existing behavior, but write the result through SAF on Android.
         let bytes = response.bytes().await.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+        ensure_session_current(&token,&api_base)?;
         let plain = decrypt_attachment_bytes(&key, &bytes)?;
         #[cfg(target_os = "android")]
         {
@@ -4305,7 +4421,7 @@ async fn attachments_download(app: tauri::AppHandle, attachment_id: String, file
         // prefix buffer until the check is conclusive.
         let mut head: Vec<u8> = Vec::with_capacity(ATTACH_FILE_MAGIC.len());
         let mut checked = false;
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = stream.next().await { ensure_session_current(&token,&api_base)?;
             let chunk = chunk.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
             if !checked {
                 if head.len() < ATTACH_FILE_MAGIC.len() { head.extend_from_slice(&chunk[..chunk.len().min(ATTACH_FILE_MAGIC.len() - head.len())]); }
@@ -4330,7 +4446,7 @@ async fn attachments_download(app: tauri::AppHandle, attachment_id: String, file
         // prefix buffer until the check is conclusive.
         let mut head: Vec<u8> = Vec::with_capacity(4);
         let mut checked = false;
-        while let Some(chunk) = stream.next().await {
+        while let Some(chunk) = stream.next().await { ensure_session_current(&token,&api_base)?;
             let chunk = chunk.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
             if !checked {
                 if head.len() < ATTACH_FILE_MAGIC.len() { head.extend_from_slice(&chunk[..chunk.len().min(ATTACH_FILE_MAGIC.len() - head.len())]); }
@@ -4653,7 +4769,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_preferences_clear_both, conversation_preferences_unhide, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
+        .invoke_handler(tauri::generate_handler![push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_preferences_clear_both, conversation_preferences_unhide, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, conversation_attachments_list, message_get, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

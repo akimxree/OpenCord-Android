@@ -1,5 +1,11 @@
 # Changelog / История изменений
 
+## [0.5.2]
+
+- Responsive Android screens, styled global controls, call settings and compact continuation banner.
+- Chat attachment gallery with authenticated paging, pinned previews and animated swipe-to-reply.
+- Themed audio/video playback and improved camera recording targets with capability fallback.
+
 ## [0.5.1] - 2026-12-31
 
 - Fix stale conversation navigation and pinned-message state after delayed responses.

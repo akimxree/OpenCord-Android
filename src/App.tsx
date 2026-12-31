@@ -94,6 +94,9 @@ import { REMOTE_PERMISSIONS, type RemotePermissions, type RemotePhase } from './
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { CallChatPanel } from './features/call-chat/CallChatPanel';
+import { AttachmentGallery, type GalleryTab } from './features/chat/AttachmentGallery';
+import { MediaPlayer } from './components/ui/MediaPlayer';
+import './styles/hotfix-052.css';
 import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
 import { FriendsView } from './components/views/FriendsView';
 import { MediaMessageRecorder, type RecordingKind } from './components/views/MediaMessageRecorder';
@@ -305,7 +308,7 @@ export default function App() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   // Inbox list: every direct conversation of the account (null until loaded).
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
-  const [conversationPreferences, setConversationPreferences] = useState<Record<string, ConversationPreferences>>({});
+  const [conversationPreferences, setConversationPreferences] = useState<Record<string, ConversationPreferences>>({}); const [galleryTarget,setGalleryTarget]=useState<{id:string;owner:string;epoch:number;tab:GalleryTab}|null>(null); const [pinnedPreviewById,setPinnedPreviewById]=useState<Record<string,ApiMessage|null>>({}); const [pinPreviewId,setPinPreviewId]=useState<string|null>(null);
   const prefsRef = useRef(conversationPreferences); const prefsRevisionRef = useRef<Record<string, number>>({}); const navigationEpochRef = useRef(0);
   const [conversationMenu, setConversationMenu] = useState<{id:string; name:string} | null>(null); const conversationPressRef = useRef<{timer:number; x:number; y:number} | null>(null); const conversationSuppressClickRef = useRef(0); const conversationMenuArmedRef = useRef(true); const messageMenuArmedRef = useRef(true); const [clearHistoryConfirm, setClearHistoryConfirm] = useState<{id:string; scope:'mine'|'both';hideChat?:boolean} | null>(null);
   const [prefsBusy, setPrefsBusy] = useState(false);
@@ -676,7 +679,7 @@ export default function App() {
   }
   const sessionIsCurrent = (epoch: number, owner: string | null | undefined) => Boolean(owner && authUserIdRef.current === owner && authSessionEpochRef.current === epoch);
 
-  useEffect(() => { setConversationPreferences({}); prefsRef.current = {}; prefsRevisionRef.current = {}; navigationEpochRef.current += 1; setNotifications([]); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(""); setFriendsError(""); setFriendsLoading(false); setPrefsBusy(false); setMessageMenu(null); setConversationMenu(null); setClearHistoryConfirm(null); setPeerProfile(null); setRecordingTarget(null); setSelectedPreview(null); setReplyTarget(null); setDraft(""); setAttachmentsByMessage({}); setAttachmentPreviews({}); attachmentPreviewsRef.current={}; setActiveView("chat"); setAndroidScreen("list"); setPreferencesOpen(false); }, [authUser?.id]);
+  useEffect(() => { setGalleryTarget(null);setPinnedPreviewById({});setPinPreviewId(null);setConversationPreferences({}); prefsRef.current = {}; prefsRevisionRef.current = {}; navigationEpochRef.current += 1; setNotifications([]); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(""); setFriendsError(""); setFriendsLoading(false); setPrefsBusy(false); setMessageMenu(null); setConversationMenu(null); setClearHistoryConfirm(null); setPeerProfile(null); setRecordingTarget(null); setSelectedPreview(null); setReplyTarget(null); setDraft(""); setAttachmentsByMessage({}); setAttachmentPreviews({}); attachmentPreviewsRef.current={}; setActiveView("chat"); setAndroidScreen("list"); setPreferencesOpen(false); }, [authUser?.id]);
   useEffect(() => { peerRef.current = peer; }, [peer]);
   useEffect(() => {
     if (!authUser || !conversationId) return;
@@ -691,6 +694,25 @@ export default function App() {
   useEffect(() => { conversationsRef.current = conversations; }, [conversations]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   const clearBoundary = conversationId ? conversationPreferences[conversationId]?.clearedAt : null;
+  const pinnedIds=conversationId ? conversationPreferences[conversationId]?.pinnedMessageIds ?? [] : [];
+  const pinnedKey=pinnedIds.join('|');
+  useEffect(()=>{setGalleryTarget(null);setPinnedPreviewById({});setPinPreviewId(null);},[conversationId,authUser?.id,clearBoundary]);
+  useEffect(()=>{
+    if(!conversationId||!authUser||!pinnedKey)return;
+    const owner=authUser.id,epoch=authSessionEpochRef.current,id=conversationId;
+    let active=true;
+    const valid=()=>active&&sessionIsCurrent(epoch,owner)&&conversationIdRef.current===id;
+    const missing=pinnedKey.split('|').filter(mid=>!messagesRef.current.some(message=>message.id===mid));
+    void (async()=>{for(let index=0;index<missing.length;index+=4){
+      if(!valid())return;
+      await Promise.all(missing.slice(index,index+4).map(async messageId=>{
+        let preview:ApiMessage|null=null;
+        try{preview=await invoke<ApiMessage>('message_get',{conversationId:id,messageId,accountId:owner});if(preview?.id!==messageId||preview.deletedAt)preview=null;}catch{/* Older backend or unavailable pin. */}
+        if(valid())setPinnedPreviewById(previous=>({...previous,[messageId]:preview}));
+      }));
+    }})();
+    return()=>{active=false;};
+  },[conversationId,authUser?.id,pinnedKey,clearBoundary]);
   useEffect(() => {
     if (!clearBoundary) return;
     const boundary = Date.parse(clearBoundary);
@@ -970,7 +992,7 @@ export default function App() {
         if (attachmentPreviewsRef.current[item.id] || attachmentPreviewInFlightRef.current.has(item.id)) return;
         attachmentPreviewInFlightRef.current.add(item.id);
         try {
-          const preview = await invoke<string>('attachments_preview', { attachmentId: item.id, mimeType: item.mimeType }); if (!valid()) return;
+          const preview = await invoke<string>('attachments_preview', { attachmentId: item.id, mimeType: item.mimeType, accountId: owner }); if (!valid()) return;
           attachmentPreviewsRef.current = { ...attachmentPreviewsRef.current, [item.id]: preview };
           setAttachmentPreviews((current) => ({ ...current, [item.id]: preview }));
         } catch {
@@ -2101,7 +2123,7 @@ export default function App() {
   const endMessageSwipe = (event?: ReactPointerEvent<HTMLElement>) => {
     if (suppressClickUntilRef.current === Number.POSITIVE_INFINITY) suppressClickUntilRef.current = performance.now() + 100; const origin = messageSwipeOriginRef.current;
     messageSwipeOriginRef.current = null;
-    origin?.element.style.removeProperty('--reply-swipe'); origin?.element.classList.remove('reply-swipe-ready');
+    origin?.element.style.removeProperty('--reply-swipe'); origin?.element.style.removeProperty('--reply-progress'); origin?.element.classList.remove('reply-swipe-ready','reply-swipe-dragging');
     cancelMessageLongPress();
     if (event && origin && origin.locked && event.pointerId === origin.id && event.clientX - origin.x >= 52 && Math.abs(event.clientY - origin.y) <= Math.max(30,(event.clientX-origin.x)*0.45)) {
       suppressClickUntilRef.current = performance.now() + 400;
@@ -2113,8 +2135,8 @@ export default function App() {
     if (swipe && swipe.id === event.pointerId) {
       const dx = event.clientX - swipe.x, dy = Math.abs(event.clientY - swipe.y);
       if (!swipe.locked && (dy > 14 && dy >= Math.abs(dx) || dx < -14)) { endMessageSwipe(); return; }
-      if (!swipe.locked && dx > 12 && dx > dy * 1.65) { swipe.locked = true; cancelMessageLongPress(); try { swipe.element.setPointerCapture(event.pointerId); } catch { /* synthetic events have no active pointer */ } }
-      if (swipe.locked) { swipe.element.style.setProperty('--reply-swipe', Math.max(0, Math.min(64, dx)) + 'px'); swipe.element.classList.toggle('reply-swipe-ready', dx >= 52); }
+      if (!swipe.locked && dx > 12 && dx > dy * 1.65) { swipe.locked = true; swipe.element.classList.add('reply-swipe-dragging'); cancelMessageLongPress(); try { swipe.element.setPointerCapture(event.pointerId); } catch { /* synthetic events have no active pointer */ } }
+      if (swipe.locked) { const distance=Math.max(0,Math.min(72,dx));swipe.element.style.setProperty('--reply-swipe',distance+'px');swipe.element.style.setProperty('--reply-progress',String(Math.min(1,distance/52))); swipe.element.classList.toggle('reply-swipe-ready', dx >= 52); }
     }
     const origin = longPressOriginRef.current;
     if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 12) cancelMessageLongPress();
@@ -2217,7 +2239,7 @@ export default function App() {
     setAttachmentsByMessage((current) => ({ ...current, [item.id]: [result.attachment] }));
     if ((result.attachment.mimeType.startsWith('image/') || result.attachment.mimeType.startsWith('video/') || result.attachment.mimeType.startsWith('audio/')) && result.attachment.sizeBytes <= 20 * 1024 * 1024) {
       try {
-        const preview = await invoke<string>('attachments_preview', { attachmentId: result.attachment.id, mimeType: result.attachment.mimeType });
+        const preview = await invoke<string>('attachments_preview', { attachmentId: result.attachment.id, mimeType: result.attachment.mimeType, accountId:authUserIdRef.current });
         if (conversationIdRef.current === targetId && messageIdsRef.current.has(item.id)) setAttachmentPreviews((current) => ({ ...current, [result.attachment.id]: preview }));
       } catch {
         // Keep the downloadable attachment card if preview generation is unavailable.
@@ -2323,11 +2345,11 @@ export default function App() {
     } finally { setUploading(false); setUploadProgress(0); }
   };
 
-  const downloadAttachment = async (attachment: Attachment) => {
+  const downloadAttachment = async (attachment: Attachment) => { const owner=authUserIdRef.current; if(!owner)return;
     try {
       const saved = await invoke<boolean>('attachments_download', {
         attachmentId: attachment.id,
-        filename: attachment.originalFilename,
+        filename: attachment.originalFilename, accountId: owner,
       });
       if (saved) announce(t('toast.fileSaved', { name: attachment.originalFilename }));
     } catch (error) {
@@ -2375,6 +2397,33 @@ export default function App() {
       .sort((a, b) => Number(Boolean(conversationPreferences[b.key]?.pinned)) - Number(Boolean(conversationPreferences[a.key]?.pinned)) || b.stamp.localeCompare(a.stamp));
   })();
 
+  const openGallery=(tab:GalleryTab='all')=>{
+    if(!conversationId||!authUser)return;
+    setInfoOpen(false);setGalleryTarget({id:conversationId,owner:authUser.id,epoch:authSessionEpochRef.current,tab});
+  };
+  const jumpToPin=(id:string)=>{
+    const target=document.getElementById('message-'+id);
+    if(target&&target.getClientRects().length){
+      target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+      target.classList.add('pinned-jump-highlight');window.setTimeout(()=>target.classList.remove('pinned-jump-highlight'),1100);
+    }else setPinPreviewId(id);
+  };
+  const renderPinnedBar=()=>pinnedIds.length>0&&<div className="pinned-message-strip" role="region" aria-label={t('chat.pinnedMessages')}>
+    <span className="pinned-strip-heading"><Pin size={16}/><span>{t('chat.pinnedMessages')}</span><b>{pinnedIds.length}</b></span>
+    <div className="pinned-strip-scroll">{pinnedIds.map(id=>{
+      const loaded=messages.find(item=>item.id===id);const preview=pinnedPreviewById[id];
+      return <button key={id} type="button" className="pinned-strip-item" aria-label={loaded?messagePreview(loaded):preview?e2eeDisplayText(preview.content):t('chat.pinnedPreview')} onClick={()=>jumpToPin(id)}>
+        <Pin size={13}/><span>{loaded?messagePreview(loaded):preview?e2eeDisplayText(preview.content):preview===null?t('chat.originalUnavailable'):t('chat.pinLoading')}</span>
+      </button>;
+    })}</div>
+  </div>;
+  const renderActiveCallBanner=()=>activeCall&&!displayCall&&<aside className="active-call-banner" role="status">
+    <div className="active-call-caption"><span className="active-call-icon"><Phone size={17}/></span><strong>{t('call.continuing')}</strong></div>
+    <div className="active-call-actions"><button type="button" className="oc-btn oc-btn--primary" onClick={()=>{if(voiceCall.call.peerId===peer?.id){setCallMinimized(false);setAndroidScreen('chat');setActiveView('chat');}else void openFriendChat(voiceCall.call.peerId);}}>{t('call.returnToCall')}</button>
+      {remotePhase!=='idle'&&<button type="button" className="oc-btn" onClick={()=>void stopRemoteControl()}>{t('remote.stop')}</button>}
+      <button type="button" className="oc-btn oc-btn--danger" onClick={()=>void voiceCall.end()}>{t('call.end')}</button>
+    </div>
+  </aside>;
   const renderChatComposer = () => <div className="composer-zone">
     {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
     {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
@@ -2426,7 +2475,7 @@ export default function App() {
   return <main className={`oc-workspace${infoOpen && !callChatVisible && !featureViewOpen ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}${featureViewOpen ? ' oc-workspace--feature-view' : ''} ${isAndroidRuntime ? `oc-runtime--android android-screen--${androidSurface}${androidDrawerOpen ? ' android-drawer-open' : ''}` : 'oc-runtime--desktop'}`} data-android-screen={isAndroidRuntime ? androidSurface : undefined} onPointerDown={onNavigationPointerDown} onPointerMove={onNavigationPointerMove} onPointerUp={onNavigationPointerUp} onPointerCancel={() => { navigationSwipeOriginRef.current = null; }} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => { if (messageMenu && messageMenuArmedRef.current && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }}>
     <WindowChrome />
     {voiceCall.waitingCall && <aside className="waiting-call-banner" role="alertdialog" aria-label={t('call.waitingIncoming')}><Phone size={17}/><div><strong>{t('call.waitingIncoming')}</strong><span>{conversations?.find(item => item.peer.id === voiceCall.waitingCall?.peerId)?.peer.displayName || t('peer.connecting')}</span></div><button className="oc-btn" onClick={() => void voiceCall.declineWaiting()}>{t('call.declineShort')}</button><button className="oc-btn oc-btn--primary" onClick={() => { const waiting = voiceCall.waitingCall; if (waiting) void voiceCall.acceptWaiting().then(() => { if (waiting.peerId !== peer?.id) void openFriendChatRef.current(waiting.peerId, false); }); }}>{activeCall ? t('call.endAndAccept') : t('call.acceptShort')}</button></aside>}
-    {activeCall && !displayCall && <aside className="active-call-banner" role="status"><Phone size={15}/><span>{t('call.activeElsewhere')}</span><button type="button" className="oc-btn" onClick={() => { if (voiceCall.call.peerId === peer?.id) { setCallMinimized(false); setAndroidScreen('chat'); setActiveView('chat'); } else void openFriendChat(voiceCall.call.peerId); }}>{t('call.returnToCall')}</button>{remotePhase !== 'idle' && <button className="oc-btn" onClick={() => void stopRemoteControl()}>{t('remote.stop')}</button>}<button type="button" className="oc-btn oc-btn--danger" onClick={() => void voiceCall.end()}>{t('call.end')}</button></aside>}
+    {!isAndroidRuntime && renderActiveCallBanner()}
     {preferencesOpen && <Modal
       title={t('account.title')}
       eyebrow="OPENCORD / ACCOUNT"
@@ -2555,7 +2604,7 @@ export default function App() {
         </div>
         <div className="pc-channel-title"><span aria-hidden="true">#</span><strong>{t('inbox.directMessages')}</strong></div>
       </div>}
-      <label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('inbox.search')} aria-label={t('inbox.search')} /></label>
+      {isAndroidRuntime && androidSurface==="list" && renderActiveCallBanner()}<label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('inbox.search')} aria-label={t('inbox.search')} /></label>
       <div className="conversation-list-label"><span>{t('inbox.recent')}</span><span>{String(inboxList.length).padStart(2, '0')}</span></div>
       {inboxList.length ? <div className="conversation-list">
         {inboxList.map((item) => {
@@ -2591,32 +2640,32 @@ export default function App() {
     </aside>
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
-      {communityMounted && <div className="oc-feature-host" hidden={!featureViewOpen || activeView !== 'community'}><P2PView account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} onClose={() => setActiveView('chat')} /></div>}
-      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView username={authUser.username} onQr={value => void addFriendFromQr(value)} overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
-      {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
+      {communityMounted && <div className="oc-feature-host" hidden={!featureViewOpen || activeView !== 'community'}>{isAndroidRuntime && featureViewOpen && activeView==="community" && renderActiveCallBanner()}<P2PView account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host">{isAndroidRuntime && renderActiveCallBanner()}<FriendsView username={authUser.username} onQr={value => void addFriendFromQr(value)} overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host">{isAndroidRuntime && renderActiveCallBanner()}<NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
       <header className="stage-header">
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { if (callChatVisible) { setCallChatOpen(false); return; } if (activeCall) setCallMinimized(true); setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
-        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name"><span className="stage-peer-name">{peerName}</span> <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
         <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' && <div className={`call-stage${callChatVisible ? ' is-chat-open' : ''}${!displayCall ? ' call-stage--minimized' : ''}`}>
         <div className="call-stage-main">
-          <CallPanel displayCall={displayCall} avatarUrl={avatarFor(voiceCall.call.peerId)} isAndroidRuntime={isAndroidRuntime} contactName={voiceCall.call.peerId === peer?.id ? peerName : conversations?.find(item => item.peer.id === voiceCall.call.peerId)?.peer.displayName || t('peer.connecting')} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} onSwitchCamera={() => void voiceCall.switchCamera()} androidAudioRoute={voiceCall.androidAudioRoute} androidRouteError={voiceCall.androidRouteError} onAudioRoute={voiceCall.selectAndroidAudioRoute} remoteVolume={voiceCall.remoteVolume} onRemoteVolume={voiceCall.changeRemoteVolume} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => void uploadAttachment()} onRemoteInput={sendRemoteInput} />
+          <CallPanel displayCall={displayCall} avatarUrl={avatarFor(voiceCall.call.peerId)} isAndroidRuntime={isAndroidRuntime} contactName={voiceCall.call.peerId === peer?.id ? peerName : conversations?.find(item => item.peer.id === voiceCall.call.peerId)?.peer.displayName || t('peer.connecting')} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} onSwitchCamera={() => void voiceCall.switchCamera()} androidAudioRoute={voiceCall.androidAudioRoute} androidRouteError={voiceCall.androidRouteError} onAudioRoute={voiceCall.selectAndroidAudioRoute} remoteVolume={voiceCall.remoteVolume} onRemoteVolume={voiceCall.changeRemoteVolume} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onOpenSettings={()=>setAudioVideoSettingsOpen(true)} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => void uploadAttachment()} onRemoteInput={sendRemoteInput} />
         </div>
         {callChatVisible && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
-          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedBar={renderPinnedBar()} pinnedIds={pinnedIds} onMessageContextMenu={openMessageMenu} onMessagePointerDown={startMessageLongPress} onMessagePointerMove={moveMessageLongPress} onMessagePointerUp={endMessageSwipe} onMessagePointerCancel={()=>endMessageSwipe()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
         </>}
       </div>}
-      {!displayCall && <>
-        {conversationId && Boolean(conversationPreferences[conversationId]?.pinnedMessageIds.length) && <div className="pinned-message-strip" role="region" aria-label={t('chat.pinnedMessages')}>{conversationPreferences[conversationId].pinnedMessageIds.map(id => { const message = messages.find(item => item.id === id); return <button key={id} type="button" className="friend-action" onClick={() => document.getElementById('message-'+id)?.scrollIntoView({block:'center',behavior:'smooth'})}><Pin size={14}/><span>{message ? messagePreview(message) : t('chat.originalUnavailable')}</span></button>; })}</div>}
+      {!displayCall && <>{isAndroidRuntime && androidSurface==="chat" && renderActiveCallBanner()}
+        {renderPinnedBar()}
         <div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const el = event.currentTarget; const distance = el.scrollHeight - el.scrollTop - el.clientHeight; nearBottomRef.current = distance < 48; setShowJumpToBottom(distance >= 48 && !messagesLoading); }}>
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
           {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={endMessageSwipe} onPointerCancel={() => endMessageSwipe()} onPointerLeave={event => { if (!messageSwipeOriginRef.current?.locked && event.pointerType === "mouse") endMessageSwipe(); }}>
-            <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
+            <span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span><Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
             <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <DevBadge username={message.mine ? authUser.username : peer?.username} /> <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
@@ -2626,7 +2675,7 @@ export default function App() {
               return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                 {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
                   <img src={preview} alt={attachment.originalFilename} loading="lazy" />
-                </button> : preview && isVideo ? <video className="attachment-video-preview" src={preview} controls preload="metadata" /> : preview && isAudio ? <audio className="attachment-audio-preview" src={preview} controls preload="metadata"/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
+                </button> : preview && isVideo ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename}/> : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename}/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
                 <span className="attachment-info"><strong title={attachment.originalFilename}>{isAudio && attachment.originalFilename.startsWith('voice-') ? t('chat.voiceMessage') : isVideo && attachment.originalFilename.startsWith('video-message-') ? t('chat.videoMessage') : attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;
@@ -2652,7 +2701,11 @@ export default function App() {
         <button type="button" className="oc-btn oc-btn--danger" disabled={prefsBusy || uploading || sending || outbox.some(item => item.conversationId === conversationId)} onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationId,scope:'mine'}); }}><Trash2 size={16}/> {t('chat.clearHistory')}</button>
         <button type="button" className="oc-btn oc-btn--danger" disabled={prefsBusy || uploading || sending || outbox.some(item => item.conversationId === conversationId)} onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationId,scope:'both'}); }}><Trash2 size={16}/> {t('chat.clearBoth')}</button>
       </div>}
-      <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
+      <div className="context-section context-gallery"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div>
+        <button type="button" className="shared-stat shared-stat-action" disabled={!conversationId} onClick={()=>openGallery('all')}><span className="shared-stat-icon"><Paperclip size={17}/></span><span><strong>{t('gallery.open')}</strong><small>{t('gallery.openHint')}</small></span><ChevronRight size={17}/></button>
+        <button type="button" className="shared-stat shared-stat-action" disabled={!conversationId} onClick={()=>openGallery('files')}><span className="shared-stat-icon"><FileText size={16}/></span><span><strong>{t('chat.files')}</strong><small>{t('gallery.openHint')}</small></span><ChevronRight size={17}/></button>
+        <button type="button" className="shared-stat shared-stat-action" disabled={!conversationId} onClick={()=>openGallery('media')}><span className="shared-stat-icon"><ImageIcon size={16}/></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><ChevronRight size={17}/></button>
+      </div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>
       </div>
@@ -2682,6 +2735,8 @@ export default function App() {
         </div>
       </>;
     })()}
+    {galleryTarget && galleryTarget.id===conversationId && authUser?.id===galleryTarget.owner && <AttachmentGallery key={galleryTarget.owner+'|'+galleryTarget.id+'|'+galleryTarget.epoch} conversationId={galleryTarget.id} accountId={galleryTarget.owner} contactName={peerName} initialTab={galleryTarget.tab} isCurrent={()=>sessionIsCurrent(galleryTarget.epoch,galleryTarget.owner)&&conversationIdRef.current===galleryTarget.id} onClose={()=>setGalleryTarget(null)}/>}
+    {pinPreviewId && pinnedIds.includes(pinPreviewId) && <Modal title={t('chat.pinnedPreview')} closeLabel={t('common.close')} onClose={()=>setPinPreviewId(null)} footer={hasMoreHistory&&<button type="button" className="oc-btn oc-btn--primary" disabled={historyLoading} onClick={()=>{setPinPreviewId(null);loadOlderHistoryRef.current();}}>{t('chat.pinLoadEarlier')}</button>}><p className="pinned-preview-text">{pinnedPreviewById[pinPreviewId] ? e2eeDisplayText(pinnedPreviewById[pinPreviewId]!.content) : pinnedPreviewById[pinPreviewId]===null?t('chat.originalUnavailable'):t('chat.pinLoading')}</p></Modal>}
     {recordingTarget && !activeCall && <MediaMessageRecorder kind={recordingTarget.kind} onClose={() => setRecordingTarget(null)} onSend={file => sendRecordedMessage(file, recordingTarget.id)} />}
     {conversationMenu && <Modal title={conversationMenu.name} closeLabel={t('common.close')} onClose={() => setConversationMenu(null)}>
       <div className="conversation-context-actions" onPointerDownCapture={()=>{conversationMenuArmedRef.current=true;}} onKeyDownCapture={event=>{if(event.key==="Enter"||event.key===" ")conversationMenuArmedRef.current=true;}} onClickCapture={event=>{if(!conversationMenuArmedRef.current){event.preventDefault();event.stopPropagation();}}}><button className="oc-btn oc-btn--danger" onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationMenu.id,scope:'mine',hideChat:true}); setConversationMenu(null); }}><Trash2 size={16}/> {t('chat.deleteConversation')}</button><button className="oc-btn oc-btn--danger" onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationMenu.id,scope:'both',hideChat:true}); setConversationMenu(null); }}><Trash2 size={16}/> {t('chat.deleteConversationBoth')}</button></div></Modal>}

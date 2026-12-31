@@ -34,7 +34,8 @@ window.addEventListener("unhandledrejection", (event) => showWindowError(`${Stri
 // Android WebView resizes its visible area when the software keyboard opens.
 // Tie the app shell to the actually visible area instead of the layout viewport.
 let maxLayoutHeight = 0; let lastViewportWidth = 0;
-const androidViewport = () => new URLSearchParams(location.search).get("platform") !== "desktop" && (/Android/i.test(navigator.userAgent) || new URLSearchParams(location.search).get("platform") === "android" || !!(window as any).OpenCordPush);
+const androidViewport = () => new URLSearchParams(location.search).get("platform") !== "desktop" && (/Android/i.test(navigator.userAgent) || new URLSearchParams(location.search).get("platform") === "android" || (!!(window as any).OpenCordPush || !!(window as any).OpenCordAudio));
+document.documentElement.dataset.ocPlatform=androidViewport()?"android":"desktop";
 function syncVisibleViewport() {
   if (!androidViewport()) return;
   const layoutHeight = window.innerHeight;

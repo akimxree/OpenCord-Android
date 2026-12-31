@@ -251,7 +251,7 @@ try {
   await volumeControl.fill('0.4');
   await a.waitForFunction(()=>Math.abs(document.querySelector('.video-call-panel audio').volume - 0.4) < 0.02);
   check('Per-contact receive volume affects the active audio element', true);
-  await a.locator('.call-options-close').tap();
+  await a.locator('.call-options-modal .oc-dialog__close, .call-options-close').tap();
   const mobileLayout = await a.evaluate(() => {
     const panel = document.querySelector('.video-call-panel');
     const dock = document.querySelector('.video-call-dock');
@@ -453,7 +453,7 @@ try {
   await a.locator('.call-options-popover button').filter({has:a.locator('svg.lucide-switch-camera')}).tap();
   await a.waitForFunction(()=>window.__mediaCalls.some(item=>item.constraints.video?.facingMode?.exact==='environment') && document.querySelector('.video-call-local-video')?.srcObject?.getVideoTracks()?.[0]===window.__androidCameraTracks.at(-1));
   check('Switch camera requests the rear-facing source and preserves call',true);
-  await a.locator('.call-options-close').tap();
+  await a.locator('.call-options-modal .oc-dialog__close, .call-options-close').tap();
   await a.evaluate(()=>{const track=window.__androidCameraTracks.at(-1);track.stop();track.dispatchEvent(new Event('ended'));});
   await a.locator('.video-call-self-tile').waitFor({state:'detached'});
   check('Unexpected camera termination removes stale preview, leaving voice connected',await a.locator('.video-call-panel--connected').isVisible());

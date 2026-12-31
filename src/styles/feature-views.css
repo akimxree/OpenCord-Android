@@ -567,3 +567,310 @@ button.footer-user:hover { background: rgba(255, 255, 255, .04); }
 .account-identity > div:nth-child(2) > strong { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 48px); }
 .account-identity .oc-dev-badge,
 .footer-user .oc-dev-badge { width: fit-content; margin-left: 0; justify-self: start; align-self: center; flex: 0 0 auto; white-space: nowrap; }
+
+/* Android feature surfaces: every actionable control stays reachable with
+   long Russian/English labels, including the narrower 360 CSS-pixel phones.
+   Runtime scoping also keeps these rules active in landscape. */
+.oc-runtime--android .feature-head {
+  min-width: 0;
+  flex: 0 0 auto;
+}
+.oc-runtime--android .feature-head-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oc-runtime--android .feature-close {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+}
+.oc-runtime--android .friends-search-panel {
+  min-width: 0;
+  margin: 10px 12px 0;
+  padding: 4px 5px 4px 12px;
+}
+.oc-runtime--android .friends-search-panel input {
+  height: 44px;
+  min-width: 0;
+  font-size: 15px;
+}
+.oc-runtime--android .friends-search-panel .oc-btn {
+  min-height: 44px;
+  height: auto;
+  padding-inline: 12px;
+}
+.oc-runtime--android .friend-qr-row {
+  padding: 8px 12px 0;
+}
+.oc-runtime--android .friend-qr-button {
+  min-height: 44px;
+  height: auto;
+  max-width: 100%;
+  margin: 0;
+  justify-content: center;
+  font-size: 13px;
+}
+.oc-runtime--android .friends-tabs {
+  box-sizing: border-box;
+  width: auto;
+  max-width: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow: visible;
+  flex: 0 0 auto;
+  margin: 10px 12px 0;
+  padding: 4px;
+  gap: 4px;
+}
+.oc-runtime--android .friends-tab {
+  min-width: 0;
+  min-height: 44px;
+  height: auto;
+  padding: 5px 8px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 12px;
+}
+.oc-runtime--android .friends-tab > span { min-width: 0; text-align: start; }
+.oc-runtime--android .friends-tab > b { flex: 0 0 auto; }
+.oc-runtime--android .friends-panel {
+  min-width: 0;
+  padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  overflow-x: hidden;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+}
+.oc-runtime--android .friends-group { min-width: 0; padding: 10px 10px 8px; }
+.oc-runtime--android .friends-results {
+  margin: 10px 12px 0;
+  max-height: min(250px, 30dvh);
+  overflow-x: hidden;
+  touch-action: pan-y;
+}
+.oc-runtime--android .friends-alert {
+  margin: 8px 12px 0;
+  overflow-wrap: anywhere;
+}
+.oc-runtime--android .friend-card-info { min-width: 0; }
+.oc-runtime--android .friend-card-info strong { overflow: hidden; text-overflow: ellipsis; }
+.oc-runtime--android .friend-card-presence {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.oc-runtime--android .friend-card-actions { min-width: 0; gap: 6px; }
+.oc-runtime--android .friend-action,
+html[data-oc-platform="android"] .profile-qr-tabs .friend-action {
+  min-height: 44px;
+  height: auto;
+  max-width: 100%;
+  padding: 7px 10px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.oc-runtime--android .friend-action svg,
+html[data-oc-platform="android"] .profile-qr-tabs .friend-action svg { flex: 0 0 auto; }
+@media (max-width: 620px) {
+  .oc-runtime--android .friend-card { gap: 8px; padding: 10px 2px; }
+  .oc-runtime--android .friend-card-actions {
+    flex: 1 1 100%;
+    padding-left: 0;
+    justify-content: flex-start;
+  }
+}
+@media (min-width: 621px) {
+  .oc-runtime--android .friends-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-height: 480px) {
+  /* A landscape/keyboard viewport cannot reserve most of its height for
+     search and fixed tabs. The entire feature becomes one vertical scroller. */
+  .oc-runtime--android .friends-view {
+    overflow-y: auto;
+    overflow-x: hidden;
+    touch-action: pan-y;
+    overscroll-behavior: contain;
+  }
+  .oc-runtime--android .friends-panel,
+  .oc-runtime--android .friends-results {
+    flex: 0 0 auto;
+    min-height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+  .oc-runtime--android .feature-head {
+    padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+    gap: 8px;
+  }
+  .oc-runtime--android .feature-head h2 { font-size: 18px; }
+}
+
+/* Portal profile QR and account/peer profile long-label protection. */
+html[data-oc-platform="android"] .profile-qr {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+html[data-oc-platform="android"] .profile-qr-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  min-width: 0;
+  width: 100%;
+  gap: 6px;
+}
+html[data-oc-platform="android"] .profile-qr-tabs .friend-action {
+  justify-content: center;
+  min-width: 0;
+}
+html[data-oc-platform="android"] .profile-qr img {
+  width: min(260px, 100%);
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+html[data-oc-platform="android"] .profile-qr video {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  max-height: min(300px, 50dvh);
+  object-fit: contain;
+  border-radius: 12px;
+  background: #090A0D;
+}
+html[data-oc-platform="android"] .profile-qr strong,
+html[data-oc-platform="android"] .profile-qr p {
+  margin: 0;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+html[data-oc-platform="android"] .profile-qr p {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+}
+html[data-oc-platform="android"] .profile-qr [role="alert"] { color: #FF9BA3; }
+html[data-oc-platform="android"] .account-window,
+html[data-oc-platform="android"] .account-main,
+html[data-oc-platform="android"] .account-column,
+html[data-oc-platform="android"] .account-card,
+html[data-oc-platform="android"] .account-identity,
+html[data-oc-platform="android"] .account-link,
+html[data-oc-platform="android"] .peer-profile,
+html[data-oc-platform="android"] .peer-profile-title {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+html[data-oc-platform="android"] .account-media-actions .oc-btn {
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
+}
+html[data-oc-platform="android"] .account-identity small,
+html[data-oc-platform="android"] .peer-profile-title p { overflow-wrap: anywhere; }
+html[data-oc-platform="android"] .peer-profile-title p { display: block; }
+html[data-oc-platform="android"] .account-check { min-height: 44px; }
+html[data-oc-platform="android"] .account-language-row { flex-wrap: wrap; }
+html[data-oc-platform="android"] .account-language-row .language-switch button { min-height: 44px; }
+html[data-oc-platform="android"] .account-signout { min-height: 44px; }
+@media (max-width: 520px) {
+  html[data-oc-platform="android"] .account-rail .presence-option {
+    min-height: 52px;
+    min-width: 0;
+    padding: 5px;
+    gap: 4px;
+    justify-content: center;
+  }
+  html[data-oc-platform="android"] .account-rail .presence-option b {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 11px;
+  }
+}
+
+/* Notification switches retain recognizable pill styling but meet a
+   44-pixel-height mobile tap target. The knob ends at a 4-pixel inset. */
+.oc-runtime--android .notifications-layout {
+  min-width: 0;
+  padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+  overflow-x: hidden;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+}
+.oc-runtime--android .notif-panel-head { min-width: 0; flex-wrap: wrap; }
+.oc-runtime--android .notif-panel-head > div { min-width: 0; flex: 1 1 150px; overflow-wrap: anywhere; }
+.oc-runtime--android .notif-mark-read {
+  min-height: 44px;
+  height: auto;
+  font-size: 12px;
+  white-space: normal;
+}
+.oc-runtime--android .notif-row-copy,
+.oc-runtime--android .notif-category > span { min-width: 0; overflow-wrap: anywhere; }
+.oc-runtime--android .notif-switch {
+  box-sizing: border-box;
+  width: 68px;
+  height: 44px;
+  min-width: 68px;
+  min-height: 44px;
+  border-radius: 999px;
+  padding: 3px;
+  flex: 0 0 68px;
+}
+.oc-runtime--android .notif-switch span { width: 36px; height: 36px; flex: none; }
+.oc-runtime--android .notif-switch.is-on span { transform: translateX(24px); }
+.oc-runtime--android .notif-category { min-height: 44px; height: auto; padding-block: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .oc-runtime--android .feature-view,
+  .oc-runtime--android .friends-panel,
+  html[data-oc-platform="android"] .profile-qr { animation: none !important; }
+  .oc-runtime--android .notif-switch,
+  .oc-runtime--android .notif-switch span,
+  .oc-runtime--android .friend-action,
+  .oc-runtime--android .friends-tab { transition: none !important; }
+}
+/* A QR must be visible as one complete square to another camera. In
+   landscape use the available width instead of putting explanatory copy
+   beneath a 260px square which would be clipped by the dialog viewport. */
+@media (min-width: 621px) and (max-height: 480px) {
+  html[data-oc-platform="android"] .profile-qr:has(img) {
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    grid-template-rows: auto auto auto;
+    align-items: center;
+    align-content: start;
+    gap: 8px 18px;
+  }
+  html[data-oc-platform="android"] .profile-qr:has(img) .profile-qr-tabs {
+    grid-column: 1 / -1;
+  }
+  html[data-oc-platform="android"] .profile-qr:has(img) img {
+    grid-column: 1;
+    grid-row: 2 / 4;
+    width: min(230px, 100%, calc(var(--oc-viewport-height, 100dvh) - 154px));
+    height: auto;
+  }
+  html[data-oc-platform="android"] .profile-qr:has(img) strong {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: end;
+    justify-self: start;
+    text-align: start;
+  }
+  html[data-oc-platform="android"] .profile-qr:has(img) p {
+    grid-column: 2;
+    grid-row: 3;
+    align-self: start;
+    justify-self: start;
+    text-align: start;
+  }
+}

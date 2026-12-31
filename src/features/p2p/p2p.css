@@ -210,3 +210,39 @@
   .p2p-voice-actions{flex-wrap:wrap}
   .p2p-home-grid{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Android room surfaces follow the touch shell, not a desktop breakpoint. */
+.oc-runtime--android .p2p-overlay { padding:0; min-width:0; }
+.oc-runtime--android .p2p-panel { width:100%; min-width:0; padding:12px max(12px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left)); gap:11px; border:0; border-radius:0; }
+.oc-runtime--android .p2p-header { min-width:0; width:100%; flex-wrap:wrap; gap:9px; }
+.oc-runtime--android .p2p-brand { min-width:0; max-width:100%; flex:1 1 210px; }
+.oc-runtime--android .p2p-brand-text { flex:1; min-width:0; }
+.oc-runtime--android .p2p-title,.oc-runtime--android .p2p-sub,.oc-runtime--android .p2p-account,.oc-runtime--android .p2p-card { overflow-wrap:anywhere; white-space:normal; }
+.oc-runtime--android .p2p-header-actions { flex:1 1 auto; min-width:0; max-width:100%; flex-wrap:wrap; gap:6px; justify-content:flex-end; }
+.oc-runtime--android .p2p-header-actions button { min-width:0; max-width:100%; flex:1 1 110px; white-space:normal; padding:6px 9px; }
+.oc-runtime--android :is(.p2p-ghost,.p2p-primary,.p2p-copy,.p2p-invite,.p2p-voice-toggle,.p2p-file-label,.p2p-compose button[type=submit]) { min-height:44px; min-width:0; white-space:normal; text-align:center; }
+.oc-runtime--android .p2p-room { min-width:0; width:100%; padding-right:0; -webkit-overflow-scrolling:touch; }
+.oc-runtime--android .p2p-home { overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
+.oc-runtime--android .p2p-card,.oc-runtime--android .p2p-main,.oc-runtime--android .p2p-side,.oc-runtime--android .p2p-tabpanel,.oc-runtime--android .p2p-step { min-width:0; width:100%; }
+.oc-runtime--android .p2p-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:3px; }
+.oc-runtime--android .p2p-tab { min-width:0; min-height:44px; white-space:normal; overflow-wrap:anywhere; padding:5px 4px; font-size:12px; }
+.oc-runtime--android .p2p-member-row { min-height:44px; }
+.oc-runtime--android .p2p-role-chip { max-width:40%; overflow-wrap:anywhere; white-space:normal; text-align:center; }
+.oc-runtime--android .p2p-role-option { min-height:36px; }
+.oc-runtime--android .p2p-compose { min-width:0; gap:5px; }
+.oc-runtime--android .p2p-compose input:not([type=file]) { min-width:0; font-size:16px; height:44px; }
+.oc-runtime--android .p2p-compose button[type=submit],.oc-runtime--android .p2p-file-label { flex:0 0 auto; padding:0 9px; max-width:30%; overflow-wrap:anywhere; }
+.oc-runtime--android .p2p-panel :is(textarea,input:not([type=checkbox]):not([type=file]),select) { font-size:16px; }
+.oc-runtime--android .p2p-voice-top { flex-wrap:wrap; }
+.oc-runtime--android .p2p-voice-actions { flex-wrap:wrap; min-width:0; width:100%; }
+.oc-runtime--android .p2p-voice-actions button { flex:1 1 110px; }
+.oc-runtime--android .p2p-chat { min-height:260px; }
+@media (max-height:520px) {
+  .oc-runtime--android .p2p-panel { padding-top:7px; gap:7px; }
+  .oc-runtime--android .p2p-header { gap:5px; flex-wrap:nowrap; }
+  .oc-runtime--android .p2p-brand-icon { width:33px;height:33px; }
+  .oc-runtime--android .p2p-title { font-size:17px; }
+  .oc-runtime--android .p2p-header-actions { flex:0 1 auto; }
+  .oc-runtime--android .p2p-header-actions button { flex:0 1 auto; min-height:38px; }
+}
+@media(prefers-reduced-motion:reduce) { .p2p-panel * { animation:none !important; transition:none !important; } }

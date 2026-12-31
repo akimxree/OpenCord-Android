@@ -551,3 +551,47 @@ body.oc-call-expanded .call-stage-main { display: flex; width: 100%; height: 100
 .mobile-remote-keyboard > div { display: flex; justify-content: center; gap: 3px; margin-bottom: 3px; }
 .mobile-remote-keyboard button { min-width: 0; flex: 1; padding: 6px 0; border-radius: 5px; border: 1px solid #4d596e; color: #eff5ff; background: #1c2431; font-size: 12px; }
 @media (prefers-reduced-motion: reduce) { .oc-runtime--android .stream-message { transition: none; } }
+
+/* Android call controls remain in the viewport, including landscape share and
+   active remote-control states. The settings sheet is a portal, never clipped
+   by the animated video surface or its overflow container. */
+.call-options-modal .call-options-popover--modal { position:static; z-index:auto; transform:none; inset:auto; width:100%; min-width:0; max-height:none; padding:0; gap:13px; border:0; border-radius:0; background:none; box-shadow:none; backdrop-filter:none; }
+.call-options-modal .call-option-range { grid-template-columns:minmax(0,1fr) auto; gap:9px; font-size:13px; }
+.call-options-modal .call-option-range span { overflow-wrap:anywhere; min-width:0; }
+.call-options-modal .call-option-range select { grid-column:1/-1; width:100%; min-height:44px; font-size:14px; }
+.call-options-modal .call-option-range input[type=range] { height:32px; }
+.call-options-modal .call-options-open-settings, .call-options-modal .oc-btn { min-height:44px; white-space:normal; justify-content:center; text-align:center; }
+.call-options-modal .call-option-quality, .call-options-modal .call-option-warning { font-size:12px; overflow-wrap:anywhere; }
+body.oc-call-expanded .oc-modal-backdrop:has(.call-options-modal),body.oc-call-expanded .oc-modal-backdrop:has(.oc-dialog--av) { z-index:10030; }
+.call-panel--android .video-call-placeholder > strong { max-width:100%; overflow-wrap:anywhere; font-size:clamp(17px,5.1vw,25px); line-height:1.16; }
+.call-panel--android .call-header-meta { min-width:0; flex-wrap:wrap; justify-content:flex-end; }
+.call-panel--android .video-call-participant-label { min-width:0; flex-wrap:wrap; }
+.call-panel--android .call-mode-badge, .call-panel--android .video-call-ping { min-width:0; overflow-wrap:anywhere; }
+.call-panel--android .video-call-scene { flex:1 1 0; min-height:0; }
+.call-panel--android .video-call-bottom { flex:0 0 auto; min-width:0; width:100%; }
+.call-panel--android .video-call-dock-wrap { width:100%; }
+.call-panel--android .video-call-dock { width:min(100%,410px); margin-inline:auto; }
+.call-panel--android .video-call-dock:not(.video-call-dock--incoming) .call-control { width:44px; height:44px; min-width:0; flex:1 1 44px; max-width:52px; }
+.call-panel--android .video-call-dock--incoming .call-control { min-height:48px; height:auto; white-space:normal; overflow-wrap:anywhere; }
+.call-panel--android .call-remote-actions .remote-control-btn { min-height:44px; white-space:normal; }
+.call-panel--android .mobile-remote-controls { overscroll-behavior:contain; scrollbar-width:thin; }
+.call-panel--android .mobile-trackpad-buttons button { min-height:40px; }
+.call-panel--android .mobile-remote-keyboard button { min-height:34px; }
+@media (max-width:640px) {
+  .call-panel--android .video-call-dock { gap:3px; padding:4px; }
+  .call-panel--android .call-remote-strip:not(.is-idle) { padding:6px; gap:5px; }
+  .call-panel--android .call-remote-permissions { flex-wrap:wrap; }
+}
+@media (max-height:520px) {
+  .call-panel--android { gap:6px; padding:6px max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left)); }
+  .call-panel--android .video-call-scene { min-height:0; }
+  .call-panel--android .video-call-placeholder { padding:8px; gap:5px; }
+  .call-panel--android .video-call-placeholder-avatar { width:48px; }
+  .call-panel--android .video-call-pending-wave { height:15px; }
+  .call-panel--android .call-remote-strip { min-height:0; padding:4px 6px; gap:5px; }
+  .call-panel--android .call-remote-copy { display:none; }
+  .call-panel--android .call-remote-permissions { display:none; }
+  .call-panel--android .call-remote-actions .remote-control-btn { min-height:34px; }
+  .call-panel--android .mobile-remote-controls { max-height:34dvh; }
+}
+@media (prefers-reduced-motion:reduce) { .call-options-modal *, .call-panel--android * { animation:none !important; transition:none !important; } }

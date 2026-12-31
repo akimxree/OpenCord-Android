@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import type { AndroidAudioRoute } from '../../features/call-chat/androidAudio';
 import { MobileRemoteControls } from './MobileRemoteControls';
+import { Modal } from '../ui';
 import { t, useLocale, localizeCallError } from '../../localization';
 import {
   RemoteAssistStrip, RemoteConsentDialog,
@@ -56,6 +57,7 @@ export interface CallPanelProps {
   onToggleScreenShare: () => void;
   onToggleChat: () => void;
   onEndCall: () => void;
+  onOpenSettings?: () => void;
   onScreenAudioEnabledChange: (enabled: boolean) => void;
   onScreenAudioVolumeChange: (volume: number) => void;
   onRemoteScreenVolumeChange: (volume: number) => void;
@@ -97,7 +99,7 @@ export function CallPanel({
   remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
   chatOpen, unreadChatCount, remotePhase, remoteGranted,
   remoteIncoming, remoteSelection, remoteFileBusy, onAccept, onReject, onToggleMute,
-  onToggleCamera, onToggleScreenShare, onToggleChat, onEndCall, onScreenAudioEnabledChange,
+  onToggleCamera, onToggleScreenShare, onToggleChat, onEndCall, onOpenSettings, onScreenAudioEnabledChange,
   onScreenAudioVolumeChange, onRemoteScreenVolumeChange,
   onRemoteRequest, onRemoteStop, onRemoteSelectionChange, onRemoteAllow, onRemoteDeny,
   onRemoteSendFile, onRemoteInput,
@@ -125,8 +127,8 @@ export function CallPanel({
     if (!displayCall || (!screenSharing && !remoteHasVideo)) setShareExpanded(false);
   }, [displayCall, screenSharing, remoteHasVideo]);
   useEffect(() => {
-    if (status !== 'connected') setShowOptions(false);
-  }, [status]);
+    if (!displayCall || status === 'error' || status === 'incoming') setShowOptions(false);
+  }, [status, displayCall]);
   useEffect(() => {
     if (status !== 'connected') {
       setElapsed(0);
@@ -170,6 +172,19 @@ export function CallPanel({
     };
   };
 
+  const optionsContent = <div className={`call-options-popover${isAndroidRuntime?' call-options-popover--modal':''}`} role={isAndroidRuntime?undefined:'dialog'} aria-label={isAndroidRuntime?undefined:t('call.mediaOptions')}>
+    {!isAndroidRuntime && <div className="call-options-heading"><span><Settings2 size={15}/>{t('call.mediaOptions')}</span><button type="button" className="call-options-close" aria-label={t('common.close')} onClick={()=>setShowOptions(false)}>×</button></div>}
+          {isAndroidRuntime && <label className="call-option-range"><span>{t('call.audioRoute')}</span><select aria-label={t('call.audioRoute')} value={androidAudioRoute} onChange={event => onAudioRoute(event.target.value as AndroidAudioRoute)}>{(['auto', 'speaker', 'earpiece', 'headset'] as const).map(route => <option key={route} value={route}>{t(('call.route.' + route) as 'call.route.auto' | 'call.route.speaker' | 'call.route.earpiece' | 'call.route.headset')}</option>)}</select></label>}
+          {androidRouteError && <p className="call-option-warning" role="status">{t('call.routeUnavailable')}</p>}
+          <label className="call-option-range"><span>{t('call.contactVolume')}</span><input aria-label={t('call.contactVolume')} type="range" min="0" max="1" step="0.01" value={remoteVolume} onChange={event => onRemoteVolume(Number(event.target.value))}/><output>{Math.round(remoteVolume * 100)}%</output></label>
+          {isAndroidRuntime && cameraEnabled && !screenSharing && <button type="button" className="oc-btn" onClick={onSwitchCamera}><SwitchCamera size={17} /> {t('call.switchCamera')}</button>}
+          {!isAndroidRuntime && <label className="call-option-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} /><span>{t('call.shareSystemAudio')}</span></label>}
+          {screenSharing && screenAudioAvailable && <label className="call-option-range"><span>{t('call.yourAudioVolume')}</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
+          {remoteScreenAudioActive && <label className="call-option-range"><span><Volume2 size={12} /> {t('call.remoteScreenAudio')}</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label={t('call.remoteScreenAudio')} onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
+          {screenSharing && <div className="call-option-quality"><i />{t('call.screenQuality', { label: screenQualityLabel })}</div>}
+          {screenSharing && screenAudioWarning && <div className="call-option-warning" role="status">{localizeCallError(screenAudioWarning)}</div>}
+    {onOpenSettings && <button type="button" className="oc-btn call-options-open-settings" onClick={()=>{setShowOptions(false);onOpenSettings();}}><Settings2 size={18}/>{t('settings.title')}</button>}
+  </div>;
   return <section className={`video-call-panel call-panel${shareExpanded ? ' video-call-panel--expanded' : ''}${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${isAndroidRuntime ? ' call-panel--android' : ''}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label={t('call.aria')}>
     <audio ref={remoteAudioRef} autoPlay playsInline />
     <audio ref={remoteScreenAudioRef} autoPlay playsInline />
@@ -234,18 +249,12 @@ export function CallPanel({
         <button type="button" className="call-control call-control--incoming-reject" aria-label={t('call.decline')} onClick={onReject}><PhoneOff size={18} />{t('call.declineShort')}</button>
         <button type="button" className="call-control call-control--incoming-accept" aria-label={t('call.accept')} onClick={onAccept}><Phone size={18} />{t('call.acceptShort')}</button>
       </div> : <div className="video-call-dock-wrap">
-        {showOptions && status === 'connected' && <div className="call-options-popover" role="dialog" aria-label={t('call.mediaOptions')}>
-          <div className="call-options-heading"><span><Settings2 size={15} />{t('call.mediaOptions')}</span><button type="button" className="call-options-close" aria-label={t('common.close')} onClick={() => setShowOptions(false)}>×</button></div>
-          {isAndroidRuntime && <label className="call-option-range"><span>{t('call.audioRoute')}</span><select aria-label={t('call.audioRoute')} value={androidAudioRoute} onChange={event => onAudioRoute(event.target.value as AndroidAudioRoute)}>{(['auto', 'speaker', 'earpiece', 'headset'] as const).map(route => <option key={route} value={route}>{t(('call.route.' + route) as 'call.route.auto' | 'call.route.speaker' | 'call.route.earpiece' | 'call.route.headset')}</option>)}</select></label>}
-          {androidRouteError && <p className="call-option-warning" role="status">{t('call.routeUnavailable')}</p>}
-          <label className="call-option-range"><span>{t('call.contactVolume')}</span><input aria-label={t('call.contactVolume')} type="range" min="0" max="1" step="0.01" value={remoteVolume} onChange={event => onRemoteVolume(Number(event.target.value))}/><output>{Math.round(remoteVolume * 100)}%</output></label>
-          {isAndroidRuntime && cameraEnabled && !screenSharing && <button type="button" className="oc-btn" onClick={onSwitchCamera}><SwitchCamera size={17} /> {t('call.switchCamera')}</button>}
-          {!isAndroidRuntime && <label className="call-option-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} /><span>{t('call.shareSystemAudio')}</span></label>}
-          {screenSharing && screenAudioAvailable && <label className="call-option-range"><span>{t('call.yourAudioVolume')}</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
-          {remoteScreenAudioActive && <label className="call-option-range"><span><Volume2 size={12} /> {t('call.remoteScreenAudio')}</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label={t('call.remoteScreenAudio')} onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
-          {screenSharing && <div className="call-option-quality"><i />{t('call.screenQuality', { label: screenQualityLabel })}</div>}
-          {screenSharing && screenAudioWarning && <div className="call-option-warning" role="status">{localizeCallError(screenAudioWarning)}</div>}
-        </div>}
+        {showOptions && status !== 'error' && (isAndroidRuntime ? (
+          <Modal title={t('call.mediaOptions')} closeLabel={t('common.close')} onClose={()=>setShowOptions(false)}
+            size="sm" className="call-options-modal" icon={<Settings2 size={20}/>}>
+            {optionsContent}
+          </Modal>
+        ) : optionsContent)}
         <div className="video-call-dock" aria-label={t('call.controls')}>
           <button type="button" className={`call-control${muted ? ' is-off' : ''}`} aria-pressed={!muted} aria-label={muted ? t('call.unmute') : t('call.mute')} title={muted ? t('call.unmute') : t('call.mute')} onClick={onToggleMute}>{muted ? <MicOff size={19} /> : <Mic size={19} />}</button>
           <button type="button" className={`call-control${cameraEnabled ? ' is-active' : ' is-off'}`} aria-pressed={cameraEnabled} aria-label={cameraEnabled ? t('call.cameraOff') : t('call.cameraOn')} title={cameraEnabled ? t('call.cameraOff') : t('call.cameraOn')} onClick={onToggleCamera}>{cameraEnabled ? <Video size={19} /> : <VideoOff size={19} />}</button>

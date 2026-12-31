@@ -6,17 +6,17 @@ import path from 'node:path';
 
 const url = (process.env.OPENCORD_URL || 'http://127.0.0.1:1420/') + '?platform=android';
 // Chromium's default synthetic camera is capped at 20 FPS on some runners.
-// A generated Y4M source exercises an actual 720p 30 FPS camera track and
+// A generated Y4M source exercises an actual 1080p 30 FPS camera track and
 // real encoder without relying on or accessing the host's physical camera.
 const fakeDir=fs.mkdtempSync(path.join(os.tmpdir(),'opencord-recording-'));
-const cameraFile=path.join(fakeDir,'camera-720p30.y4m');
+const cameraFile=path.join(fakeDir,'camera-1080p30.y4m');
 const fd=fs.openSync(cameraFile,'w');
 try {
-  fs.writeSync(fd,'YUV4MPEG2 W1280 H720 F30:1 Ip A1:1 C420jpeg\n');
-  const frame=Buffer.alloc(1280*720*3/2,128), luminance=frame.subarray(0,1280*720);
-  for(let i=0;i<30;i++){
-    luminance.fill(45);
-    for(let y=150;y<470;y++)luminance.fill(210,y*1280+i*22,y*1280+i*22+160);
+  fs.writeSync(fd,'YUV4MPEG2 W1920 H1080 F30:1 Ip A1:1 C420jpeg\n');
+  const frame=Buffer.alloc(1920*1080*3/2,128), luminance=frame.subarray(0,1920*1080);
+  for(let i=0;i<15;i++){
+    for(let y=0;y<1080;y++)for(let x=0;x<1920;x++){luminance[y*1920+x]=36+(((x+i*13)^(y*5))%180);}
+    for(let y=230;y<650;y++)luminance.fill(210,y*1920+i*37,y*1920+i*37+230);
     fs.writeSync(fd,'FRAME\n');fs.writeSync(fd,frame);
   }
 } finally {fs.closeSync(fd);}
@@ -71,8 +71,8 @@ function instrumentMedia() {
     constructor(stream,opts){
       window.mediaLog.attempts.push(structuredClone(opts));
       // Exercise actual constructor fallback when a device advertises support
-      // but fails to initialize the WebM encoder.
-      if(window.mediaLog.mode==='mp4' && opts.mimeType?.startsWith('video/webm'))throw new DOMException('encoder unavailable','NotSupportedError');
+      // but fails to initialize the platform MP4 encoder.
+      if(window.mediaLog.mode==='webm' && opts.mimeType?.startsWith('video/mp4'))throw new DOMException('encoder unavailable','NotSupportedError');
       super(stream,opts);window.mediaLog.recorders.push(this);
       window.mediaLog.actual.push({mimeType:this.mimeType,videoBitsPerSecond:this.videoBitsPerSecond,audioBitsPerSecond:this.audioBitsPerSecond});
       this.addEventListener('dataavailable',e=>{window.mediaLog.chunks.push({size:e.data.size,type:e.data.type});});
@@ -107,34 +107,65 @@ try {
     const c=window.mediaLog.constraints.at(-1),s=window.mediaLog.streams.at(-1).getVideoTracks()[0].getSettings(),r=window.mediaLog.actual.at(-1);
     return {c,s,r};
   });
-  check('720p / 30fps requested without strict minimums',facts.c.video.width.ideal===1280&&facts.c.video.height.ideal===720&&facts.c.video.frameRate.ideal===30&&!facts.c.video.width.min);
+  check('1080p / 30fps requested without strict minimums',facts.c.video.width.ideal===1920&&facts.c.video.height.ideal===1080&&facts.c.video.frameRate.ideal===30&&!facts.c.video.width.min);
   console.log('Negotiated media facts',JSON.stringify({width:facts.s.width,height:facts.s.height,frameRate:facts.s.frameRate,videoBitsPerSecond:facts.r.videoBitsPerSecond,audioBitsPerSecond:facts.r.audioBitsPerSecond}));
-  check('actual negotiated fake camera is 1280x720 at 30fps',facts.s.width===1280&&facts.s.height===720&&facts.s.frameRate>=29);
-  check('video bitrate target at least 1.8Mbps and audio target 64kbps',facts.r.videoBitsPerSecond>=1800000&&facts.r.audioBitsPerSecond===64000);
-  await page.waitForTimeout(1700);
+  check('actual negotiated fake camera is 1920x1080 at 30fps',facts.s.width===1920&&facts.s.height===1080&&facts.s.frameRate>=29);
+  check('video bitrate target at least 3.6Mbps and audio target 96kbps',facts.r.videoBitsPerSecond>=3600000&&facts.r.audioBitsPerSecond===96000);
+  await page.waitForTimeout(3400);
   await video.getByRole('button',{name:'Stop recording'}).tap();
   await video.getByRole('button',{name:'Send',exact:true}).waitFor();
-  const recorded=await video.locator('video[controls]').evaluate(async v=>{
-    if(!v.videoWidth)await new Promise(resolve=>v.addEventListener('loadedmetadata',resolve,{once:true}));
-    v.muted=true;await v.play();await new Promise(resolve=>setTimeout(resolve,900));
-    const quality=v.getVideoPlaybackQuality();v.pause();
-    return{width:v.videoWidth,height:v.videoHeight,frames:quality.totalVideoFrames,dropped:quality.droppedVideoFrames};
+  const player=video.locator('.oc-media-player');
+  await player.waitFor();
+  const el=player.locator('video');
+  check('native WebView video controls absent',await el.getAttribute('controls')===null);
+  const bytes=await el.evaluate(async v=>Array.from(new Uint8Array(await (await fetch(v.src)).arrayBuffer())));
+  if(process.env.OPENCORD_MEDIA_OUTPUT_DIR){
+    fs.mkdirSync(process.env.OPENCORD_MEDIA_OUTPUT_DIR,{recursive:true});
+    const ext=facts.r.mimeType.startsWith('video/mp4')?'mp4':'webm';
+    fs.writeFileSync(path.join(process.env.OPENCORD_MEDIA_OUTPUT_DIR,'synthetic-1080p30.'+ext),Buffer.from(bytes));
+  }
+  await el.evaluate(v=>{v.muted=true;v.playbackRate=0.25;});
+  await player.getByRole('button',{name:'Play',exact:true}).tap();
+  await page.waitForFunction(()=>document.querySelector('.oc-media-player video')?.currentTime>0.4);
+  await player.getByRole('button',{name:'Pause',exact:true}).tap();
+  const recorded=await el.evaluate(v=>{
+    const quality=v.getVideoPlaybackQuality();
+    return{width:v.videoWidth,height:v.videoHeight,frames:quality.totalVideoFrames,dropped:quality.droppedVideoFrames,time:v.currentTime,duration:v.duration};
   });
-  console.log('Recorded playback facts',JSON.stringify(recorded));
-  check('recorded 720p preview plays actual decoded video frames',recorded.width===1280&&recorded.height===720&&recorded.frames-recorded.dropped>=3);
-  check('video capture tracks released at stop',await page.evaluate(()=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')));
+  console.log('Recorded playback facts',JSON.stringify(recorded),'file bytes',bytes.length);
+  check('recorded 1080p preview plays actual decoded video frames',recorded.width===1920&&recorded.height===1080&&recorded.frames-recorded.dropped>=3);
+  const slider=player.getByRole('slider',{name:'Playback position'});
+  await slider.fill('0.7');await page.waitForFunction(()=>Math.abs(document.querySelector('.oc-media-player video').currentTime-0.7)<0.2);
+  await slider.focus();await slider.press('ArrowRight');
+  check('custom seek and keyboard operation changes actual media currentTime',await el.evaluate(v=>v.currentTime>0.7));
+  await page.evaluate(()=>{Element.prototype.requestFullscreen=()=>Promise.reject(new Error('WebView fullscreen unavailable'));});
+  await player.getByRole('button',{name:'Fullscreen'}).tap();
+  const expanded=page.locator('.oc-media-player__fullscreen-backdrop');
+  await expanded.waitFor();
+  check('fullscreen API fallback opens themed portal',await expanded.locator('video').getAttribute('controls')===null);
+  await expanded.getByRole('button',{name:'Exit fullscreen'}).tap();await expanded.waitFor({state:'detached'});
+  await player.waitFor();
+  check('return from fullscreen restores themed preview position',await player.locator('video').evaluate(async v=>{if(!v.readyState)await new Promise(r=>v.addEventListener('loadedmetadata',r,{once:true}));return v.currentTime>=0.5;}));
+  const original=await player.locator('video').evaluate(v=>{const src=v.src;v.src='data:video/mp4;base64,AAAA';return src;});
+  await player.getByRole('alert').waitFor();
+  check('invalid media shows themed accessible error',await player.getByRole('alert').innerText().then(x=>x.includes('Unable to play')));
+  await player.getByRole('button',{name:'Retry'}).tap();
+  await player.getByRole('alert').waitFor();
+  await player.locator('video').evaluate((v,src)=>v.src=src,original);
+  await player.getByRole('alert').waitFor({state:'detached'});
+  check('capture tracks released at stop',await page.evaluate(()=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')));
   await video.getByRole('button',{name:'Send',exact:true}).tap();await video.waitFor({state:'detached'});
   const uploaded=await page.evaluate(()=>window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').at(-1).args);
-  check('real recording uploaded with matching WebM extension/MIME and bounded size',uploaded.mimeType==='video/webm'&&uploaded.filename.endsWith('.webm')&&uploaded.size>0&&uploaded.size<16*1024*1024);
+  check('real recording uploaded with matching extension/MIME and bounded size',((uploaded.mimeType==='video/mp4'&&uploaded.filename.endsWith('.mp4'))||(uploaded.mimeType==='video/webm'&&uploaded.filename.endsWith('.webm')))&&uploaded.size>0&&uploaded.size<19*1024*1024);
   const voice=await open('Voice message');await page.waitForTimeout(650);
   const voiceUpload=await stopAndSend(voice);
   check('voice uses audio-only capture and matching encoder MIME',await page.evaluate(()=>window.mediaLog.constraints.at(-1).video===false) && voiceUpload.mimeType==='audio/webm'&&voiceUpload.filename.endsWith('.webm'));
   if(await page.evaluate(()=>window.mediaLog.mp4)){
-    await page.evaluate(()=>window.mediaLog.mode='mp4');
+    await page.evaluate(()=>window.mediaLog.mode='webm');
     const fallback=await open('Video message');await page.waitForTimeout(1000);
     const fallbackUpload=await stopAndSend(fallback);
-    check('advertised but failing WebM encoder falls back to actual MP4 and correct upload extension',fallbackUpload.mimeType==='video/mp4'&&fallbackUpload.filename.endsWith('.mp4')&&await page.evaluate(()=>window.mediaLog.attempts.some(x=>x.mimeType.startsWith('video/mp4'))));
-  } else console.log('SKIP native MP4 fallback: this Chromium does not advertise an MP4 encoder');
+    check('advertised but failing platform MP4 encoder falls back to actual WebM and correct extension',fallbackUpload.mimeType==='video/webm'&&fallbackUpload.filename.endsWith('.webm')&&await page.evaluate(()=>window.mediaLog.attempts.some(x=>x.mimeType.startsWith('video/mp4'))));
+  } else console.log('SKIP forced MP4 encoder failure: this Chromium does not advertise an MP4 encoder');
   await page.evaluate(()=>window.mediaLog.mode='default');
   const defaultCodec=await open('Voice message');await page.waitForTimeout(700);
   const defaultUpload=await stopAndSend(defaultCodec);
@@ -142,7 +173,7 @@ try {
   await page.evaluate(()=>window.mediaLog.mode='normal');
   const oversize=await open('Video message');
   const previousUploadCount=await page.evaluate(()=>window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').length);
-  await page.evaluate(()=>window.mediaLog.recorders.at(-1).dispatchEvent(new BlobEvent('dataavailable',{data:new Blob([new Uint8Array(16*1024*1024+1)],{type:'video/webm'})})));
+  await page.evaluate(()=>window.mediaLog.recorders.at(-1).dispatchEvent(new BlobEvent('dataavailable',{data:new Blob([new Uint8Array(19*1024*1024+1)],{type:'video/webm'})})));
   await oversize.getByRole('alert').filter({hasText:'Recording exceeds the size limit.'}).waitFor();
   check('oversize chunk aborts safely, releases capture and cannot upload',await page.evaluate(count=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')&&window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').length===count,previousUploadCount));
   await oversize.getByRole('button',{name:'Close',exact:true}).tap();await oversize.waitFor({state:'detached'});

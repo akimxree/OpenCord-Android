@@ -13,6 +13,11 @@ function fixture({self,peer}){
  const NativePC=window.RTCPeerConnection;
  window.RTCPeerConnection=class extends NativePC{
    async setRemoteDescription(description){
+     // Initial failure before any roster/data-channel admission is possible.
+     if(description.type==="answer"&&window.__testFailInitialAnswer){
+       window.__testFailInitialAnswer=false;this.close();
+       this.dispatchEvent(new Event("connectionstatechange"));return;
+     }
      const result=await super.setRemoteDescription(description);
      if(description.type==='answer'&&window.__testFailNextAnswer){
        window.__testFailNextAnswer=false;this.close();
@@ -76,12 +81,42 @@ try{
  assert.deepEqual(sent,['invite']);assert.equal(await guest.getByTestId('p2p-tab-members').count(),0);
  assert.equal(await guest.locator('body').innerText().then(s=>s.includes('ocp2p1:')),false);
  console.log('PASS single-button invite creates verified card; no automatic join or raw code');
+ await guest.evaluate(()=>{window.__testFailInitialAnswer=true;});
  await guest.getByRole('button',{name:'Accept invitation',exact:true}).click();
- await guest.getByTestId('p2p-tab-members').waitFor({timeout:15000});
+ await guest.getByTestId('p2p-retry-connection').waitFor({timeout:30000});
+ const firstInitial=wire.filter(c=>c.kind==='offer').at(-1);
+ assert.ok(wire.some(c=>c.kind==='answer'&&c.exchangeId===firstInitial.exchangeId));
+ assert.equal(await guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:guest-community')||'[]').some(room=>room.hostAccountVerified===true)),false);
+ await guest.getByTestId('p2p-retry-connection').click();
+ await guest.getByTestId('p2p-tab-members').click({timeout:30000});
+ await guest.getByTestId('p2p-participant').filter({hasText:'Host'}).waitFor({timeout:30000});
+ const secondInitial=wire.filter(c=>c.kind==='offer').at(-1);
+ assert.notEqual(secondInitial.exchangeId,firstInitial.exchangeId);
+ assert.ok(wire.some(c=>c.kind==='answer'&&c.exchangeId===secondInitial.exchangeId));
+ const parseOffer=c=>JSON.parse(Buffer.from(c.code.slice(7),'base64url').toString('utf8'));
+ const firstProof=parseOffer(firstInitial),secondProof=parseOffer(secondInitial);
+ assert.equal(firstProof.from,secondProof.from);
+ assert.equal(firstProof.inviteAuth.sig,secondProof.inviteAuth.sig);
+ assert.equal(firstProof.reconnect,false);assert.equal(secondProof.reconnect,false);
+ assert.ok(secondProof.createdAt>firstProof.createdAt);
+ assert.equal(await guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:guest-community')||'[]').some(room=>room.hostAccountVerified===true)),true);
+ console.log('PASS failed initial admission retries a fresh signed ICE generation on same valid invitation/device and verifies only after roster');
  await host.getByTestId('p2p-tab-members').click();
  await host.getByTestId('p2p-participant').filter({hasText:'Guest'}).waitFor({timeout:20000});
- assert.deepEqual(sent,['invite','offer','answer']);
- console.log('PASS explicit card accept negotiates signed offer/answer and real DataChannel');
+ assert.deepEqual(sent,['invite','offer','answer','offer','answer']);
+ // A fresh outer correlation ID alone cannot replay an older signed offer.
+ const replay={...firstInitial,exchangeId:'a'.repeat(24),expiresAt:Date.now()+300000};
+ const createdAt=new Date().toISOString();
+ const replayId='stale-initial-replay';
+ receipts.push({conversationId:conv,messageId:replayId,senderId:guestUser.id,createdAt,control:replay});
+ await host.evaluate(({replay,createdAt,replayId,conv})=>window.__testEmit('message-created',{event:'message.created',conversationId:conv,message:{id:replayId,senderId:replay.senderId,createdAt,content:'[Community connection control]',communityControl:replay}}),{replay,createdAt,replayId,conv});
+ await host.waitForTimeout(1000);
+ assert.equal(wire.some(c=>c.kind==='answer'&&c.exchangeId===replay.exchangeId),false);
+ assert.equal(await host.getByTestId('p2p-participant').filter({hasText:'Guest'}).count(),1);
+ console.log('PASS stale signed initial offer cannot displace admitted same-device generation');
+ // Isolate this adversarial receipt from the later full-reload fixture.
+ receipts.splice(receipts.findIndex(r=>r.messageId===replayId),1);
+
  await guest.locator('.p2p-compose input:not([type=file])').fill('Before tab hide');
  await guest.locator('.p2p-compose button[type=submit]').click();
  await host.getByTestId('p2p-message').filter({hasText:'Before tab hide'}).waitFor();

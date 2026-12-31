@@ -407,3 +407,20 @@ html[data-oc-platform="android"] .oc-dialog--account .oc-dialog__body { overflow
   html[data-oc-platform="android"] form.auth-card > .auth-submit,
   html[data-oc-platform="android"] form.auth-card > .auth-switch { grid-column: 2; margin: 0 !important; min-width: 0; }
 }
+
+/* Android WebView may pan the visual viewport as well as resize it for an
+   IME. Fixed descendants (including body-portaled sheets) share this
+   visible rectangle. Insets remain CSS env values, not guessed bar sizes. */
+html[data-oc-platform="android"] body {
+  position: fixed;
+  top: var(--oc-viewport-top, 0px);
+  left: var(--oc-viewport-left, 0px);
+  width: var(--oc-viewport-width, 100%) !important;
+  height: var(--oc-viewport-height, 100dvh);
+  margin: 0;
+  transform: translateZ(0);
+  overflow: clip;
+}
+html[data-oc-platform="android"] .oc-workspace.oc-runtime--android {
+  width: 100% !important;
+}

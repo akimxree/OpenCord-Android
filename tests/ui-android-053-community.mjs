@@ -48,6 +48,56 @@ async function assertOuterClip(page,label){
  });
  pass(records.length===2&&records.every(r=>r.outside&&r.overflow==='clip'&&r.after===0),label+' outer overflow cannot be scrolled programmatically: '+JSON.stringify(records));
 }
+// Chromium mobile emulation normally only changes visualViewport.height.
+// Model the native IME case separately: the visible rectangle pans while
+// layout dimensions stay fixed. These properties are intentionally synthetic;
+// real DOM layout, focus, drawer/dialog navigation and internal scroll are not.
+async function assertPannedViewport(page,key,w,h,locale){
+ const state={top:Math.round(h*.16),left:17,width:w-34,height:Math.round(h*.58)};
+ await page.evaluate(v=>{
+  const vv=window.visualViewport;
+  for(const [name,value] of Object.entries({offsetTop:v.top,offsetLeft:v.left,width:v.width,height:v.height,scale:1})){
+   Object.defineProperty(vv,name,{configurable:true,value});
+  }
+  for(const [edge,pixels] of Object.entries({top:31,left:9,right:11,bottom:22})){
+   document.documentElement.style.setProperty('--oc-safe-area-'+edge,pixels+'px');
+  }
+  vv.dispatchEvent(new Event('resize'));vv.dispatchEvent(new Event('scroll'));
+ },state);
+ await page.waitForTimeout(100);
+ const check=async(label,selector,inset=false)=>{
+  const m=await page.evaluate(({selector})=>{
+   const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom};};
+   return {work:rect(document.querySelector('.oc-workspace')),target:rect(document.querySelector(selector)),outer:scrollY,header:document.querySelector('.p2p-header')&&rect(document.querySelector('.p2p-header'))};
+  },{selector});
+  pass(Math.abs(m.work.x-state.left)<1&&Math.abs(m.work.y-state.top)<1&&Math.abs(m.work.w-state.width)<1&&Math.abs(m.work.h-state.height)<1&&m.outer===0,key+' '+label+' shell tracks panned rectangle '+JSON.stringify(m));
+  pass(m.target.x>=state.left-1&&m.target.y>=state.top-1&&m.target.right<=state.left+state.width+1&&m.target.bottom<=state.top+state.height+1,key+' '+label+' surface contained in panned rectangle');
+  if(inset)pass(m.header.y>=state.top+31&&m.header.x>=state.left+9&&m.header.right<=state.left+state.width-11,key+' Community header respects nonzero system/cutout insets');
+  if(output)await page.screenshot({path:output+'/'+key+'-panned-'+label+'.png',animations:'disabled'});
+ };
+ await check('list','.android-appbar');
+ await page.locator('.android-appbar-button').first().tap();await check('drawer','.icon-rail');
+ await page.locator('.rail-profile').tap();await page.locator('.oc-dialog--account').waitFor();
+ await check('account-modal','.oc-modal-backdrop');await page.locator('.oc-dialog__close').tap();
+ await openCommunity(page,locale);await check('community','.p2p-panel',true);
+ await page.locator('.p2p-home input').first().fill('Panned visible viewport test');
+ await page.getByTestId('p2p-create').tap();await page.getByTestId('p2p-tab-members').waitFor();
+ await check('community-room','.p2p-panel',true);
+ const room=page.locator('.p2p-room');
+ pass(await room.evaluate(e=>{e.scrollTop=100;return e.scrollTop>0;}),key+' panned Community has internal scrolling');
+ await page.locator('.p2p-compose input:not([type=file])').first().focus();
+ await check('community-focused','.p2p-panel',true);
+ await closeCommunity(page);await page.locator('.conversation-card').first().tap();
+ await check('chat','.conversation-stage');await page.locator('.android-back').tap();
+ // Restore native property getters and browser-reported zero origin.
+ await page.evaluate(()=>{
+  const vv=window.visualViewport;
+  for(const name of ['offsetTop','offsetLeft','width','height','scale'])delete vv[name];
+  for(const edge of ['top','left','right','bottom'])document.documentElement.style.removeProperty('--oc-safe-area-'+edge);
+  vv.dispatchEvent(new Event('resize'));vv.dispatchEvent(new Event('scroll'));
+ });
+ await page.waitForTimeout(100);await shell(page,key+'-restored-unpanned');
+}
 function mockTauri(locale){
   localStorage.setItem('opencord.locale',locale);
   const self={id:'self-052',username:'tester',displayName:'Тестовый аккаунт',status:'online'};
@@ -111,6 +161,7 @@ try{
   await closeCommunity(page);await shell(page,key+'-community-back-keyboard');
   await openCommunity(page,locale);await shell(page,key+'-community-reopened-short-list',{community:true});
   await closeCommunity(page);await page.setViewportSize({width:w,height:h});await page.waitForTimeout(200);
+  await assertPannedViewport(page,key,w,h,locale);
   // Real browser microphone acquisition from the fake input device, with
   // mocked signaling only. Leave outgoing call alive to reveal continuation
   // banner while community home consumes the remaining viewport.

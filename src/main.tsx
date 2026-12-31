@@ -41,11 +41,21 @@ function syncVisibleViewport() {
   const layoutHeight = window.innerHeight;
   const visual = window.visualViewport;
   const visualHeight = visual ? visual.height : layoutHeight;
+  // IME panning can change the visible origin without changing the layout
+  // viewport, unlike ordinary browser/mobile-emulation resize. Pin the
+  // shell and its fixed overlays to the same visible rectangle.
+  const unzoomed = !visual || Math.abs(visual.scale - 1) < 0.01;
+  const visualWidth = unzoomed && visual ? Math.min(window.innerWidth, visual.width) : window.innerWidth;
+  const offsetTop = unzoomed && visual ? Math.max(0, visual.offsetTop) : 0;
+  const offsetLeft = unzoomed && visual ? Math.max(0, visual.offsetLeft) : 0;
   const height = Math.max(1, Math.round(Math.min(layoutHeight, visualHeight)));
   if (Math.abs(window.innerWidth-lastViewportWidth)>64) { maxLayoutHeight=height; lastViewportWidth=window.innerWidth; } if (height > maxLayoutHeight) maxLayoutHeight = height;
   const inputFocused = document.activeElement?.matches("textarea,input,[contenteditable=true]"); const keyboardInset = inputFocused ? Math.max(0, Math.round(maxLayoutHeight - height)) : 0;
   const root = document.documentElement;
   root.style.setProperty('--oc-viewport-height', height + 'px');
+  root.style.setProperty('--oc-viewport-width', Math.max(1, Math.round(visualWidth)) + 'px');
+  root.style.setProperty('--oc-viewport-top', offsetTop + 'px');
+  root.style.setProperty('--oc-viewport-left', offsetLeft + 'px');
   root.style.setProperty('--oc-keyboard-inset', keyboardInset + 'px');
   root.classList.toggle('oc-keyboard-open', keyboardInset > 80);
   root.classList.toggle('oc-compact-viewport', height <= 420);

@@ -248,3 +248,29 @@
 @media(prefers-reduced-motion:reduce) { .p2p-panel * { animation:none !important; transition:none !important; } }
 .oc-runtime--android .p2p-voice-head { min-width:0; flex:1 1 100%; }
 .oc-runtime--android .p2p-voice-meta { flex-wrap:wrap; gap:5px; }
+
+/* Android 15/16 edge-to-edge: protect the room header from the actual
+   status/cutout area. The generic narrow-window padding was overridden
+   by the Android rule, particularly in compact landscape/IME viewports. */
+.oc-runtime--android .p2p-overlay {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+  overflow: clip;
+}
+.oc-runtime--android .p2p-panel {
+  padding-top: 12px;
+  padding-right: max(12px, var(--oc-safe-area-right, env(safe-area-inset-right, 0px)));
+  padding-bottom: max(12px, var(--oc-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+  padding-left: max(12px, var(--oc-safe-area-left, env(safe-area-inset-left, 0px)));
+  overflow: clip;
+}
+html.oc-compact-viewport .oc-runtime--android .p2p-panel {
+  padding-top: 7px;
+  gap: 7px;
+}
+/* Apply the top inset once to the whole Community host, including an
+   optional active-call banner that precedes the room panel. */
+.oc-runtime--android .oc-feature-host:has(> .p2p-overlay) {
+  padding-top: var(--oc-safe-area-top, env(safe-area-inset-top, 0px));
+}

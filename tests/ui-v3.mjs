@@ -176,7 +176,7 @@ async function run() {
       assert.equal(await page.locator('.message-context-menu').count(), 0);
       await peer.locator('.stream-bubble').click({ button: 'right' });
       await page.waitForTimeout(200);
-      await page.locator('.message-context-menu .message-menu-actions button').first().click();
+      await page.locator('.message-context-menu').getByRole('menuitem',{ name:'Reply', exact:true }).click();
       await page.waitForTimeout(120);
       assert.ok(await page.locator('.composer-reply-banner').isVisible());
       await page.locator('.composer-reply-banner button').click();

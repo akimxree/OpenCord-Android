@@ -15,6 +15,7 @@ function mockTauri() {
   const prefs = { 'c-sam':{pinned:false,clearedAt:null,pinnedMessageIds:[]}, 'c-bob':{pinned:true,clearedAt:null,pinnedMessageIds:[]} };
   const callbacks = new Map(), events = new Map(); let next = 1;
   window.calls = [];
+  window.syncServerPrefs = (id, value) => {prefs[id] = value;};
   window.emit = (name,payload) => { for(const id of events.get(name)||[]) callbacks.get(id)?.({event:name,id,payload}); };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener(name,id){events.set(name,(events.get(name)||[]).filter(value=>value!==id));}};
   window.__TAURI_INTERNALS__ = {
@@ -32,6 +33,7 @@ function mockTauri() {
         case 'conversation_preferences_pin':prefs[args.conversationId].pinned=args.pinned;return prefs[args.conversationId];
         case 'conversation_message_pin':prefs['c-sam'].pinnedMessageIds=args.pinned?[args.messageId]:[];return prefs['c-sam'];
         case 'conversation_preferences_clear':prefs[args.conversationId].clearedAt='2026-01-02T00:00:00Z';prefs[args.conversationId].pinnedMessageIds=[];return prefs[args.conversationId];
+        case 'conversation_preferences_clear_both':if(args.confirmBoth!==true)throw new Error('confirmation required');prefs[args.conversationId].clearedAt='2026-01-03T00:00:00Z';prefs[args.conversationId].pinnedMessageIds=[];return prefs[args.conversationId];
         case 'friends_overview':return {friends:[sam,bob],incoming:[],outgoing:[],blocked:[]};
         case 'presence_list':case 'local_outbox_load':return [];
         case 'check_updates':return {available:false};
@@ -71,6 +73,29 @@ try {
   await page.waitForFunction(()=>window.calls.some(item=>item.cmd==='conversation_preferences_clear'));
   await page.locator('.stream-message').waitFor({state:'detached'});
   check('history clear removes old visible messages',true);
+  check('personal clear did not issue two-party deletion', await page.evaluate(()=>!window.calls.some(item=>item.cmd==='conversation_preferences_clear_both')));
+  const clearBothText = 'Очистить у обоих';
+  await page.getByRole('button',{name:clearBothText,exact:true}).tap();
+  check('two-party clear waits for explicit destructive confirmation', await page.evaluate(()=>!window.calls.some(item=>item.cmd==='conversation_preferences_clear_both')));
+  await page.getByRole('dialog',{name:clearBothText}).getByRole('button',{name:'Отмена',exact:true}).tap();
+  check('cancel does not delete the other participant history', await page.evaluate(()=>!window.calls.some(item=>item.cmd==='conversation_preferences_clear_both')));
+  await page.getByRole('button',{name:clearBothText,exact:true}).tap();
+  await page.getByRole('dialog',{name:clearBothText}).getByRole('button',{name:clearBothText,exact:true}).tap();
+  await page.waitForFunction(()=>window.calls.some(item=>item.cmd==='conversation_preferences_clear_both'&&item.args.confirmBoth===true&&item.args.conversationId==='c-sam'));
+  check('confirmed two-party clear uses exact endpoint and acknowledgement', true);
+  await page.evaluate(()=>{
+    window.emit('message-created',{event:'message.created',conversationId:'c-sam',message:{id:'prior',senderId:'sam',content:'Prior message',createdAt:'2026-01-04T10:00:00Z'}});
+    window.emit('message-created',{event:'message.created',conversationId:'c-sam',message:{id:'recent',senderId:'sam',content:'Keep recent',createdAt:'2026-01-05T10:00:00Z'}});
+  });
+  await page.locator('.stream-bubble').filter({hasText:'Keep recent'}).waitFor();
+  await page.locator('.stream-bubble').filter({hasText:'Prior message'}).waitFor();
+  await page.evaluate(()=>{
+    window.syncServerPrefs('c-sam',{pinned:true,clearedAt:'2026-01-04T12:00:00Z',pinnedMessageIds:[]});
+    window.emit('conversation-preferences',{conversationId:'c-sam',recipientId:'self',preferences:{pinned:true,clearedAt:'2099-12-31T12:00:00Z',pinnedMessageIds:[]}});
+  });
+  await page.locator('.stream-bubble').filter({hasText:'Prior message'}).waitFor({state:'detached'});
+  check('peer clear refreshes authoritative cutoff and preserves later messages despite forged event cutoff',
+    await page.locator('.stream-bubble').filter({hasText:'Keep recent'}).isVisible());
   const closeDetails = page.locator('.context-header button'); if(await closeDetails.isVisible())await closeDetails.tap();
   await page.locator('.android-back').tap();
   await page.locator('.android-appbar-button').first().tap();

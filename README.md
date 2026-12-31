@@ -83,7 +83,7 @@ Read the complete guide in [docs/SELF_HOST.md](docs/SELF_HOST.md). It covers reg
 
 **Requirements**
 
-- Android SDK with platform 37 and build tools
+- Android SDK with platform 36 and build tools
 - Android NDK matching the Tauri configuration
 - Android platform-tools (adb)
 - JDK 17 or newer
@@ -258,7 +258,7 @@ docker compose logs secrets-init
 
 **Требования**
 
-- Android SDK with platform 37 and build tools
+- Android SDK with platform 36 and build tools
 - Android NDK matching the Tauri configuration
 - Android platform-tools (adb)
 - JDK 17 or newer

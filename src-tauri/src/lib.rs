@@ -650,27 +650,60 @@ struct ConversationPreferencesDto {
 fn message_after_boundary(created_at: &str, cleared_at: &str) -> bool {
     match (chrono::DateTime::parse_from_rfc3339(created_at), chrono::DateTime::parse_from_rfc3339(cleared_at)) {
         (Ok(created), Ok(cleared)) => created > cleared,
-        _ => false,
+        // Missing/malformed legacy timestamps do not prove that a record
+        // belongs before a confirmed cutoff.
+        _ => true,
     }
+}
+
+async fn cutoff_key(app: &tauri::AppHandle, conversation_id: &str) -> Option<String> {
+    storage::load_json::<UserDto>(app, "user-cache.json").await.ok().flatten()
+        .map(|user| format!("{}:{}", user.id, conversation_id))
+}
+
+async fn history_clear_cutoff(app: &tauri::AppHandle, conversation_id: &str) -> Option<String> {
+    let key = cutoff_key(app, conversation_id).await?;
+    let cutoffs = storage::load_json::<HashMap<String, String>>(app, "history-clear-cutoffs.json").await.ok().flatten()?;
+    cutoffs.get(&key).cloned()
 }
 
 async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, prefs: &ConversationPreferencesDto) -> Result<(), String> {
     let Some(cleared_at) = prefs.cleared_at.as_deref() else { return Ok(()); };
-    // Never reset the Double Ratchet or other conversations' plaintext vault.
-    // Remove only history and cached plaintext at/before the server's boundary.
+    if chrono::DateTime::parse_from_rfc3339(cleared_at).is_err() { return Err("Invalid history clear cutoff".into()); }
+    // Serialize the confirmed boundary, local-history writes and plaintext
+    // mutation. Keep the newer of any two server cutoffs that arrive out of order.
     let serial = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let mut cutoff = cleared_at.to_string();
+    if let Some(key) = cutoff_key(app, conversation_id).await {
+        let mut cutoffs = storage::load_json::<HashMap<String, String>>(app, "history-clear-cutoffs.json").await?.unwrap_or_default();
+        if let Some(previous) = cutoffs.get(&key) {
+            if message_after_boundary(previous, &cutoff) { cutoff = previous.clone(); }
+        }
+        if cutoffs.get(&key) != Some(&cutoff) {
+            cutoffs.insert(key, cutoff.clone());
+            storage::save_json(app, "history-clear-cutoffs.json", &cutoffs).await?;
+        }
+    }
+    let mut known_removed = std::collections::HashSet::new();
     if let Some(mut history) = history_cache_get(app).await? {
         if history.conversation_id == conversation_id {
-            history.messages.retain(|message| message_after_boundary(&message.created_at, cleared_at));
-            storage::save_json(app, "history-cache.json", &history).await?;
-            history_cache_set(Some(history));
+            for message in &history.messages {
+                if !message_after_boundary(&message.created_at, &cutoff) { known_removed.insert(message.id.clone()); }
+            }
+            if !known_removed.is_empty() {
+                history.messages.retain(|message| message_after_boundary(&message.created_at, &cutoff));
+                storage::save_json(app, "history-cache.json", &history).await?;
+                history_cache_set(Some(history));
+            }
         }
     }
     let _ = load_decrypted_plaintext(app).await?;
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_mut() {
             let previous = items.len();
-            items.retain(|item| item.conversation_id != conversation_id || item.created_at.as_deref().is_some_and(|created| message_after_boundary(created, cleared_at)));
+            items.retain(|item| item.conversation_id != conversation_id || (
+                !known_removed.contains(&item.message_id) && item.created_at.as_deref().is_none_or(|created| message_after_boundary(created, &cutoff))
+            ));
             if items.len() != previous { DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst); }
         }
     }
@@ -681,6 +714,10 @@ async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, pr
 
 #[tauri::command]
 async fn conversation_preferences_get(app: tauri::AppHandle, conversation_id: String) -> Result<Option<ConversationPreferencesDto>, String> {
+    fetch_conversation_preferences(&app, &conversation_id).await
+}
+
+async fn fetch_conversation_preferences(app: &tauri::AppHandle, conversation_id: &str) -> Result<Option<ConversationPreferencesDto>, String> {
     let id = uuid::Uuid::parse_str(&conversation_id).map_err(|_| "Некорректный ID переписки.".to_string())?;
     let response = http_client().get(format!("{}/messages/conversations/{id}/preferences", api_base()?))
         .bearer_auth(read_session_token()?).send().await.map_err(|_| "Не удалось получить настройки переписки.".to_string())?;
@@ -688,7 +725,7 @@ async fn conversation_preferences_get(app: tauri::AppHandle, conversation_id: St
     if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
     if !response.status().is_success() { return Err(api_error(response.status())); }
     let prefs: ConversationPreferencesDto = response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())?;
-    purge_cleared_history(&app, &conversation_id, &prefs).await?;
+    purge_cleared_history(app, conversation_id, &prefs).await?;
     Ok(Some(prefs))
 }
 
@@ -714,6 +751,18 @@ async fn conversation_preferences_clear(app: tauri::AppHandle, conversation_id: 
 }
 
 #[tauri::command]
+async fn conversation_preferences_clear_both(app: tauri::AppHandle, conversation_id: String, confirm_both: bool) -> Result<ConversationPreferencesDto, String> {
+    if !confirm_both { return Err("Explicit two-party clear confirmation required".into()); }
+    let id = uuid::Uuid::parse_str(&conversation_id).map_err(|_| "Некорректный ID переписки.".to_string())?;
+    let response = http_client().post(format!("{}/messages/conversations/{id}/clear-both", api_base()?))
+        .bearer_auth(read_session_token()?).json(&serde_json::json!({"confirmBoth": true})).send().await.map_err(|_| "Не удалось очистить переписку.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let prefs: ConversationPreferencesDto = response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())?;
+    purge_cleared_history(&app, &conversation_id, &prefs).await?;
+    Ok(prefs)
+}
+
+#[tauri::command]
 async fn conversation_message_pin(message_id: String, pinned: bool) -> Result<ConversationPreferencesDto, String> {
     let id = uuid::Uuid::parse_str(&message_id).map_err(|_| "Некорректный ID сообщения.".to_string())?;
     let response = http_client().put(format!("{}/messages/{id}/pin", api_base()?))
@@ -724,7 +773,9 @@ async fn conversation_message_pin(message_id: String, pinned: bool) -> Result<Co
 }
 
 #[tauri::command]
-async fn local_history_save(app: tauri::AppHandle, cache: DirectConversationDto) -> Result<(), String> {
+async fn local_history_save(app: tauri::AppHandle, mut cache: DirectConversationDto) -> Result<(), String> {
+    let _guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    if let Some(cutoff) = history_clear_cutoff(&app, &cache.conversation_id).await { cache.messages.retain(|message| message_after_boundary(&message.created_at, &cutoff)); }
     storage::save_json(&app, "history-cache.json", &cache).await?;
     history_cache_set(Some(cache));
     Ok(())
@@ -733,7 +784,7 @@ async fn local_history_save(app: tauri::AppHandle, cache: DirectConversationDto)
 #[tauri::command]
 async fn local_history_load(app: tauri::AppHandle) -> Result<Option<DirectConversationDto>, String> {
     let mut conversation = history_cache_get(&app).await?;
-    if let Some(cached) = conversation.as_mut() { sanitize_conversation_for_ui(cached); }
+    if let Some(cached) = conversation.as_mut() { if let Some(cutoff) = history_clear_cutoff(&app, &cached.conversation_id).await { cached.messages.retain(|message| message_after_boundary(&message.created_at, &cutoff)); } sanitize_conversation_for_ui(cached); }
     Ok(conversation)
 }
 
@@ -2831,12 +2882,13 @@ async fn cached_plaintext_by_id(app: &tauri::AppHandle, message_id: &str) -> Opt
 
 async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &str, message: &MessageDto) {
     if message.deleted_at.is_some() || !is_usable_plaintext(&message.content) { return; }
+    if let Some(cutoff) = history_clear_cutoff(app, conversation_id).await { if !message_after_boundary(&message.created_at, &cutoff) { return; } }
     if load_decrypted_plaintext(app).await.is_err() { return; }
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_mut() {
             let mut dirty = remember_plaintext_in_items(items, conversation_id, &message.id, &message.content, message.edited_at.as_deref());
             if let Some(item) = items.iter_mut().find(|item| item.message_id == message.id && item.conversation_id == conversation_id) {
-                if item.created_at.as_deref() != Some(&message.created_at) {
+                if item.created_at.as_deref() != Some(message.created_at.as_str()) {
                     item.created_at = Some(message.created_at.clone()); dirty = true;
                 }
             }
@@ -3364,6 +3416,10 @@ async fn conversations_list(app: tauri::AppHandle) -> Result<Vec<ConversationSum
     let mut items: Vec<ConversationSummaryDto> = response.json().await
         .map_err(|_| "Сервер вернул некорректный список переписок.".to_string())?;
     for item in &mut items {
+        if item.cleared_at.is_some() {
+            let prefs = ConversationPreferencesDto { pinned: item.pinned.unwrap_or(false), cleared_at: item.cleared_at.clone(), pinned_message_ids: item.pinned_message_ids.clone().unwrap_or_default() };
+            let _ = purge_cleared_history(&app, &item.conversation_id, &prefs).await;
+        }
         if let Some(message) = item.last_message.as_mut() {
             let _ = decrypt_message_content(&app, &item.conversation_id, message).await;
         }
@@ -4338,6 +4394,19 @@ async fn websocket_loop(
                                         if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&text) {
                                             if payload.get("event").and_then(|v| v.as_str()) == Some("call.signal") {
                                                 let _ = app.emit("call-event", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()) == Some("conversation.preferences") {
+                                                // Treat the socket event as a refresh signal, never as the authority for a cutoff.
+                                                let recipient = payload.get("recipientId").and_then(|v| v.as_str());
+                                                if let Some(user) = storage::load_json::<UserDto>(&app, "user-cache.json").await.ok().flatten() {
+                                                    if recipient == Some(user.id.as_str()) {
+                                                        if let Some(id) = payload.get("conversationId").and_then(|value| value.as_str()) {
+                                                            if uuid::Uuid::parse_str(id).is_ok() {
+                                                                let prefs = fetch_conversation_preferences(&app, id).await.ok().flatten();
+                                                                let _ = app.emit("conversation-preferences", serde_json::json!({"conversationId": id, "recipientId": user.id, "preferences": prefs}));
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             } else if payload.get("event").and_then(|v| v.as_str()) == Some("friends.changed") {
                                                 let _ = app.emit("friends-changed", payload);
                                             } else if payload.get("event").and_then(|v| v.as_str()) == Some("presence.updated") {
@@ -4428,7 +4497,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
+        .invoke_handler(tauri::generate_handler![push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_preferences_clear_both, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -4650,11 +4719,21 @@ mod history_transfer_tests {
 mod plaintext_vault_tests {
     use super::*;
 
+    #[test]
+    fn history_cutoffs_compare_rfc3339_timestamps_without_deleting_unknown_or_newer_records() {
+        let cutoff = "2026-12-31T12:00:00Z";
+        assert!(!message_after_boundary("2026-12-31T11:59:59Z", cutoff));
+        assert!(!message_after_boundary("2026-12-31T15:00:00+03:00", cutoff));
+        assert!(message_after_boundary("2026-12-31T12:00:01Z", cutoff));
+        assert!(message_after_boundary("unknown", cutoff));
+    }
+
     fn record(id: &str, conversation: &str, content: &str, edited_at: Option<&str>) -> DecryptedPlaintextRecord {
         DecryptedPlaintextRecord {
             message_id: id.to_string(),
             conversation_id: conversation.to_string(),
             content: content.to_string(),
+            created_at: None,
             edited_at: edited_at.map(str::to_string),
         }
     }

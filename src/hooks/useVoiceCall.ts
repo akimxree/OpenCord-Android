@@ -537,6 +537,22 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     await accept();
   }, [accept, clearWaitingCall, finishCall, installIncomingCall]);
 
+  const watchCameraTrack = useCallback((track: MediaStreamTrack, stream: MediaStream) => {
+    track.addEventListener('ended', () => {
+      if (localStreamRef.current !== stream || !stream.getVideoTracks().includes(track)) return;
+      stream.removeTrack(track);
+      cameraEnabledRef.current = false;
+      setCameraEnabled(false);
+      setCameraError('call.cameraDisconnected');
+      setLocalStream(new MediaStream(stream.getTracks()));
+      if (!screenStreamRef.current) void cameraVideoSenderRef.current?.replaceTrack(null).catch(() => undefined);
+      const active = callRef.current;
+      if (active.callId && active.peerId) void sendSignal(active.peerId, active.callId, 'screen_state', {
+        sharing: Boolean(screenStreamRef.current), camera: false,
+      }).catch(() => undefined);
+    }, { once: true });
+  }, [sendSignal]);
+
   const replaceMediaTrack = useCallback(async (kind: 'audio' | 'video', constraints: MediaTrackConstraints) => {
     const current = localStreamRef.current;
     if (!current) return;
@@ -551,12 +567,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       const oldTracks = current.getTracks().filter((track) => track.kind === kind);
       if (oldTracks.length) nextTrack.enabled = oldTracks[0].enabled;
       oldTracks.forEach((track) => { current.removeTrack(track); track.stop(); });
+      if (nextTrack.readyState !== 'live') throw new Error('call.cameraDisconnected');
       current.addTrack(nextTrack);
+      if (kind === 'video') watchCameraTrack(nextTrack, current);
       fresh.getTracks().filter((track) => track !== nextTrack).forEach((track) => track.stop());
       setLocalStream(new MediaStream(current.getTracks()));
       await refreshDevices();
     } catch (error) { fresh.getTracks().forEach(track => track.stop()); throw error; }
-  }, [refreshDevices]);
+  }, [refreshDevices, watchCameraTrack]);
 
   useEffect(() => {
     const mediaDevices = navigator.mediaDevices;
@@ -752,7 +770,22 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     let acquiredTrack: MediaStreamTrack | null = null;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('Доступ к камере недоступен в текущем WebView.');
-      const fresh = await navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints() });
+      const constraints = videoConstraints();
+      let fresh: MediaStream;
+      const callIdAtStart = callRef.current.callId;
+      try { fresh = await navigator.mediaDevices.getUserMedia({ audio: false, video: constraints }); }
+      catch (error) {
+        // Android WebView and Chromium may transiently fail to start a camera
+        // after another preview releases it. Fall back only if no specific
+        // device was requested, and never retry a denied permission.
+        if (videoInputIdRef.current || !(error instanceof DOMException) || !['AbortError', 'NotReadableError', 'OverconstrainedError'].includes(error.name)) throw error;
+        await new Promise(resolve => window.setTimeout(resolve, 250));
+        fresh = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...constraints, facingMode: undefined } });
+      }
+      if (localStreamRef.current !== current || callRef.current.callId !== callIdAtStart) {
+        fresh.getTracks().forEach(track => track.stop());
+        return;
+      }
       const track = fresh.getVideoTracks()[0];
       if (!track) { fresh.getTracks().forEach((item) => item.stop()); throw new Error('Камера не вернула видеопоток.'); }
       acquiredTrack = track;
@@ -778,6 +811,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         // Smooth motion suits a camera; the screen-share path sets 'detail'.
         try { track.contentHint = 'motion'; } catch { /* readonly in some WebViews */ }
       }
+      if (track.readyState !== 'live') throw new Error('call.cameraDisconnected');
+      watchCameraTrack(track, current);
       setCameraEnabled(true);
       setCameraError('');
       publishVideoState(true);
@@ -792,7 +827,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       setCameraError(error instanceof Error ? error.message : String(error));
     }
-  }, [cameraEnabled, refreshDevices, sendSignal, videoConstraints]);
+  }, [cameraEnabled, refreshDevices, sendSignal, videoConstraints, watchCameraTrack]);
 
   const stopScreenShare = useCallback(async () => {
     const screenStream = screenStreamRef.current;

@@ -308,7 +308,7 @@ export default function App() {
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [conversationPreferences, setConversationPreferences] = useState<Record<string, ConversationPreferences>>({});
   const prefsRef = useRef(conversationPreferences); prefsRef.current = conversationPreferences;
-  const [clearHistoryConfirm, setClearHistoryConfirm] = useState(false);
+  const [clearHistoryConfirm, setClearHistoryConfirm] = useState<{id:string; scope:'mine'|'both'} | null>(null);
   const [prefsBusy, setPrefsBusy] = useState(false);
   const [clearHistoryError, setClearHistoryError] = useState('');
   const [recordingTarget, setRecordingTarget] = useState<{kind: RecordingKind; id: string} | null>(null);
@@ -643,11 +643,7 @@ export default function App() {
     let active = true;
     void invoke<ConversationPreferences | null>('conversation_preferences_get', { conversationId }).then(prefs => {
       if (!active || !prefs || !Array.isArray(prefs.pinnedMessageIds)) return;
-      setConversationPreferences(current => ({ ...current, [conversationId]: prefs }));
-      if (prefs.clearedAt) {
-        const boundary = Date.parse(prefs.clearedAt);
-        setMessages(current => current.filter(message => message.pending || Date.parse(message.createdAt) > boundary));
-      }
+      setPrefsFor(conversationId, prefs);
     }).catch(() => undefined);
     return () => { active = false; };
   }, [authUser?.id, conversationId]);
@@ -659,8 +655,19 @@ export default function App() {
     const boundary = Date.parse(clearBoundary);
     if (!Number.isFinite(boundary)) return;
     const visible = messages.filter(message => message.pending || Date.parse(message.createdAt) > boundary);
-    if (visible.length !== messages.length) setMessages(visible);
-  }, [clearBoundary, messages]);
+    if (visible.length !== messages.length) {
+      const removed = new Set(messages.filter(message => !message.pending && Date.parse(message.createdAt) <= boundary).map(message => message.id));
+      for (const id of removed) messageIdsRef.current.delete(id);
+      const oldAttachmentIds = new Set(Object.entries(attachmentsByMessage).filter(([id]) => removed.has(id)).flatMap(([,items]) => items.map(item => item.id)));
+      setAttachmentsByMessage(current => Object.fromEntries(Object.entries(current).filter(([id]) => !removed.has(id))));
+      setAttachmentPreviews(current => Object.fromEntries(Object.entries(current).filter(([id]) => !oldAttachmentIds.has(id))));
+      setReplyTarget(current => current && removed.has(current.id) ? null : current);
+      setEditingMessageId(current => current && removed.has(current) ? null : current);
+      setMessageMenu(current => current && removed.has(current.id) ? null : current);
+      setSelectedPreview(null);
+      setMessages(visible);
+    }
+  }, [clearBoundary, messages, attachmentsByMessage]);
   useEffect(() => {
     setMessages((current) => current.map((item) => ({ ...item, time: formatMessageTime(item.createdAt) })));
   }, [locale]);
@@ -1131,6 +1138,7 @@ export default function App() {
     let unlistenPresence: (() => void) | undefined;
     let unlistenMessageActions: (() => void) | undefined;
     let unlistenFriends: (() => void) | undefined;
+    let unlistenPreferences: (() => void) | undefined;
 
     const refreshHistory = async () => {
       // Read the live conversation id: this callback is registered once when
@@ -1351,6 +1359,18 @@ export default function App() {
         }
       });
 
+      unlistenPreferences = await listen<{conversationId:string;recipientId:string;preferences:ConversationPreferences|null}>('conversation-preferences', ({payload}) => {
+        if (!active || payload.recipientId !== authUser.id || !payload.conversationId) return;
+        // The socket only signals a change. Fetch authenticated preferences
+        // before any destructive local filtering; never use an event cutoff.
+        const id = payload.conversationId;
+        void invoke<ConversationPreferences|null>('conversation_preferences_get', {conversationId:id}).then(prefs => {
+          if (!active || !prefs) return;
+          setPrefsFor(id, prefs);
+          if (conversationIdRef.current === id) void refreshHistory();
+          void loadConversationsRef.current();
+        }).catch(() => undefined);
+      });
       unlistenStatus = await listen<string>('ws-status', (event) => {
         if (!active) return;
         const connected = event.payload === 'connected';
@@ -1376,6 +1396,7 @@ export default function App() {
       unlistenPresence?.();
       unlistenMessageActions?.();
       unlistenFriends?.();
+      unlistenPreferences?.();
       void invoke('ws_stop').catch(() => {});
     };
   }, [authUser?.id]);
@@ -1779,7 +1800,7 @@ export default function App() {
       if (!Array.isArray(list)) return;
       setConversationPreferences(current => {
         const next = { ...current };
-        for (const item of list) if (typeof item.pinned === 'boolean' && Array.isArray(item.pinnedMessageIds)) next[item.conversationId] = {
+        for (const item of list) if (typeof item.pinned === 'boolean' && Array.isArray(item.pinnedMessageIds) && (!current[item.conversationId]?.clearedAt || (item.clearedAt && Date.parse(item.clearedAt) >= Date.parse(current[item.conversationId].clearedAt!)))) next[item.conversationId] = {
           pinned: item.pinned, clearedAt: item.clearedAt ?? null, pinnedMessageIds: item.pinnedMessageIds,
         };
         return next;
@@ -1800,8 +1821,10 @@ export default function App() {
   };
   const setPrefsFor = (id: string, value: ConversationPreferences) => {
     if (!value || !Array.isArray(value.pinnedMessageIds)) throw new Error(t('chat.preferencesUnavailable'));
-    setConversationPreferences(current => ({ ...current, [id]: value }));
+    const previous = prefsRef.current[id];
+    if (previous?.clearedAt && (!value.clearedAt || Date.parse(value.clearedAt) < Date.parse(previous.clearedAt))) return;
     prefsRef.current = { ...prefsRef.current, [id]: value };
+    setConversationPreferences(current => ({ ...current, [id]: value }));
   };
   const toggleConversationPin = async () => {
     const id = conversationId;
@@ -1820,19 +1843,16 @@ export default function App() {
     finally { setPrefsBusy(false); }
   };
   const clearCurrentHistory = async () => {
-    const id = conversationId;
+    const confirmed = clearHistoryConfirm;
+    const id = confirmed?.id;
+    if (!confirmed || id !== conversationIdRef.current) return;
     if (!id || prefsBusy || uploading || sending || outboxRef.current.some(item => item.conversationId === id)) return;
     setPrefsBusy(true); setClearHistoryError('');
     try {
-      const result = await invoke<ConversationPreferences>('conversation_preferences_clear', { conversationId: id });
+      const result = await invoke<ConversationPreferences>(confirmed.scope === 'both' ? 'conversation_preferences_clear_both' : 'conversation_preferences_clear', confirmed.scope === 'both' ? { conversationId: id, confirmBoth: true } : { conversationId: id });
       setPrefsFor(id, result);
-      if (conversationIdRef.current === id && result.clearedAt) {
-        const boundary = Date.parse(result.clearedAt);
-        const remaining = messagesRef.current.filter(message => Date.parse(message.createdAt) > boundary);
-        messageIdsRef.current = new Set(remaining.map(message => message.id));
-        setMessages(remaining); setHasMoreHistory(false); setAttachmentsByMessage({}); setAttachmentPreviews({}); setReplyTarget(null); setSelectedPreview(null); setEditingMessageId(null);
-      }
-      setClearHistoryConfirm(false);
+      if (conversationIdRef.current === id) setHasMoreHistory(false);
+      setClearHistoryConfirm(null);
       void loadConversationsRef.current();
     } catch (error) { setClearHistoryError(localizeError(String(error))); }
     finally { setPrefsBusy(false); }
@@ -1849,7 +1869,7 @@ export default function App() {
     // Keep the call panel mounted, but show the selected conversation separately.
     if (activeCall && userId !== voiceCall.call.peerId) { setCallMinimized(true); setCallChatOpen(false); }
     if (activeCall && userId === voiceCall.call.peerId) setCallMinimized(false);
-    setReplyTarget(null); setDraft(''); setEditingMessageId(null); clearClipboardImage(); setClearHistoryConfirm(false); setRecordingTarget(null);
+    setReplyTarget(null); setDraft(''); setEditingMessageId(null); clearClipboardImage(); setClearHistoryConfirm(null); setRecordingTarget(null);
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
       const mapped = conversation.messages.map((item) => ({
@@ -2525,7 +2545,8 @@ export default function App() {
       {conversationId && Boolean(conversationPreferences[conversationId]?.pinnedMessageIds.length) && <section className="context-section"><h3>{t('chat.pinnedMessages')}</h3>{conversationPreferences[conversationId].pinnedMessageIds.map(id => { const message = messages.find(item => item.id === id); return <p key={id}>{message ? messagePreview(message) : t('chat.originalUnavailable')}</p>; })}</section>}
       {conversationId && <div className="conversation-pref-actions">
         <button type="button" className="oc-btn" onClick={() => void toggleConversationPin()} disabled={prefsBusy}>{conversationPreferences[conversationId]?.pinned ? <PinOff size={16}/> : <Pin size={16}/>} {t(conversationPreferences[conversationId]?.pinned ? 'chat.unpinConversation' : 'chat.pinConversation')}</button>
-        <button type="button" className="oc-btn oc-btn--danger" disabled={prefsBusy || uploading || sending || outbox.some(item => item.conversationId === conversationId)} onClick={() => { setClearHistoryError(''); setClearHistoryConfirm(true); }}><Trash2 size={16}/> {t('chat.clearHistory')}</button>
+        <button type="button" className="oc-btn oc-btn--danger" disabled={prefsBusy || uploading || sending || outbox.some(item => item.conversationId === conversationId)} onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationId,scope:'mine'}); }}><Trash2 size={16}/> {t('chat.clearHistory')}</button>
+        <button type="button" className="oc-btn oc-btn--danger" disabled={prefsBusy || uploading || sending || outbox.some(item => item.conversationId === conversationId)} onClick={() => { setClearHistoryError(''); setClearHistoryConfirm({id:conversationId,scope:'both'}); }}><Trash2 size={16}/> {t('chat.clearBoth')}</button>
       </div>}
       <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
@@ -2558,7 +2579,7 @@ export default function App() {
       </>;
     })()}
     {recordingTarget && !activeCall && <MediaMessageRecorder kind={recordingTarget.kind} onClose={() => setRecordingTarget(null)} onSend={file => sendRecordedMessage(file, recordingTarget.id)} />}
-    {clearHistoryConfirm && <Modal title={t('chat.clearHistory')} closeLabel={t('common.close')} description={t('chat.clearHistoryConfirm')} onClose={() => setClearHistoryConfirm(false)} footer={<><button className="oc-btn" onClick={() => setClearHistoryConfirm(false)} disabled={prefsBusy}>{t('common.cancel')}</button><button className="oc-btn oc-btn--danger" disabled={prefsBusy} onClick={() => void clearCurrentHistory()}>{t('chat.clearHistory')}</button></>}>{clearHistoryError && <p role="alert">{clearHistoryError}</p>}</Modal>}
+    {clearHistoryConfirm && <Modal title={t(clearHistoryConfirm.scope === 'both' ? 'chat.clearBoth' : 'chat.clearHistory')} closeLabel={t('common.close')} description={t(clearHistoryConfirm.scope === 'both' ? 'chat.clearBothConfirm' : 'chat.clearHistoryConfirm')} onClose={() => setClearHistoryConfirm(null)} footer={<><button className="oc-btn" onClick={() => setClearHistoryConfirm(null)} disabled={prefsBusy}>{t('common.cancel')}</button><button className="oc-btn oc-btn--danger" disabled={prefsBusy} onClick={() => void clearCurrentHistory()}>{t(clearHistoryConfirm.scope === 'both' ? 'chat.clearBoth' : 'chat.clearHistory')}</button></>}>{clearHistoryError && <p role="alert">{clearHistoryError}</p>}</Modal>}
     {deleteConfirmMessageId && <ConfirmDeleteModal onCancel={() => setDeleteConfirmMessageId(null)} onConfirm={() => void deleteMessage(deleteConfirmMessageId)} />}
     {selectedPreview && <div className="attachment-lightbox" role="dialog" aria-modal="true" aria-label={selectedPreview.name} onClick={() => setSelectedPreview(null)}>
       <button className="attachment-lightbox-close" aria-label={t('chat.closePreview')} onClick={() => setSelectedPreview(null)}><X size={20} /></button>

@@ -90,7 +90,7 @@ jobs:
           $manager = Join-Path $sdk 'cmdline-tools/latest/bin/sdkmanager.bat'
           if (-not (Test-Path $manager)) { throw "Android SDK manager is missing" }
           (1..80 | ForEach-Object { 'y' }) | & $manager --licenses | Out-Null
-          & $manager 'platform-tools' 'platforms;android-37' 'ndk;27.3.13750724'
+          & $manager 'platform-tools' 'platforms;android-36' 'ndk;27.3.13750724'
           if ($LASTEXITCODE -ne 0) { throw "Android SDK/NDK installation failed" }
           "ANDROID_HOME=$sdk" >> $env:GITHUB_ENV
           "ANDROID_SDK_ROOT=$sdk" >> $env:GITHUB_ENV
@@ -122,3 +122,11 @@ jobs:
           $apk = Get-ChildItem 'src-tauri/gen/android/app/build/outputs/apk' -Recurse -Filter '*.apk' | Where-Object Name -Like '*debug*'
           if (-not $apk) { throw "Debug APK was not produced" }
           $apk | Select-Object Name, Length
+
+      - name: Save compile-only Android debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencord-android-arm64-debug-ci
+          path: src-tauri/gen/android/app/build/outputs/apk/**/*debug*.apk
+          if-no-files-found: error
+          retention-days: 3

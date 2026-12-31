@@ -71,6 +71,7 @@ if (-not $androidHome) { $androidHome = $env:ANDROID_SDK_ROOT }
 if (-not $androidHome) { $androidHome = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
 $sdkExists = Test-Path $androidHome
 Write-Check 'Android SDK' $sdkExists $androidHome
+Write-Check 'Android SDK platform 36' (Test-Path (Join-Path $androidHome 'platforms\android-36\android.jar')) (Join-Path $androidHome 'platforms\android-36')
 
 $platformTools = Join-Path $androidHome 'platform-tools\adb.exe'
 Write-Check 'Android platform-tools (adb)' (Test-Path $platformTools) $platformTools

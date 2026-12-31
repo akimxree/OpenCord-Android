@@ -79,7 +79,33 @@ function mockTauri({ self, peer }) {
   };
 }
 
-function stubDisplayMedia() {
+function stubDisplayMedia({ android }) {
+  window.__mediaCalls = [];
+  window.__androidCameraTracks = [];
+  window.__androidRoutes = [];
+  if (android) window.OpenCordAudio = { select(route){ window.__androidRoutes.push(route); return true; }, release(){ window.__androidRoutes.push('released'); } };
+  const originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async constraints => {
+    const record = {constraints};
+    window.__mediaCalls.push(record);
+    try {
+      // The Windows Edge fake camera source repeatedly terminates when a
+      // second emulated device opens it. Use a deterministic moving virtual
+      // Android camera here while retaining real Chromium WebRTC video RTP.
+      // Device-native camera acquisition is covered by the separate APK/device gate.
+      let stream;
+      if (android && constraints.video && !constraints.audio) {
+        const canvas = document.createElement('canvas'); canvas.width=640; canvas.height=360;
+        const drawing=canvas.getContext('2d'); let tick=0;
+        const paint=()=>{drawing.fillStyle='#182a46';drawing.fillRect(0,0,640,360);drawing.fillStyle='#ef9650';drawing.fillRect((tick++*13)%580,80,40,40);};
+        paint(); stream=canvas.captureStream(20);
+        const track=stream.getVideoTracks()[0]; window.__androidCameraTracks.push(track);
+        const timer=setInterval(()=>{if(track.readyState!=='live')clearInterval(timer);else paint();},50);
+      } else stream=await originalGetUserMedia(constraints);
+      record.tracks=stream.getTracks().map(t=>({kind:t.kind,settings:t.getSettings()}));return stream;
+    }
+    catch(error){record.error=String(error);throw error;}
+  };
   window.__displayCalls = [];
   window.__screenSenderParameters = [];
   window.__allSenderParameters = [];
@@ -137,6 +163,7 @@ function stubDisplayMedia() {
 }
 
 const browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const browserB = await chromium.launch({ executablePath: CHROME_PATH, headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
 let passed = 0;
 const check = (name, condition, detail = '') => { assert.ok(condition, name + ' ' + detail); passed += 1; console.log('PASS ' + name); };
 
@@ -144,7 +171,7 @@ try {
   const anna = { id: 'u-anna', username: 'anna', displayName: 'Anna', status: 'online' };
   const boris = { id: 'u-boris', username: 'boris', displayName: 'Boris', status: 'online' };
   const contextA = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, permissions: ['microphone', 'camera'] });
-  const contextB = await browser.newContext({ viewport: { width: 1280, height: 860 }, permissions: ['microphone', 'camera'] });
+  const contextB = await browserB.newContext({ viewport: { width: 1280, height: 860 }, permissions: ['microphone', 'camera'] });
   const a = await contextA.newPage();
   const b = await contextB.newPage();
   const errors = [];
@@ -164,7 +191,7 @@ try {
   for (const [page, self, peer] of [[a, anna, boris], [b, boris, anna]]) {
     await page.addInitScript(() => { try { localStorage.setItem('opencord.locale', 'ru'); localStorage.setItem('opencord.notifyPromptDismissed', '1'); } catch { /* ignore */ } });
     await page.addInitScript(mockTauri, { self, peer });
-    await page.addInitScript(stubDisplayMedia);
+    await page.addInitScript(stubDisplayMedia, {android: page === a});
     await page.goto(page === b ? DESKTOP_URL : PAGE_URL, { waitUntil: 'domcontentloaded' });
     await page.locator('.conversation-card').first().waitFor({ timeout: 20000 }).catch(async (error) => {
       console.error('startup diagnostics', JSON.stringify(errors), (await page.locator('body').innerText()).slice(0, 1200));
@@ -206,6 +233,15 @@ try {
   await waitConnected(a, 'a');
   await waitConnected(b, 'b');
   check('WebRTC call connects on both peers', true);
+  await a.locator('.call-control--options').tap();
+  const audioRoute = a.locator('.call-options-popover select');
+  await audioRoute.selectOption('earpiece');
+  check('Android route selection invokes the native bridge for earpiece', await a.evaluate(()=>window.__androidRoutes.includes('earpiece')));
+  const volumeControl = a.locator('.call-options-popover input[type=range]').first();
+  await volumeControl.fill('0.4');
+  await a.waitForFunction(()=>Math.abs(document.querySelector('.video-call-panel audio').volume - 0.4) < 0.02);
+  check('Per-contact receive volume affects the active audio element', true);
+  await a.locator('.call-options-close').tap();
   const mobileLayout = await a.evaluate(() => {
     const panel = document.querySelector('.video-call-panel');
     const dock = document.querySelector('.video-call-dock');
@@ -253,9 +289,41 @@ try {
     throw error;
   });
   check('Android sees decoded desktop screen-share frames', true);
-  check('Android can view a desktop share without being offered remote-control or sharing buttons',
-    (await a.locator('.call-remote-strip, .remote-control-btn, .remote-consent').count()) === 0
-    && (await a.locator('.call-control[title*="Демонстрац"]').count()) === 0);
+  await a.locator('.call-remote-strip.is-idle .remote-control-btn--primary').waitFor();
+  check('Remote-assistance request is available only while desktop shares; local share remains available',
+    (await a.locator('.call-remote-strip.is-idle .remote-control-btn--primary').count()) === 1
+    && (await a.locator('.video-call-dock button').count()) >= 5
+    && (await a.locator('.mobile-remote-controls, .remote-input-surface').count()) === 0);
+  const activeCallId = relayed.find(item => item.signalType === 'invite').callId;
+  const injectInput = () => b.evaluate(({callId, fromUserId}) => window.__emit('call-event', {
+    event: 'call.signal', callId, conversationId: 'c-call', fromUserId, signalType: 'remote_input',
+    payload: {body: JSON.stringify({seq: 0, action: {kind:'mouseMove', x:100, y:100}}), signature:'test-signature'}
+  }), {callId:activeCallId,fromUserId:anna.id});
+  const ownerInputCount = () => b.evaluate(() => window.__mockCalls.filter(item => item.cmd === 'remote_input_execute').length);
+  await injectInput();
+  await b.waitForTimeout(300);
+  check('Owner rejects unsolicited input before consent', await ownerInputCount() === 0);
+  await a.locator('.call-remote-strip.is-idle .remote-control-btn--primary').tap();
+  await b.locator('.remote-consent').waitFor();
+  check('Remote assistance requires a visible explicit grant on the desktop',
+    (await a.locator('.mobile-remote-controls').count()) === 0 && (await b.locator('.remote-consent').count()) === 1);
+  await injectInput();
+  await b.waitForTimeout(300);
+  check('Owner rejects input while the explicit grant is still pending', await ownerInputCount() === 0);
+  await b.locator('.remote-consent-actions .remote-control-btn--primary').click();
+  await a.locator('.mobile-trackpad').waitFor();
+  check('Consenting owner enables Android trackpad and keyboard controls',
+    (await a.locator('.mobile-remote-controls [aria-expanded]').count()) === 1);
+  await a.locator('.mobile-trackpad-buttons button').first().tap();
+  await b.waitForFunction(() => window.__mockCalls.filter(item => item.cmd === 'remote_input_execute').length >= 2);
+  check('Granted Android click sends ordered button down/up through consent-gated native receiver',
+    await b.evaluate(() => {const calls=window.__mockCalls.filter(item=>item.cmd==='remote_input_execute');return calls[0].args.seq===0 && calls[1].args.seq===1 && calls[0].args.action.down===true && calls[1].args.action.down===false;}));
+  await a.locator('.mobile-remote-controls [aria-expanded]').tap();
+  await a.locator('.mobile-remote-keyboard button').filter({hasText:'Q'}).first().tap();
+  await b.waitForFunction(() => window.__mockCalls.filter(item=>item.cmd==='remote_input_execute').length >= 4);
+  check('Virtual keyboard sends a paired key press/release after consent',
+    await b.evaluate(() => {const calls=window.__mockCalls.filter(item=>item.cmd==='remote_input_execute');return calls[2].args.action.kind==='key' && calls[2].args.action.up===false && calls[3].args.action.up===true;}));
+  await a.locator('.mobile-remote-controls [aria-expanded]').tap();
   await a.waitForFunction(() => {
     const badge = document.querySelector('[data-testid="call-ping"]');
     return badge && /Пинг: \d+ мс/.test(badge.textContent || '');
@@ -324,24 +392,34 @@ try {
     }));
     throw error;
   });
+  await a.locator('.mobile-remote-controls').waitFor({state:'detached'});
   check('Android clears remote access when desktop ends its share',
     (await a.locator('.call-remote-strip, .remote-control-btn').count()) === 0);
+  const countAfterStop = await ownerInputCount();
+  await injectInput();
+  await b.waitForTimeout(300);
+  check('Owner rejects previously granted controller input after sharing stops', await ownerInputCount() === countAfterStop);
   await b.locator('.call-control[title="Включить камеру"]').click();
   await a.locator('.video-call-expand').waitFor({ timeout: 15000 });
   check('a remote camera becomes visible after an earlier screen share stopped', true);
   await b.locator('.call-control[title="Выключить камеру"]').click();
   await a.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
   check('turning the remote camera off removes the stale video control', true);
+  await a.locator('.call-control').filter({ has: a.locator('svg.lucide-screen-share') }).tap();
+  await b.waitForFunction(()=>{const video=document.querySelector('.video-call-remote-video');return video?.videoWidth>0&&video.readyState>=2;},null,{timeout:15000});
+  check('Desktop decodes Android-originated synthetic screen frames over WebRTC',true);
+  await a.locator('.call-control').filter({has:a.locator('svg.lucide-screen-share-off')}).tap();
+  await b.locator('.video-call-expand').waitFor({state:'detached'});
   await a.locator('.call-control[title="Включить камеру"]').tap();
   await a.waitForFunction(() => {
     const video = document.querySelector('.video-call-self-tile video');
     return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
-  }, null, { timeout: 15000 }).catch(async (error) => {
+  }, null, { timeout: 35000 }).catch(async (error) => {
     console.error('android self preview diagnostics', JSON.stringify(await a.evaluate(() => {
       const tile = document.querySelector('.video-call-self-tile');
       const video = tile?.querySelector('video');
       const rect = tile?.getBoundingClientRect();
-      return { tile: rect && [rect.x, rect.y, rect.width, rect.height], html: tile?.outerHTML.slice(0, 500) ?? null, src: !!video?.srcObject, tracks: video?.srcObject?.getVideoTracks?.().map((track) => ({ readyState: track.readyState, muted: track.muted, enabled: track.enabled })), readyState: video?.readyState, videoWidth: video?.videoWidth, panel: document.querySelector('.video-call-panel')?.className, text: document.body.innerText.slice(-600) };
+      return { tile: rect && [rect.x, rect.y, rect.width, rect.height], html: tile?.outerHTML.slice(0, 500) ?? null, src: !!video?.srcObject, tracks: video?.srcObject?.getVideoTracks?.().map((track) => ({ readyState: track.readyState, muted: track.muted, enabled: track.enabled })), readyState: video?.readyState, videoWidth: video?.videoWidth, panel: document.querySelector('.video-call-panel')?.className, warning: document.querySelector('.call-panel-camera-warning')?.textContent, mediaCalls: window.__mediaCalls, text: document.body.innerText.slice(-600) };
     })));
     throw error;
   });
@@ -352,17 +430,28 @@ try {
     const videoRect = video?.getBoundingClientRect();
     return { tile: tileRect ? [tileRect.width, tileRect.height] : null, video: videoRect ? [videoRect.width, videoRect.height] : null, width: video?.videoWidth ?? 0, paused: video?.paused, overflow: document.documentElement.scrollWidth > innerWidth + 1 };
   });
-  check('Android shows its own live camera preview in the self tile',
+  check('Android shows its own synthetic live camera preview in the self tile',
     selfPreview.tile && selfPreview.tile[0] > 50 && selfPreview.tile[1] > 35
     && selfPreview.video && selfPreview.video[0] > 50 && selfPreview.video[1] > 35
     && selfPreview.width > 0 && selfPreview.paused === false && !selfPreview.overflow, JSON.stringify(selfPreview));
   await a.locator('.call-control[title="Выключить камеру"]').tap();
   await a.locator('.video-call-self-tile').waitFor({ state: 'detached', timeout: 10000 });
+  // Enable again, request rear camera, and trigger a native-source termination.
+  await a.locator('.call-control').filter({has:a.locator('svg.lucide-video-off')}).tap();
+  await a.locator('.video-call-self-tile').waitFor();
+  await a.locator('.call-control--options').tap();
+  await a.locator('.call-options-popover button').filter({has:a.locator('svg.lucide-switch-camera')}).tap();
+  await a.waitForFunction(()=>window.__mediaCalls.some(item=>item.constraints.video?.facingMode?.exact==='environment') && document.querySelector('.video-call-local-video')?.srcObject?.getVideoTracks()?.[0]===window.__androidCameraTracks.at(-1));
+  check('Switch camera requests the rear-facing source and preserves call',true);
+  await a.locator('.call-options-close').tap();
+  await a.evaluate(()=>{const track=window.__androidCameraTracks.at(-1);track.stop();track.dispatchEvent(new Event('ended'));});
+  await a.locator('.video-call-self-tile').waitFor({state:'detached'});
+  check('Unexpected camera termination removes stale preview, leaving voice connected',await a.locator('.video-call-panel--connected').isVisible());
   await a.locator('.call-control--hangup').tap();
   await b.locator('.video-call-panel').waitFor({ state: 'detached', timeout: 15000 });
   check('remote control and call can be stopped cleanly', true);
   check('no browser errors during the call flow', errors.length === 0, JSON.stringify(errors));
   console.log('Call/share checks passed: ' + passed);
 } finally {
-  await browser.close();
+  await Promise.all([browser.close(), browserB.close()]);
 }

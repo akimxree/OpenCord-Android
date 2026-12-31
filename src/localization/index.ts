@@ -93,6 +93,9 @@ const ru = {
   'remote.leftClick': 'Левый клик',
   'remote.rightClick': 'Правый клик',
   'remote.virtualKeyboard': 'Клавиатура',
+  'chat.clearBoth': '\u041e\u0447\u0438\u0441\u0442\u0438\u0442\u044c \u0443 \u043e\u0431\u043e\u0438\u0445',
+  'chat.clearBothConfirm': '\u0423\u0434\u0430\u043b\u0438\u0442\u044c \u0438\u0441\u0442\u043e\u0440\u0438\u044e \u0438 \u0432\u043b\u043e\u0436\u0435\u043d\u0438\u044f \u0443 \u0432\u0430\u0441 \u0438 \u0441\u043e\u0431\u0435\u0441\u0435\u0434\u043d\u0438\u043a\u0430? \u0414\u0435\u0439\u0441\u0442\u0432\u0438\u0435 \u043d\u0435\u043e\u0431\u0440\u0430\u0442\u0438\u043c\u043e. \u041d\u043e\u0432\u044b\u0435 \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0442\u0441\u044f.',
+  'call.cameraDisconnected': '\u041a\u0430\u043c\u0435\u0440\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435.',
   'auth.footer': 'СЕССИЯ ХРАНИТСЯ В WINDOWS CREDENTIAL MANAGER',
   'presence.online': 'В сети',
   'presence.busy': 'Не беспокоить',
@@ -642,6 +645,9 @@ const en: Record<MessageKey, string> = {
   'remote.leftClick': 'Left click',
   'remote.rightClick': 'Right click',
   'remote.virtualKeyboard': 'Keyboard',
+  'chat.clearBoth': 'Clear history for both',
+  'chat.clearBothConfirm': 'Permanently clear existing messages and attachments for you and the other participant? This cannot be undone. New messages will remain available.',
+  'call.cameraDisconnected': 'Camera disconnected. Check the device connection.',
   'auth.footer': 'SESSION IS STORED IN WINDOWS CREDENTIAL MANAGER',
   'presence.online': 'Online',
   'presence.busy': 'Do not disturb',
@@ -1374,6 +1380,7 @@ const CALL_ERROR_KEYS: Array<[RegExp, MessageKey]> = [
 
 export function localizeCallError(raw: string): string {
   if (!raw) return raw;
+  if (raw === 'call.cameraDisconnected' || raw === 'call.shareUnavailable') return t(raw);
   for (const [pattern, key] of CALL_ERROR_KEYS) {
     const match = raw.match(pattern);
     if (match) {

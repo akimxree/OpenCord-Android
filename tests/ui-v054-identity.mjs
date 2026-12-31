@@ -38,7 +38,7 @@ function mockTauri({locale,officialOrigin=false}) {
       }}};
 }
 let passed=0;const failures=[];const check=(name,value,detail)=>{if(!value){failures.push({name,detail});console.log('FAIL',name,JSON.stringify(detail));}else{passed++;console.log('PASS',name);}};
-const cases=[{width:360,height:800,locale:'ru'},{width:390,height:844,locale:'en'},{width:412,height:915,locale:'ru'},{width:844,height:390,locale:'en'}];
+const cases=[{width:360,height:800,locale:'ru'},{width:363,height:792,locale:'ru',dpr:3.5},{width:390,height:844,locale:'en'},{width:412,height:915,locale:'ru'},{width:844,height:390,locale:'en'}];
 async function settled(page){await page.waitForTimeout(300);await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));}
 const badgeGap=locator=>locator.evaluate(el=>{const name=el.querySelector('strong,.stage-peer-name'),badge=el.querySelector('.oc-dev-badge'),r=name.getBoundingClientRect(),b=badge.getBoundingClientRect(),parent=el.getBoundingClientRect();return {gap:b.left-r.right,name:r.toJSON(),badge:b.toJSON(),parent:parent.toJSON(),text:name.textContent,role:badge.textContent};});
 const measurePresence=page=>page.locator('.stage-presence').evaluate(el=>{
@@ -52,9 +52,9 @@ const measurePresence=page=>page.locator('.stage-presence').evaluate(el=>{
 });
 const noOverflow=(m)=>m.texts.length>0&&m.texts.every(r=>r.left>=m.parent.left-1&&r.right<=m.parent.right+1&&r.top>=m.header.top-1&&r.bottom<=m.header.bottom+1)&&m.parent.right<=m.header.right+1&&m.parent.left>=m.header.left-1;
 try{
- for(const {width,height,locale} of cases){
+ for(const {width,height,locale,dpr=2.75} of cases){
   const tag=width+'x'+height+'-'+locale;
-  const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:2.75,isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 15; CPH2645) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/145.0.0.0 Mobile Safari/537.36'});
+  const page=await browser.newPage({viewport:{width,height},deviceScaleFactor:dpr,isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 15; CPH2645) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/145.0.0.0 Mobile Safari/537.36'});
   await page.addInitScript(mockTauri,{locale,officialOrigin:true});await page.goto(url);await page.locator('.conversation-card').first().waitFor();await settled(page);
   for(const name of ['Anna','Boris']){
    const card=page.locator('.conversation-card').filter({hasText:name}).first();

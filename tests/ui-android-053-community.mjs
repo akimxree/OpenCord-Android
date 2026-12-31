@@ -139,9 +139,9 @@ function mockTauri(locale){
 
 
 try{
- for(const [w,h,locale] of [[390,844,'ru'],[844,390,'en']]){
+ for(const [w,h,locale,dpr=2] of [[390,844,'ru'],[844,390,'en'],[363,792,'ru',3.5]]){
   const key=w+'x'+h+'-'+locale;
-  const page=await browser.newPage({viewport:{width:w,height:h},isMobile:true,hasTouch:true,deviceScaleFactor:2,userAgent:ua,reducedMotion:'reduce',permissions:['microphone']});
+  const page=await browser.newPage({viewport:{width:w,height:h},isMobile:true,hasTouch:true,deviceScaleFactor:dpr,userAgent:ua,reducedMotion:'reduce',permissions:['microphone']});
   const errors=[];page.on('pageerror',err=>errors.push(err.message));
   await page.addInitScript(mockTauri,locale);await page.goto(url);await page.locator('.conversation-card').first().waitFor();
   await openCommunity(page,locale);await shell(page,key+'-community-from-list',{community:true});await assertOuterClip(page,key+'-community');

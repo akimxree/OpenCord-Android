@@ -1,6 +1,8 @@
 name: Build Android universal UNSIGNED (not for installation)
 on:
   workflow_dispatch:
+  push:
+    branches: ['stem/opencord-0.5.0-android']
 permissions:
   contents: read
 jobs:
@@ -61,7 +63,7 @@ jobs:
       - name: Compile optimized universal APK without signing
         shell: pwsh
         run: |
-          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { throw 'Unsigned build is permitted only on explicit CI dispatch' }
+          if ($env:GITHUB_ACTIONS -ne 'true' -or ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -and $env:GITHUB_REF -ne 'refs/heads/stem/opencord-0.5.0-android')) { throw 'Unsigned build is permitted only in the isolated candidate CI' }
           if ($env:OPENCORD_KEYSTORE -or $env:OPENCORD_STORE_PASSWORD -or $env:OPENCORD_KEY_PASSWORD) { throw 'Signing inputs must not be provided to this job' }
           $gradle = Join-Path $PWD 'src-tauri/gen/android/app/build.gradle.kts'
           $original = [IO.File]::ReadAllText($gradle)

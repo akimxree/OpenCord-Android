@@ -8,6 +8,19 @@ const pages=new Map();
 const conv='direct-host-guest';
 function fixture({self,peer}){
  window.__OPEN_CORD_TEST_P2P__=true;
+ // Actual RTCPeerConnection with one intentionally closed answer generation
+ // to reproduce the user-facing failed reconnect without relying on NAT.
+ const NativePC=window.RTCPeerConnection;
+ window.RTCPeerConnection=class extends NativePC{
+   async setRemoteDescription(description){
+     const result=await super.setRemoteDescription(description);
+     if(description.type==='answer'&&window.__testFailNextAnswer){
+       window.__testFailNextAnswer=false;this.close();
+       this.dispatchEvent(new Event('connectionstatechange'));
+     }
+     return result;
+   }
+ };
  localStorage.setItem('opencord.locale','en');localStorage.setItem('opencord.notifyPromptDismissed','1');
  const callbacks=new Map(),events=new Map();let next=1;
  window.__testEmit=(event,payload)=>{const id=events.get(event);callbacks.get(id)?.({event,id,payload});};
@@ -85,7 +98,22 @@ try{
  console.log('PASS owner registry and history survive full reload');
  await guest.reload();await guest.locator('.conversation-card').first().waitFor();await openCommunity(guest);
  await guest.getByTestId('p2p-saved-room').filter({hasText:'Private persistent room'}).waitFor();
+ // The real phone QA reported a consumed answer followed by failed ICE.
+ // Close exactly the first new answer PC, then use the visible Retry button.
+ await guest.evaluate(()=>{window.__testFailNextAnswer=true;});
  await guest.getByTestId('p2p-open-saved').click();
+ await guest.getByTestId('p2p-retry-connection').waitFor({timeout:30000});
+ const firstReconnect=wire.filter(c=>c.kind==='offer').at(-1);
+ assert.ok(wire.some(c=>c.kind==='answer'&&c.exchangeId===firstReconnect.exchangeId));
+ await guest.getByTestId('p2p-retry-connection').click();
+ await guest.getByTestId('p2p-tab-members').waitFor({timeout:30000});
+ await guest.getByTestId('p2p-tab-members').click();
+ await guest.getByTestId('p2p-participant').filter({hasText:'Host'}).waitFor({timeout:30000});
+ const retried=wire.filter(c=>c.kind==='offer').at(-1);
+ assert.notEqual(retried.exchangeId,firstReconnect.exchangeId);
+ assert.ok(wire.some(c=>c.kind==='answer'&&c.exchangeId===retried.exchangeId));
+ assert.equal(await host.locator('.p2p-status').first().innerText().then(s=>s.includes('Передайте ему код ответа.')),false);
+ console.log('PASS failed consumed answer retry creates fresh signed ICE generation and reconnects real DataChannel');
  await host.getByTestId('p2p-participant').filter({hasText:'Guest'}).waitFor({timeout:30000});
  assert.equal(await guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:guest-community'))[0].hostAccountVerified),true);
  console.log('PASS guest reconnects automatically with stored verified membership');

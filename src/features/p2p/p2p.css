@@ -246,3 +246,5 @@
   .oc-runtime--android .p2p-header-actions button { flex:0 1 auto; min-height:38px; }
 }
 @media(prefers-reduced-motion:reduce) { .p2p-panel * { animation:none !important; transition:none !important; } }
+.oc-runtime--android .p2p-voice-head { min-width:0; flex:1 1 100%; }
+.oc-runtime--android .p2p-voice-meta { flex-wrap:wrap; gap:5px; }

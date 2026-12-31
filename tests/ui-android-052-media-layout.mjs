@@ -173,6 +173,14 @@ if(screenshots)fs.mkdirSync(screenshots,{recursive:true});
 let passed=0;
 function check(name,condition,detail=''){if(baseline&&!condition){console.log('BASELINE ISSUE '+name+' '+detail);return;}assert.ok(condition,name+' '+detail);console.log('PASS '+name);passed++;}
 const viewports=[{width:360,height:800},{width:390,height:844},{width:412,height:915},{width:844,height:390}];
+async function resize(page,viewport){
+  await page.setViewportSize(viewport);
+  await page.waitForFunction(({width,height})=>{
+    const root=document.querySelector('.oc-workspace');if(!root)return false;
+    const rect=root.getBoundingClientRect();return Math.abs(rect.width-width)<3&&Math.abs(rect.height-height)<4;
+  },viewport,{timeout:8000});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+}
 async function screenshot(page,name){if(screenshots)await page.screenshot({path:path.join(screenshots,name+'.png'),animations:'disabled'});}
 async function layout(page,selector,label,hit=false){
   const node=page.locator(selector).first();await node.waitFor({state:'visible',timeout:8000});
@@ -183,7 +191,6 @@ async function layout(page,selector,label,hit=false){
   },hit);
   check(label,result.left>=-1&&result.top>=-1&&result.right<=result.viewportWidth+1&&result.bottom<=result.viewportHeight+1&&result.hit&&result.scrollWidth<=result.viewportWidth+1,JSON.stringify(result));return result;
 }
-async function setLocale(page,locale){await page.evaluate(async v=>{const m=await import('/src/localization/index.ts');m.setLocale(v);},locale);await page.waitForTimeout(100);}
 const anna={id:'u-anna',username:'anna',displayName:'Anna Alexander Very Long Display Name for Small Screen',status:'online'};
 const boris={id:'u-boris',username:'boris',displayName:'Борис Александрович Имя контакта максимальной длины',status:'online'};
 try{
@@ -192,16 +199,16 @@ try{
   await a.exposeFunction('__sendCallSignal',async msg=>{if(msg.targetUserId===boris.id)await b.evaluate(payload=>window.__emit('call-event',{event:'call.signal',...payload}),msg);});
   await b.exposeFunction('__sendCallSignal',async msg=>{if(msg.targetUserId===anna.id)await a.evaluate(payload=>window.__emit('call-event',{event:'call.signal',...payload}),msg);});
   const errors=[];
-  for(const [page,self,peer] of [[a,anna,boris],[b,boris,anna]]){
+  for(const [page,self,peer,locale] of [[a,anna,boris,"ru"],[b,boris,anna,"en"]]){
     page.on('pageerror',e=>errors.push(e.message));
-    await page.addInitScript(()=>{localStorage.setItem('opencord.locale','ru');localStorage.setItem('opencord.notifyPromptDismissed','1');window.OpenCordNavigation={setCanGoBack:v=>window.nativeBackEnabled=v};});
+    await page.addInitScript(locale=>{localStorage.setItem('opencord.locale',locale);localStorage.setItem('opencord.notifyPromptDismissed','1');window.OpenCordNavigation={setCanGoBack:v=>window.nativeBackEnabled=v};},locale);
     await page.addInitScript(mockTauri,{self,peer});await page.addInitScript(stubDisplayMedia,{android:true});
     await page.goto(PAGE_URL);await page.locator('.conversation-card').first().tap();
   }
   await a.locator('.stage-actions button').first().tap();
   await b.locator('.call-control--incoming-accept').waitFor();
   for(const v of viewports){
-    await a.setViewportSize(v);await b.setViewportSize(v);
+    await resize(a,v);await resize(b,v);
     await a.waitForTimeout(120);
     const tag=v.width+'x'+v.height;
     await layout(a,'.video-call-dock','Outgoing dock '+tag);
@@ -209,54 +216,54 @@ try{
     await layout(b,'.call-control--incoming-reject','Incoming reject '+tag,true);
     await screenshot(a,'call-outgoing-'+tag);await screenshot(b,'call-incoming-'+tag);
   }
-  await a.setViewportSize(viewports[1]);await b.setViewportSize(viewports[1]);
+  await resize(a,viewports[1]);await resize(b,viewports[1]);
   await b.locator('.call-control--incoming-accept').tap();
   await a.locator('.video-call-panel--connected').waitFor({timeout:25000});await b.locator('.video-call-panel--connected').waitFor({timeout:25000});
-  for(const locale of ['ru','en']){
-    await setLocale(a,locale);
+  for(const [page,locale] of [[a,'ru'],[b,'en']]){
     for(const v of viewports){
-      await a.setViewportSize(v);await a.waitForTimeout(120);
+      await resize(page,v);await page.waitForTimeout(120);
       const tag=locale+'-'+v.width+'x'+v.height;
-      await layout(a,'.video-call-dock','Connected dock '+tag);
-      await layout(a,'.call-control--options','Settings button '+tag,true);
-      await screenshot(a,'call-connected-'+tag);
-      await a.locator('.call-control--options').tap();
-      await a.locator('.call-options-popover').waitFor({state:'visible'});
-      await screenshot(a,'call-options-'+tag);
-      await layout(a,'.call-options-popover','Quick settings fit viewport '+tag);
-      await layout(a,'.call-options-popover select','Audio route is reachable '+tag,true);
+      await layout(page,'.video-call-dock','Connected dock '+tag);
+      await layout(page,'.call-control--options','Settings button '+tag,true);
+      await screenshot(page,'call-connected-'+tag);
+      await page.locator('.call-control--options').tap();
+      await page.locator('.call-options-popover').waitFor({state:'visible'});
+      if(!baseline)check('Quick settings uses actual '+locale+' locale '+tag,await page.locator('.call-options-modal .oc-dialog__title').innerText().then(x=>x.startsWith(locale==='en'?'Call settings':'Настройки звонка')));
+      await screenshot(page,'call-options-'+tag);
+      await layout(page,'.call-options-popover','Quick settings fit viewport '+tag);
+      await layout(page,'.call-options-popover select','Audio route is reachable '+tag,true);
       if(!baseline){
-        await a.locator('.call-options-popover select').selectOption('earpiece');
-        await a.locator('.call-options-popover input[type=range]').first().fill('0.4');
-        const full=a.locator('.call-options-open-settings');
-        await layout(a,'.call-options-open-settings','Full settings button '+tag);
-        await full.tap();const av=a.locator('.oc-dialog--av');
-        await av.waitFor();await layout(a,'.oc-dialog--av','Full settings dialog '+tag);
-        await layout(a,'.oc-dialog--av .oc-dialog__close','Full settings close '+tag,true);
-        await screenshot(a,'call-full-settings-'+tag);
+        await page.locator('.call-options-popover select').selectOption('earpiece');
+        await page.locator('.call-options-popover input[type=range]').first().fill('0.4');
+        const full=page.locator('.call-options-open-settings');
+        await layout(page,'.call-options-open-settings','Full settings button '+tag);
+        await full.tap();const av=page.locator('.oc-dialog--av');
+        await av.waitFor();await layout(page,'.oc-dialog--av','Full settings dialog '+tag);
+        await layout(page,'.oc-dialog--av .oc-dialog__close','Full settings close '+tag,true);
+        await screenshot(page,'call-full-settings-'+tag);
         await av.locator('.oc-dialog__close').tap();
-        check('Call remains connected after settings '+tag,await a.locator('.video-call-panel--connected').isVisible());
+        check('Call remains connected after settings '+tag,await page.locator('.video-call-panel--connected').isVisible());
       }else{
-        const close=a.locator('.call-options-close');
-        if(await close.isVisible())await close.click({force:true});else await a.locator('.call-control--options').tap({force:true});
+        const close=page.locator('.call-options-close');
+        if(await close.isVisible())await close.click({force:true});else await page.locator('.call-control--options').tap({force:true});
       }
     }
   }
-  await a.setViewportSize(viewports[1]);await setLocale(a,'ru');
+  await resize(a,viewports[1]);await resize(b,viewports[1]);
   // Receive a real screen stream from the other peer.
   await b.locator('.video-call-dock button').nth(2).tap();
   await a.locator('.video-call-remote-video').evaluate(v=>new Promise(resolve=>{if(v.videoWidth)resolve();else v.addEventListener('loadedmetadata',resolve,{once:true});}));
   for(const v of viewports){
-    await a.setViewportSize(v);await a.waitForTimeout(100);
+    await resize(a,v);await a.waitForTimeout(100);
     const tag=v.width+'x'+v.height;await layout(a,'.video-call-dock','Screen-share dock '+tag);
     await layout(a,'.call-remote-actions button','Remote request reachable '+tag,true);await screenshot(a,'call-share-'+tag);
   }
   await b.locator('.video-call-dock button').nth(2).tap();
-  await a.setViewportSize(viewports[1]);await a.locator('.call-control--hangup').tap();
+  await resize(a,viewports[1]);await a.locator('.call-control--hangup').tap();
   await a.locator('.video-call-panel').waitFor({state:'detached'});
   // Recording dialog and generated preview surface, independent of call.
   for(const v of viewports){
-    await a.setViewportSize(v);await a.locator('.composer-media-toggle').tap();await a.locator('.composer-media-choice').nth(1).tap();
+    await resize(a,v);await a.locator('.composer-media-toggle').tap();await a.locator('.composer-media-choice').nth(1).tap();
     const tag=v.width+'x'+v.height;await layout(a,'.media-message-recorder','Recorder body '+tag);
     await layout(a,'.media-message-modal .media-recorder-actions .oc-btn','Recorder start reachable '+tag,true);await screenshot(a,'media-ready-'+tag);
     const modal=a.locator('.oc-modal-backdrop').last();await modal.locator('.oc-dialog__close').tap();
@@ -264,16 +271,16 @@ try{
   await a.locator('.android-back').tap();
   await a.locator('.android-appbar-button').first().tap();
   // App uses the locale-aware nav; P2P internal content is audited separately.
-  await a.locator('.rail-item').filter({hasText:/Сообщества|Community|Communities/}).first().tap().catch(async()=>{await a.getByRole('button',{name:'Сообщества',exact:true}).tap();});
+  await a.getByRole('button',{name:'Сообщества',exact:true}).tap();
   await a.getByTestId('p2p-overlay').waitFor();
   for(const v of viewports){
-    await a.setViewportSize(v);const tag=v.width+'x'+v.height;
+    await resize(a,v);await a.waitForTimeout(170);const tag=v.width+'x'+v.height;
     await layout(a,'.p2p-header','Community home header '+tag);await screenshot(a,'p2p-home-'+tag);
   }
-  await a.setViewportSize(viewports[1]);await a.locator('.p2p-home input').first().fill('Тестовое сообщество с действительно длинным названием');await a.getByTestId('p2p-create').tap();
+  await resize(a,viewports[1]);await a.locator('.p2p-home input').first().fill('Тестовое сообщество с действительно длинным названием');await a.getByTestId('p2p-create').tap();
   await a.getByTestId('p2p-tab-members').waitFor();
   for(const v of viewports){
-    await a.setViewportSize(v);const tag=v.width+'x'+v.height;
+    await resize(a,v);await a.waitForTimeout(170);const tag=v.width+'x'+v.height;
     await layout(a,'.p2p-header','Room header '+tag);await screenshot(a,'p2p-room-'+tag);
     for(const tab of ['connect','roles','members']){
       await a.getByTestId('p2p-tab-'+tab).tap();
@@ -281,5 +288,17 @@ try{
       await screenshot(a,'p2p-'+tab+'-'+tag);
     }
   }
+  // The second peer starts with its actual English locale. Do not import
+  // a separate i18n module instance to fake a language change under Vite HMR.
+  await b.locator('.video-call-panel').waitFor({state:'detached'});
+  await resize(b,viewports[1]);await b.locator('.android-back').tap();
+  await b.locator('.android-appbar-button').first().tap();
+  await b.getByRole('button',{name:/^(Сообщества|Communities|Community)$/}).tap();
+  await b.getByTestId('p2p-overlay').waitFor();
+  check('Community home follows actual English locale',await b.locator('.p2p-title').innerText()==='Communities');
+  await b.locator('.p2p-home input').first().fill('Community with a deliberately long title for a small screen');
+  await b.getByTestId('p2p-create').tap();await b.getByTestId('p2p-tab-members').waitFor();
+  check('Community title follows actual English locale',await b.locator('.p2p-title').innerText()==='Community');
+  for(const v of viewports){await resize(b,v);await b.waitForTimeout(170);const tag=v.width+'x'+v.height;await b.getByTestId('p2p-tab-connect').tap();await layout(b,'.p2p-header','English room header '+tag);await layout(b,'.p2p-tabs','English room tabs '+tag);await screenshot(b,'p2p-en-'+tag);}
   check('No page errors',errors.length===0,JSON.stringify(errors));console.log('Mobile call, media and community checks: '+passed);
 }finally{await browser.close();await browserB.close();}

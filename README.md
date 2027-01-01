@@ -1,15 +1,15 @@
 # <img src="docs/assets/brand.svg" alt="" width="38"> OpenCord for Android
 
 <p align="center"><strong>Private conversations. Calls. Communities. Yours to control.</strong></p>
-<p align="center"><img src="docs/screenshots/hero.png" alt="OpenCord for Android product preview" width="100%"></p>
+<p align="center"><img src="docs/screenshots/en/showcase.png" alt="OpenCord for Android product preview" width="100%"></p>
 <p align="center">
   <a href="https://github.com/akimxree/OpenCord-Android/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/akimxree/OpenCord-Android?style=for-the-badge&amp;label=release&amp;color=82a7ff"></a>
   <a href="https://github.com/akimxree/OpenCord-Android/actions/workflows/validate.yml"><img alt="Validation workflow" src="https://github.com/akimxree/OpenCord-Android/actions/workflows/validate.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/akimxree/OpenCord-Android?style=for-the-badge&amp;color=293447"></a>
-  <img alt="Android 8.0 (API 26) or newer. The APK is distributed outside Google Play." src="https://img.shields.io/badge/platform-Android%208%2B-171d29?style=for-the-badge">
+  <img alt="Android 8.0+ documented support; APK minSdk 24, targetSdk 36; distributed outside Google Play." src="https://img.shields.io/badge/platform-Android%208%2B-171d29?style=for-the-badge">
   <img alt="Tauri 2 · Rust · React" src="https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React-293447?style=for-the-badge">
 </p>
-<p align="center"><a href="https://github.com/akimxree/OpenCord-Android/releases/latest"><strong>Download latest</strong></a> · <a href="https://akimxree.github.io/OpenCord-Android/">Website</a> · <a href="docs/INSTALL.md">Install</a> · <a href="#english">English</a> · <a href="#русский">Русский</a> · <a href="https://github.com/akimxree/OpenCord-Windows">Windows client</a></p>
+<p align="center"><a href="https://github.com/akimxree/OpenCord-Android/releases/latest"><strong>Download latest</strong></a> · <a href="https://akimxree.github.io/OpenCord-Android/">Website (EN)</a> · <a href="https://akimxree.github.io/OpenCord-Android/ru/" lang="ru">Сайт (RU)</a> · <a href="docs/INSTALL.md">Install</a> · <a href="#english">English</a> · <a href="#русский">Русский</a> · <a href="https://github.com/akimxree/OpenCord-Windows">Windows client</a></p>
 
 ---
 
@@ -34,26 +34,36 @@ OpenCord is an open-source messenger with device-encrypted direct-message text a
 
 **0.6.0 highlights:** the Midnight visual system unifies both clients and repository sites with a cold graphite and silver-blue palette, a refreshed brand mark, and consistent messaging, call, profile and community controls. Live messages, calls and section/profile transitions now animate; tap a contact avatar or name to view their profile. Android keeps the message composer focused during sends and emoji selection, and Jump to latest stays above the composer. Invisible automatically hides account last-seen without changing the saved privacy preference; Do not disturb remains visible and now correctly suppresses new-message push. Earlier 0.5.4 changes introduced persistent community admission/retry and improved media ownership, device routing and session boundaries. See [release history](CHANGELOG.md); the download link always points to the latest published build.
 
+**0.6.1 highlights:**
+
+- Disappearing text with a user-selected timer; one-view photo, voice and video messages use dedicated protected paths. Protected content cannot be copied or forwarded in the supported client, and supported OS capture controls are used during protected views. Modified clients and external cameras cannot be prevented.
+- One-time and recurring scheduled text messages use an encrypted local queue and send when an eligible connection is available; community delivery requires the connected host's acknowledgement.
+- Copy and select multiple ordinary messages; forward ordinary text to available chat targets with optional informational sender display attribution. Direct recorded attachments can be forwarded between direct chats, and ordinary community recordings between eligible community rooms. Community recording ↔ direct-chat forwarding is not supported.
+- Voice recordings up to 10 minutes, video recordings up to 90 seconds; configurable automatic playback of subsequent recorded messages and refreshed in-app message, notification and call cues. Android system notification-channel audio is managed separately by the OS.
+- Camera zoom is available only on supported camera hardware; front/back camera switching and screen presentation remain device-dependent.
+
+Exact features of the currently published installer are described in [release history](CHANGELOG.md); downloads always point to the latest published build. See the [English website](https://akimxree.github.io/OpenCord-Android/) or [Russian website](https://akimxree.github.io/OpenCord-Android/ru/).
+
 ### Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/android-chat.png" alt="Encrypted chat on Android" width="24%">
-  <img src="docs/screenshots/android-chats.png" alt="Chat list on Android" width="24%">
-  <img src="docs/screenshots/android-friends.png" alt="Friends on Android" width="24%">
-  <img src="docs/screenshots/android-settings.png" alt="Settings on Android" width="24%">
+  <img src="docs/screenshots/en/android-chat.png" alt="Encrypted chat on Android" width="24%">
+  <img src="docs/screenshots/en/android-chats.png" alt="Chat list on Android" width="24%">
+  <img src="docs/screenshots/en/android-friends.png" alt="Friends on Android" width="24%">
+  <img src="docs/screenshots/en/android-settings.png" alt="Settings on Android" width="24%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/android-call.png" alt="Connected Android call" width="24%">
-  <img src="docs/screenshots/android-community.png" alt="Private P2P community on Android" width="24%">
-  <img src="docs/screenshots/android-video-message.png" alt="Video-message recorder on Android" width="24%">
-  <img src="docs/screenshots/android-attachments.png" alt="Shared attachment gallery on Android" width="24%">
+  <img src="docs/screenshots/en/android-call.png" alt="Call workspace on Android" width="24%">
+  <img src="docs/screenshots/en/android-community.png" alt="Private P2P community on Android" width="24%">
+  <img src="docs/screenshots/en/android-video-message.png" alt="Video-message recorder on Android" width="24%">
+  <img src="docs/screenshots/en/android-attachments.png" alt="Shared attachment gallery on Android" width="24%">
 </p>
-Product screenshots are captured from the application with synthetic UI fixtures; UI copy is shown in the fixture locale.
+These English previews are rendered from the application with synthetic UI fixtures. The screenshot generator can be re-run against the final candidate; see the [English website](https://akimxree.github.io/OpenCord-Android/).
 
 ### Download and install
 
-Android 8.0 (API 26) or newer. The APK is distributed outside Google Play.
+The APK declares `minSdk 24` (Android 7.0) and `targetSdk 36`; the documented supported baseline is Android 8.0 (API 26) or newer. Minimum install eligibility is not a guarantee of feature compatibility on older hardware or Android releases. The APK is distributed outside Google Play.
 
 From [official GitHub Releases](https://github.com/akimxree/OpenCord-Android/releases/latest):
 
@@ -71,9 +81,9 @@ Read [installation and verification](docs/INSTALL.md).
 
 - Direct-message content uses X3DH key agreement (X25519), HKDF-SHA256, ChaCha20-Poly1305 and Double Ratchet. Decrypted history is cached in an encrypted local vault. The server stores ciphertext, not decrypted direct-message text or attachment contents.
 - Accounts, public profile fields, relationship/routing metadata, timestamps, sizes, attachment names, reactions, delivery metadata and call signalling metadata remain server-visible. WebRTC media is protected by transport security; endpoint/device trust still matters.
-- Communities use a shared room key, signed content and signed roster controls. Membership/history are scoped locally to the account and server. Up to 32 saved rooms and the latest 200 text entries per room; transient files are not retained as history. Only one room actively connects at a time.
+- Communities use a shared room key, signed content and signed roster controls. Membership/history are scoped locally to the account and server. Up to 32 saved rooms and the latest 200 text entries per room; generic transient files are not retained as history. Dedicated recorded media uses bounded encrypted host storage. Only one room actively connects at a time.
 - **The room owner must be online**, not necessarily in a voice channel. Joining and switching with active media require explicit confirmation. Offline owner deletion is processed after a verified notice arrives, not while a device is unreachable.
-- Community voice and screen sharing use direct WebRTC mesh with STUN only: restrictive NAT/firewalls can prevent a connection. Camera video in community rooms and server-hosted guild/group messaging are not supported. Application role controls are not a guarantee against modified clients or communication outside the room.
+- P2P community connections use direct WebRTC with STUN only. VPNs, UDP filtering, restrictive NAT and firewalls may prevent connection or media exchange; connectivity is not guaranteed.
 
 See the [security model](docs/SECURITY_MODEL.md), [persistent community design](docs/persistent-p2p-communities.md) and [security reporting policy](SECURITY.md).
 
@@ -175,10 +185,28 @@ public/                  Static icons and web assets
 
 Bug reports and feature requests are welcome via [GitHub Issues](https://github.com/akimxree/OpenCord-Android/issues). External pull requests are not accepted at this time. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Released under the [MIT License](LICENSE).
 
+### Support the project
+
+OpenCord is free and open source under MIT. Financial support is voluntary, does not unlock features and helps cover infrastructure and maintenance.
+
+<p align="center">
+  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-293447?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
+  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-293447?style=for-the-badge"></a>
+  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-293447?style=for-the-badge"></a>
+  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-293447?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
+</p>
+
+All funding methods: [funding documentation](docs/FUNDING.md).
+
 ---
 
+<a id="russian"></a>
 <a id="русский"></a>
 ## OpenCord для Android
+
+<p align="center"><a href="https://akimxree.github.io/OpenCord-Android/ru/"><img src="docs/screenshots/ru/showcase.png" alt="Предпросмотр интерфейса OpenCord для Android" width="100%"></a></p>
+
+[Сайт на русском](https://akimxree.github.io/OpenCord-Android/ru/) · [Скачать последнюю версию](https://github.com/akimxree/OpenCord-Android/releases/latest) · [Инструкция по установке](docs/INSTALL.md)
 
 OpenCord — мессенджер с открытым исходным кодом, шифрованием текста личных сообщений и содержимого вложений на устройстве, статусами пользователей, голосовыми и видеозвонками, демонстрацией экрана и постоянными P2P-сообществами. Клиенты для Windows и Android подключаются к одному серверу; сервер можно развернуть самостоятельно.
 
@@ -198,9 +226,36 @@ OpenCord — мессенджер с открытым исходным кодо�
 - Переключение фронтальной и основной камер в звонках и видеосообщениях, свайп для ответа и компактные элементы записи.
 - Можно управлять компьютером Windows с разрешения собеседника; дистанционное управление самим Android не поддерживается.
 
+**Новое в 0.6.1:**
+
+- Исчезающие текстовые сообщения с выбранным таймером; одноразовые фото, голосовые и видеосообщения используют отдельные защищённые механизмы. Защищённое содержимое нельзя копировать или пересылать в поддерживаемом клиенте, а для просмотра используются доступные системные средства блокировки захвата. Нельзя защититься от изменённых клиентов или внешней камеры.
+- Разовые и повторяющиеся запланированные текстовые сообщения используют зашифрованную локальную очередь и отправляются при доступном подключении; доставка в сообщество требует подтверждения подключённого владельца.
+- Копирование и выбор нескольких обычных сообщений; пересылка обычного текста в доступные чаты с необязательной информационной пометкой имени отправителя. Обычные записанные вложения можно пересылать между личными чатами, а записи сообществ — между доступными комнатами. Пересылка записей между сообществами и личными чатами пока не поддерживается.
+- Голосовые сообщения до 10 минут, видеосообщения до 90 секунд; настройки автоматического воспроизведения следующих записей и обновлённые звуки сообщений, уведомлений и звонков внутри приложения. Звук системного канала уведомлений Android управляется отдельно операционной системой.
+- Приближение камеры доступно только на поддерживаемом оборудовании; переключение камер и демонстрация экрана зависят от устройства.
+
+Возможности опубликованного установщика уточняйте в [истории версий](CHANGELOG.md). Ссылка на скачивание ведёт к последней опубликованной сборке. Подробности — на [русской версии сайта](https://akimxree.github.io/OpenCord-Android/ru/).
+
+### Скриншоты
+
+<p align="center">
+  <img src="docs/screenshots/ru/android-chat.png" alt="Личная переписка на Android" width="24%">
+  <img src="docs/screenshots/ru/android-chats.png" alt="Список диалогов на Android" width="24%">
+  <img src="docs/screenshots/ru/android-friends.png" alt="Друзья на Android" width="24%">
+  <img src="docs/screenshots/ru/android-settings.png" alt="Настройки звука и видео на Android" width="24%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/ru/android-call.png" alt="Окно звонка на Android" width="24%">
+  <img src="docs/screenshots/ru/android-community.png" alt="P2P-сообщество на Android" width="24%">
+  <img src="docs/screenshots/ru/android-video-message.png" alt="Запись видеосообщения на Android" width="24%">
+  <img src="docs/screenshots/ru/android-attachments.png" alt="Галерея вложений на Android" width="24%">
+</p>
+
+Предпросмотры реального интерфейса с демонстрационными данными на русском языке. Генератор скриншотов можно повторно запустить на финальной сборке; см. [русский сайт](https://akimxree.github.io/OpenCord-Android/ru/).
+
 ### Установка
 
-Android 8.0 (API 26) или новее. APK распространяется вне Google Play. Скачайте актуальную сборку из [GitHub Releases](https://github.com/akimxree/OpenCord-Android/releases/latest), а инструкции по установке и проверке смотрите в [руководстве](docs/INSTALL.md).
+APK объявляет `minSdk 24` (Android 7.0) и `targetSdk 36`; документированная поддержка — Android 8.0 (API 26) и новее. Возможность установки не гарантирует работу всех функций на старых версиях и устройствах. APK распространяется вне Google Play. Скачайте актуальную сборку из [GitHub Releases](https://github.com/akimxree/OpenCord-Android/releases/latest), а инструкции по установке и проверке смотрите в [руководстве](docs/INSTALL.md).
 
 APK подписан оригинальным сертификатом релизов. Для обновления поверх установленного приложения требуется тот же сертификат. Сверяйте SHA-256 и скачивайте из официального репозитория.
 
@@ -208,21 +263,18 @@ APK подписан оригинальным сертификатом рели�
 
 Режим «Невидимка» показывает аккаунт как офлайн и автоматически скрывает время последней активности независимо от настройки профиля. При выходе прежняя настройка сохраняется, «Не беспокоить» остаётся видимым. Это не удаляет уже раскрытую информацию и не скрывает метаданные общения или устройств.
 
-Содержимое личных сообщений и файлов шифруется на устройстве, но серверу доступны данные аккаунтов и публичных профилей, метаданные маршрутизации, времени, размеров, названия вложений, реакции и сигналы звонков. WebRTC обеспечивает защиту транспорта, но не исключает риски конечных устройств. Для P2P-комнат используется общий ключ и подписанные сообщения/состав участников. Сохраняются до 32 комнат и 200 последних текстовых записей в каждой; временные файлы в историю не входят.
+Содержимое личных сообщений и файлов шифруется на устройстве, но серверу доступны данные аккаунтов и публичных профилей, метаданные маршрутизации, времени, размеров, названия вложений, реакции и сигналы звонков. WebRTC обеспечивает защиту транспорта, но не исключает риски конечных устройств. Для P2P-комнат используется общий ключ и подписанные сообщения/состав участников. Сохраняются до 32 комнат и 200 последних текстовых записей в каждой; обычные временные файлы в историю не входят. Записанные медиа используют ограниченное зашифрованное хранилище владельца.
 
 Для активного подключения **владелец сообщества должен быть онлайн**, но ему не обязательно входить в голосовой канал. Активна одна комната; переключение с работающим голосом или демонстрацией требует подтверждения. Удаление комнаты у офлайн-участника применяется после получения проверенного уведомления. P2P-связь зависит от сети, встроенный TURN для сообществ отсутствует; видео с камеры в сообществах и серверные групповые сообщения пока не поддерживаются.
 
+**Важно:** VPN, фильтрация UDP, ограничивающий NAT и межсетевые экраны могут препятствовать прямому подключению P2P-сообществ и обмену медиа. Соединение через STUN зависит от сети и не гарантируется.
+
 Подробнее: [модель безопасности](docs/SECURITY_MODEL.md), [устройство P2P-сообществ](docs/persistent-p2p-communities.md), [самостоятельное развёртывание](docs/SELF_HOST.md), [разработка](docs/DEVELOPMENT.md) и [история версий](CHANGELOG.md).
 
-### Поддержка проекта / Support the project
+### Поддержка проекта
 
-OpenCord бесплатен и распространяется по лицензии MIT. Финансовая поддержка добровольна и не влияет на доступ к функциям. OpenCord is free and open source; voluntary support helps cover infrastructure and maintenance.
+OpenCord бесплатный и распространяется по лицензии MIT. Финансовая поддержка добровольна, не влияет на доступ к функциям и помогает оплачивать инфраструктуру и разработку.
 
-<p align="center">
-  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-293447?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
-  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-293447?style=for-the-badge"></a>
-  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-293447?style=for-the-badge"></a>
-  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-293447?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
-</p>
+[Boosty](https://boosty.to/opencord) · [DonationAlerts](https://www.donationalerts.com/r/opencord) · [ЮMoney](https://yoomoney.ru/to/4100119721392632) · [Адреса криптовалют](docs/FUNDING.md#cryptocurrency).
 
-All funding methods: [docs/FUNDING.md](docs/FUNDING.md). Об ошибках и предложениях сообщайте через [Issues](https://github.com/akimxree/OpenCord-Android/issues); об уязвимостях — приватно по [SECURITY.md](SECURITY.md).
+Все способы поддержки: [финансирование проекта](docs/FUNDING.md). Об ошибках и предложениях сообщайте через [Issues](https://github.com/akimxree/OpenCord-Android/issues); об уязвимостях — приватно по [политике безопасности](SECURITY.md).

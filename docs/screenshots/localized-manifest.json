@@ -1,0 +1,84 @@
+{
+  "platform": "Android",
+  "sourceCommit": "6d48df8db7e163bd976cafb9d53622236dba976d",
+  "syntheticFixture": true,
+  "generatedAt": "2027-01-01T12:38:59.857Z",
+  "outputs": {
+    "en": [
+      {
+        "file": "android-chats.png",
+        "sha256": "ba5e1beb9d868ceaf76431c58135c4f388c4616be757d6024ba041fa38c077f0"
+      },
+      {
+        "file": "android-chat.png",
+        "sha256": "7658f18f82edb569fb49360ebb8f8444c0767af9d4e9eb7bb9f50cbf1749ee43"
+      },
+      {
+        "file": "showcase.png",
+        "sha256": "7658f18f82edb569fb49360ebb8f8444c0767af9d4e9eb7bb9f50cbf1749ee43"
+      },
+      {
+        "file": "android-friends.png",
+        "sha256": "35dbac432a2680336775c81e13cb5df0cdb86c1e79877745d1222676196412df"
+      },
+      {
+        "file": "android-settings.png",
+        "sha256": "3381f0bdf399df9c1857a914513c5f686ecc7d7b31d821425ae352201350f849"
+      },
+      {
+        "file": "android-community.png",
+        "sha256": "5ca469a5fe35d69325f8bf43721b5d247e6280a8343085831c63bb6170fdaad8"
+      },
+      {
+        "file": "android-attachments.png",
+        "sha256": "c655cccae8d8cc07e15835f3297732173b09c266eba6374710d0a6e10099ac1a"
+      },
+      {
+        "file": "android-call.png",
+        "sha256": "7e3a13d349d8e5b441cb08d2b5beb4a76838b08ed9e8d1192101f237e63bdd50"
+      },
+      {
+        "file": "android-video-message.png",
+        "sha256": "2c1b9f55920913f2d620bad5b195d29ddd05c0ec211965fd5c95f5aeb381bc02"
+      }
+    ],
+    "ru": [
+      {
+        "file": "android-chats.png",
+        "sha256": "974cd46be1e2b1b5b825b504554225ee235fac87c94ac40c8411e9d97c9eb705"
+      },
+      {
+        "file": "android-chat.png",
+        "sha256": "bfaadd3f228350ecab214b29042f9d646b9dd85397292f120bb39342997ba0c0"
+      },
+      {
+        "file": "showcase.png",
+        "sha256": "bfaadd3f228350ecab214b29042f9d646b9dd85397292f120bb39342997ba0c0"
+      },
+      {
+        "file": "android-friends.png",
+        "sha256": "9cac11da46f88f5d97bad45f49e268a9c9bd5eaa8d5a204541111f70b3d3accd"
+      },
+      {
+        "file": "android-settings.png",
+        "sha256": "fc7b45135b85dd47c02c0ee1aebe687e0e02f6cb3c24f5015480ebc39c837245"
+      },
+      {
+        "file": "android-community.png",
+        "sha256": "048cf97954552f4c44a19d8206590c1139526119295467f12894c90f32c0a6dc"
+      },
+      {
+        "file": "android-attachments.png",
+        "sha256": "407180179556a9756c1cd16b89893c89025227d9c41031f89caab3727cfff2be"
+      },
+      {
+        "file": "android-call.png",
+        "sha256": "f66592bb7e1bc7fd45dcbef8818b934ed0c07c32b24d611d23b2daeefb4a0aee"
+      },
+      {
+        "file": "android-video-message.png",
+        "sha256": "8eceb356200c0a1b22fd17ec7f2a0e00ae9acf2d0ceea73413f647ad96a8bb9e"
+      }
+    ]
+  }
+}

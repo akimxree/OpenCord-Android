@@ -1,5 +1,6 @@
 name: Validate Android client
 on:
+  workflow_dispatch:
   push:
     branches: [test, stable, 'stem/opencord-0.5.0-*', 'stem/opencord-0.5.1-*', 'stem/opencord-0.5.2-*', 'stem/opencord-0.5.3-*', 'stem/opencord-0.5.4-*', 'stem/opencord-0.6.0-*', 'stem/opencord-0.6.1-*', 'stem/integrated-android061']
   pull_request:
@@ -34,9 +35,9 @@ jobs:
       - run: npm run test:ui:053
       - run: npm run test:ui:054
       - run: npm run test:ui:060
-      - run: npm run test:ui:061
         env:
           OPENCORD_060_SCREENSHOTS: ${{ runner.temp }}/opencord-redesign-060
+      - run: npm run test:ui:061
       - name: Stop Vite dev server
         if: always()
         shell: pwsh

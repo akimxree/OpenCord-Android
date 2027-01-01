@@ -4,6 +4,7 @@ pub mod root;
 pub mod messages;
 pub mod ws;
 pub mod attachments;
+pub mod attachment_forward;
 
 pub mod calls;
 
@@ -22,3 +23,7 @@ pub mod guilds;
 pub mod selfhost;
 
 pub mod conversation_preferences;
+
+pub mod message_lifecycle;
+
+pub mod protected_prekeys;

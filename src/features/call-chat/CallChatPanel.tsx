@@ -108,7 +108,7 @@ export function CallChatPanel({
                   const isAudio = attachment.mimeType.startsWith('audio/');
                   const AttachmentIcon = isImage ? FileImage : isVideo ? Film : isAudio ? Mic : File;
                   const preview = attachmentPreviews[attachment.id];
-                  return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
+                  return <div className={`attachment-card${(preview || isDeferredRecordedVideo(attachment)) ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                     {preview && isImage
                       ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title={t('chat.openImage')}><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
                       : preview && isVideo

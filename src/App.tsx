@@ -2968,7 +2968,7 @@ export default function App() {
               const isAudio = attachment.mimeType.startsWith('audio/');
               const AttachmentIcon = isImage ? FileImage : isVideo ? Film : isAudio ? Mic : File;
               const preview = attachmentPreviews[attachment.id];
-              return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
+              return <div className={`attachment-card${(preview || isDeferredRecordedVideo(attachment)) ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                 {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
                   <img src={preview} alt={attachment.originalFilename} loading="lazy" />
                 </button> : preview && isVideo ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : isDeferredRecordedVideo(attachment) ? <DeferredRecordedVideo attachment={attachment} accountId={authUser.id} playback={bindPlayback(attachment)}/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}

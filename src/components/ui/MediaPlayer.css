@@ -31,3 +31,6 @@
 .oc-media-player__timeline input:disabled{opacity:.45;cursor:not-allowed;}
 .oc-media-player__timeline input::-moz-range-track{height:4px;border:1px solid var(--color-text-subtle);border-radius:999px;background:#282c35;}
 .oc-media-player__timeline input::-moz-range-thumb{width:13px;height:13px;border:1px solid var(--color-primary-hover);border-radius:50%;background:var(--color-primary);}
+.recorded-video-deferred { grid-column:1/-1; min-width:0; display:grid; gap:4px; }
+.recorded-video-deferred .oc-btn { min-height:44px; width:100%; min-width:0; justify-content:center; }
+.recorded-video-deferred small { overflow-wrap:anywhere; }

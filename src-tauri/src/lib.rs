@@ -4210,6 +4210,13 @@ async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: 
     let identity = device_identity(&app).await?;
     let encrypted = encrypt_outgoing_text(&app, &conversation_id, &api_base, &token, &identity, content).await?;
     ensure_session_current(&token,&api_base)?;
+    // Persist outgoing ratchet keys before a confirmed or ambiguous send can leave this process.
+    {
+        let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+        ensure_session_current(&token,&api_base)?;
+        flush_e2ee_sessions(&app).await?;
+        ensure_session_current(&token,&api_base)?;
+    }
     let response = http_client()
         .post(format!("{api_base}/messages"))
         .bearer_auth(&token)

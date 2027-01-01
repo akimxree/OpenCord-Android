@@ -1,8 +1,8 @@
 {
   "platform": "Android",
-  "sourceCommit": "6d48df8db7e163bd976cafb9d53622236dba976d",
+  "sourceCommit": "2d288fd6eaeaa3b08f37b04ff60bccc1a6600acf",
   "syntheticFixture": true,
-  "generatedAt": "2027-01-01T12:38:59.857Z",
+  "generatedAt": "2027-01-01T12:58:44.184Z",
   "outputs": {
     "en": [
       {
@@ -27,7 +27,7 @@
       },
       {
         "file": "android-community.png",
-        "sha256": "5ca469a5fe35d69325f8bf43721b5d247e6280a8343085831c63bb6170fdaad8"
+        "sha256": "50ee82398ec88eddcd7cafa5dd076eda4b11881360e5e355aa1a9256ddf150fd"
       },
       {
         "file": "android-attachments.png",
@@ -65,7 +65,7 @@
       },
       {
         "file": "android-community.png",
-        "sha256": "048cf97954552f4c44a19d8206590c1139526119295467f12894c90f32c0a6dc"
+        "sha256": "56d09fba0a2e8707119ab4b2f8d3faaf44a85cf3011772026a9368220021c480"
       },
       {
         "file": "android-attachments.png",

@@ -6,6 +6,7 @@ import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
 import { ANDROID_AUDIO_OWNER_EVENT, isAndroidDirectAudioActive, readAndroidAudioRouteState, type AndroidAudioRoute } from '../call-chat/androidAudio';
 import { getLocale, useLocale } from '../../localization';
+import { preserveAndroidComposerFocus } from '../../lib/composerFocus';
 import { loadRooms, saveRooms } from './communityStore';
 import { validReceipt, makeControl, makeDeletionControl, verifyDeletionControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
 import './p2p.css';
@@ -113,6 +114,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const sessionRef = useRef<P2PSession | null>(null);
   const mediaRef = useRef<P2PMedia | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
+  const composeInputRef = useRef<HTMLInputElement>(null);
 
   const accountId = account.id ?? '';
   const [rooms, setRooms] = useState<SavedCommunity[]>([]);
@@ -631,9 +633,9 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           ))}
         </div>
       </div>
-      <form className="p2p-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+      <form className="p2p-compose" onPointerDownCapture={event=>{if((event.target as Element).closest('button[type=submit]'))preserveAndroidComposerFocus(event,composeInputRef.current);}} onMouseDownCapture={event=>{if((event.target as Element).closest('button[type=submit]'))preserveAndroidComposerFocus(event,composeInputRef.current);}} onSubmit={(event) => { event.preventDefault(); void send(); }}>
         <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
-        <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} />
+        <input ref={composeInputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} />
         <button type="submit" disabled={!draft.trim() || !canChat || !connected}>{tr("Отправить","Send")}</button>
       </form>
     </section>

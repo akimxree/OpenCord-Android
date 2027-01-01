@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { formatLastSeen } from './lib/formatLastSeen';
 import { playSurfaceEntrance } from './lib/surfaceEntrance';
+import { preserveAndroidComposerFocus, dismissFocusedAndroidComposer } from './lib/composerFocus';
 import { DevBadge, rolesForUsername } from './components/ui/DevBadge';
 
 declare global { interface Window { OpenCordPush?: { getToken: () => string; requestNotificationPermission?: () => void; getDeviceLabel?: () => string; clearConversationNotifications?: (conversationId: string) => void; getPendingConversationId?: () => string; clearPendingConversationId?: () => void } } }
@@ -2176,7 +2177,9 @@ export default function App() {
       setReplyTarget(null);
       pendingSendRef.current = null;
       playSound('messageOutgoing');
-      requestAnimationFrame(() => { inputRef.current?.focus(); });
+      // Android send controls keep the already focused textarea throughout the
+      // request. Never reopen the IME after an ACK if the user closed it.
+      if (!isAndroidRuntime) requestAnimationFrame(() => { if (conversationIdRef.current === conversationId) inputRef.current?.focus(); });
     } catch (error) {
       if (!sessionIsCurrent(epoch,owner)) return;
       if (isOfflineError(error)) {
@@ -2305,13 +2308,17 @@ export default function App() {
       setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions } : item));
     } catch (error) { announce(t('toast.reactionFailed', { error: String(error) })); }
   };
-  const beginReply = (message: Message) => { setReplyTarget(message); setMessageMenu(null); requestAnimationFrame(() => inputRef.current?.focus()); };
+  const beginReply = (message: Message) => {
+    setReplyTarget(message); setMessageMenu(null);
+    const input=inputRef.current, target=conversationIdRef.current;
+    requestAnimationFrame(() => { if (input && inputRef.current===input && conversationIdRef.current===target && document.activeElement!==input) input.focus({preventScroll:true}); });
+  };
   const messagePreview = (message: Message) => e2eeDisplayText(messagePreviewText(message));
   const clearClipboardImage = () => { if (!sendingClipboardImage) setClipboardImage(null); };
   const insertEmoji = (emoji: string) => {
     setDraft((current) => current + emoji);
     setEmojiPickerOpen(false);
-    requestAnimationFrame(() => inputRef.current?.focus());
+    if (!isAndroidRuntime) requestAnimationFrame(() => inputRef.current?.focus());
   };
   const handleClipboardPaste = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(event.clipboardData?.items ?? []);
@@ -2429,6 +2436,7 @@ export default function App() {
 
   const uploadAttachment = async () => {
     if (!conversationId || uploading) return;
+    const chooserComposer=inputRef.current;
     setUploading(true);
     setUploadProgress(0);
     let unlistenProgress: (() => void) | undefined;
@@ -2436,6 +2444,10 @@ export default function App() {
       unlistenProgress = await listen<number>('attachment-upload-progress', (event) => setUploadProgress(event.payload));
       let result: AttachmentUploadResult | null;
       if (isAndroidRuntime) {
+        // The native chooser is intentionally a separate surface; do not
+        // reopen the keyboard on return/cancel or after upload.
+        if (conversationIdRef.current !== conversationId) return;
+        dismissFocusedAndroidComposer(chooserComposer);
         const file = await pickAndroidAttachment();
         if (!file) return;
         result = await uploadAndroidAttachment(file, conversationId, setUploadProgress);
@@ -2478,7 +2490,7 @@ export default function App() {
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape') { setEmojiPickerOpen(false); return; }
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(); }
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
   };
   const peerName = peer?.displayName || peer?.username || t('peer.connecting');
   const peerStatus = peer?.status === 'dnd' ? 'do-not-disturb' : peer?.status === 'playing' ? 'playing' : peer?.status === 'online' ? 'online' : 'offline';
@@ -2549,7 +2561,16 @@ export default function App() {
       <button type="button" className="oc-btn oc-btn--danger" onClick={()=>void voiceCall.end()}>{t('call.end')}</button>
     </div>
   </aside>;
-  const renderChatComposer = () => <div className="composer-zone">
+  const keepComposerFocus = {
+    onPointerDownCapture: (event: ReactPointerEvent<HTMLDivElement>) => { if ((event.target as Element).closest('button')) preserveAndroidComposerFocus(event,inputRef.current); },
+    onMouseDownCapture: (event: MouseEvent<HTMLDivElement>) => { if ((event.target as Element).closest('button')) preserveAndroidComposerFocus(event,inputRef.current); },
+  };
+  const startRecording = (kind: RecordingKind) => {
+    if (!conversationId) return;
+    dismissFocusedAndroidComposer(inputRef.current); setMediaPickerOpen(false); setEmojiPickerOpen(false);
+    setRecordingTarget({kind,id:conversationId});
+  };
+  const renderChatComposer = () => <div className="composer-zone" {...keepComposerFocus}>
     {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
     {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
       <img src={clipboardImage.previewUrl} alt={t('composer.clipboardAlt')} />
@@ -2561,7 +2582,7 @@ export default function App() {
     </div>}
     <div className="composer-shell">
       <div className="composer-tools">
-        {conversationId && !draft.trim() && !clipboardImage && !activeCall && (isAndroidRuntime ? <span className="composer-media-wrap"><button type="button" className="composer-tool composer-media-toggle" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')} aria-expanded={mediaPickerOpen} disabled={uploading} onClick={() => {setEmojiPickerOpen(false);setMediaPickerOpen(open=>!open);}}><Mic size={19}/></button>{mediaPickerOpen && <div className="composer-media-picker" role="dialog" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')}><button type="button" className="composer-media-choice" onClick={() => {setMediaPickerOpen(false);setRecordingTarget({kind:'voice',id:conversationId});}}><Mic size={18}/>{t('chat.voiceMessage')}</button><button type="button" className="composer-media-choice" onClick={() => {setMediaPickerOpen(false);setRecordingTarget({kind:'video',id:conversationId});}}><Video size={18}/>{t('chat.videoMessage')}</button></div>}</span> : <><button type="button" className="composer-tool" aria-label={t('chat.voiceMessage')} title={t('chat.voiceMessage')} disabled={uploading} onClick={() => setRecordingTarget({kind:'voice', id:conversationId})}><Mic size={17}/></button><button type="button" className="composer-tool" aria-label={t('chat.videoMessage')} title={t('chat.videoMessage')} disabled={uploading} onClick={() => setRecordingTarget({kind:'video', id:conversationId})}><Video size={17}/></button></>)}
+        {conversationId && !draft.trim() && !clipboardImage && !activeCall && (isAndroidRuntime ? <span className="composer-media-wrap"><button type="button" className="composer-tool composer-media-toggle" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')} aria-expanded={mediaPickerOpen} disabled={uploading} onClick={() => {setEmojiPickerOpen(false);setMediaPickerOpen(open=>!open);}}><Mic size={19}/></button>{mediaPickerOpen && <div className="composer-media-picker" role="dialog" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')}><button type="button" className="composer-media-choice" onClick={() => startRecording('voice')}><Mic size={18}/>{t('chat.voiceMessage')}</button><button type="button" className="composer-media-choice" onClick={() => startRecording('video')}><Video size={18}/>{t('chat.videoMessage')}</button></div>}</span> : <><button type="button" className="composer-tool" aria-label={t('chat.voiceMessage')} title={t('chat.voiceMessage')} disabled={uploading} onClick={() => startRecording('voice')}><Mic size={17}/></button><button type="button" className="composer-tool" aria-label={t('chat.videoMessage')} title={t('chat.videoMessage')} disabled={uploading} onClick={() => startRecording('video')}><Video size={17}/></button></>)}
         <button type="button" className="composer-tool" aria-label={t('composer.attach')} title={t('composer.attach')} onClick={() => void uploadAttachment()} disabled={!conversationId || uploading || sendingClipboardImage}>{uploading ? <LoaderCircle size={17} className="attachment-spinner" /> : <Paperclip size={17} />}</button>
         <span className="composer-emoji-wrap">
           <button type="button" className="composer-tool" aria-label={t('composer.chooseEmoji')} title={t('composer.emojiTitle')} aria-expanded={emojiPickerOpen} onClick={() => {setMediaPickerOpen(false);setEmojiPickerOpen((open) => !open);}}><Smile size={17} /></button>

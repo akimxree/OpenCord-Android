@@ -201,14 +201,14 @@ try {
   const a = await contextA.newPage();
   const b = await contextB.newPage();
   const errors = [];
-  const relayed = [];
+  const relayed = [];let heldInitialOffer=null;let holdInitialOffer=true;
   for (const page of [a, b]) {
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   }
   await a.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
-    if (message.targetUserId === boris.id) await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+    if (message.targetUserId === boris.id) {if(holdInitialOffer&&message.signalType==='offer'){heldInitialOffer=message;return;}await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);}
   });
   await b.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
@@ -237,6 +237,7 @@ try {
   });
   check('incoming call reaches the peer', true);
   await b.locator('.call-control--incoming-accept').click();
+  const until=Date.now()+15000;while(!heldInitialOffer&&Date.now()<until)await new Promise(r=>setTimeout(r,50));assert.ok(heldInitialOffer,'initial offer held');await a.waitForFunction(()=>document.querySelector('.call-live-indicator')?.textContent?.trim().startsWith('СОЕДИНЯЕМ'));check('Android connecting has one outer status and no duplicate inner badge',await a.locator('.call-live-indicator').count()===1&&await a.locator('.video-call-scene-status').count()===0);holdInitialOffer=false;await b.evaluate((payload)=>window.__emit('call-event',{event:'call.signal',...payload}),heldInitialOffer);
   const connectionDiagnostics = async () => ({
     relayed: relayed.filter((item) => ['invite', 'accept', 'offer', 'answer', 'ice', 'end'].includes(item.signalType)).map((item) => ({ type: item.signalType, from: item.fromUserId, to: item.targetUserId, callId: item.callId })),
     a: await a.evaluate(() => ({
@@ -259,7 +260,7 @@ try {
   });
   await waitConnected(a, 'a');
   await waitConnected(b, 'b');
-  check('WebRTC call connects on both peers', true);
+  check('WebRTC call connects on both peers', true);check('Android connected retains distinct scene status',await a.locator('.video-call-scene-status').count()===1);
   await a.locator('.call-control--chat').tap();
   await a.locator('.call-chat-panel').waitFor();
   const composer = await a.locator('.call-chat-panel .composer-zone').boundingBox();

@@ -806,7 +806,7 @@ export function P2PView({ visible=true, directMediaActive=false, playbackPrefere
     catch{release();if(oneLease.current===release)oneLease.current=null;if(valid()){setOneOpen(null);setRecordedNotice(tr('Не удалось открыть запись. Просмотр мог быть использован.','Could not open the recording. The view may have been consumed.'));}}
     finally{if(mediaUiEpoch.current===epoch){oneAttempt.current=null;setOneBusy(false);}}
   };
-  const roomRecordings=useMemo(()=>recordedEntries.filter(entry=>entry.roomId===activeRoomId&&entry.expiresAt>recordedClock).sort((a,b)=>a.ts-b.ts||a.id.localeCompare(b.id)),[recordedEntries,activeRoomId,recordedClock]);
+  const roomRecordings=useMemo(()=>recordedEntries.filter(entry=>entry.roomId===activeRoomId&&entry.expiresAt>recordedClock&&(!entry.viewOnce||!consumedRecordings.has(entry.id))).sort((a,b)=>a.ts-b.ts||a.id.localeCompare(b.id)),[recordedEntries,activeRoomId,recordedClock,consumedRecordings]);
   const playbackTracks=useMemo(()=>roomRecordings.filter(entry=>!entry.viewOnce&&entry.kind!=="photo").map(entry=>({id:entry.id,kind:entry.kind==="audio"?"audio" as const:"video" as const})),[roomRecordings]);
   const mediaPlaybackScope=visible&&connected&&activeRoomId&&recordingSupported&&!oneOpen&&!oneViewer&&!recordingTarget&&!onePhoto&&!recordedForwardDraft&&!recordedForwardStatus?JSON.stringify([accountId,activeRoomId,sessionEpoch.current]):null;
   const bindRecording=useSequentialPlayback(mediaPlaybackScope,playbackTracks,playbackPreferences);

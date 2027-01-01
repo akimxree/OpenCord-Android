@@ -38,6 +38,7 @@ function mockTauri(data) {
         case 'messages_direct': return args && args.userId ? data.directByUser[args.userId] : data.directByUser.__default;
         case 'messages_history': return data.history || [];
         case 'conversations_list': return data.conversations;
+        case 'conversation_preferences_get':return {pinned:false,clearedAt:null,pinnedMessageIds:data.pinnedMessageIds??[]};
         case 'friends_overview': return { friends: data.friends, incoming: [], outgoing: [], blocked: [] };
         case 'presence_list': return [];
         case 'local_outbox_load': return [];
@@ -77,21 +78,25 @@ const iso = (minutesAgo) => new Date(now - minutesAgo * 60000).toISOString();
 const sam = { id: 'u-sam', username: 'sam', displayName: 'Sam', status: 'online' };
 const data = {
   self: { id: 'u-self', username: 'me', displayName: 'Я', status: 'online' },
-  friends: [sam],
+  friends: [sam],pinnedMessageIds:["m-quoted-source"],
   conversations: [
-    { conversationId: 'c-sam', peer: sam, lastMessage: { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) }, updatedAt: iso(2) },
+    { conversationId: 'c-sam', peer: sam, lastMessage: { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) }, updatedAt: iso(2),pinnedMessageIds:['m-quoted-source'] },
   ],
   directByUser: {
     __default: { conversationId: 'c-sam', peer: sam, messages: [
       { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) },
       { id: 'm-placeholder', senderId: 'u-self', content: PLACEHOLDER, createdAt: iso(3) },
+      {id:'m-quoted-source',senderId:'u-sam',content:'Private reply source body',createdAt:iso(6)},
+      {id:'m-quote',senderId:'u-self',content:'Reply survives',createdAt:iso(5),replyToMessageId:'m-quoted-source',replyToAuthor:'Sam',replyToContent:'Private reply source body'},
       { id: 'm-attach', senderId: 'u-sam', content: '📎 photo.png', createdAt: iso(4) },
     ] },
   },
   history: [
     { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) },
     { id: 'm-placeholder', senderId: 'u-self', content: 'Секретный текст', createdAt: iso(3) },
-    { id: 'm-attach', senderId: 'u-sam', content: '📎 photo.png', createdAt: iso(4) },
+    {id:'m-quoted-source',senderId:'u-sam',content:'Private reply source body',createdAt:iso(6)},
+      {id:'m-quote',senderId:'u-self',content:'Reply survives',createdAt:iso(5),replyToMessageId:'m-quoted-source',replyToAuthor:'Sam',replyToContent:'Private reply source body'},
+      { id: 'm-attach', senderId: 'u-sam', content: '📎 photo.png', createdAt: iso(4) },
   ],
   attachmentsByMessage: {
     'm-attach': [{ id: 'a-photo', messageId: 'm-attach', filename: 'photo.png', mimeType: 'image/png', sizeBytes: 1234 }],
@@ -146,12 +151,15 @@ try {
   check('older message edit does not displace latest inbox preview',(await page.locator('.conversation-card').first().innerText()).includes(missing.content));
   const terminal={id:'m-terminal',senderId:'u-sam',content:'stale terminal body must be hidden',replyToContent:'stale reply body',replyToMessageId:'m-edit',replyToAuthor:'Former author',createdAt:iso(.4),deletedAt:iso(.2)};
   const attachBefore=await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length);
-  await emit('message.deleted',terminal);await page.locator('#message-m-terminal').waitFor();await emit('message.created',{...terminal,content:'stale created after deletion',deletedAt:null});await emit('message.updated',{...terminal,content:'stale update after deletion',deletedAt:null,editedAt:iso(.1)});await page.waitForTimeout(100);
-  check('missing terminal event creates only sanitized tombstone and cannot resurrect',await page.locator('#message-m-terminal').count()===1&&await page.locator('#message-m-terminal .stream-bubble--deleted').count()===1&&!(await page.locator('#message-m-terminal').innerText()).includes('stale')&&await page.locator('#message-m-terminal .message-reply-preview').count()===0&&await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length)===attachBefore);
+  await emit('message.deleted',terminal);await page.waitForFunction(()=>window.__mockCalls.some(c=>c.cmd==='local_history_save'&&c.args.cache?.messages?.some(m=>m.id==='m-terminal'&&m.deletedAt&&m.replyToContent===null&&!m.content.includes('stale'))));await emit('message.created',{...terminal,content:'stale created after deletion',deletedAt:null});await emit('message.updated',{...terminal,content:'stale update after deletion',deletedAt:null,editedAt:iso(.1)});await page.waitForTimeout(100);
+  check('missing terminal remains internal tombstone, never renders or resurrects',await page.locator('#message-m-terminal').count()===0&&!(await page.locator('.message-stream').innerText()).includes('stale terminal body')&&await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length)===attachBefore);
   await emit('message.updated',{id:'m-foreign',senderId:'u-sam',content:'Foreign conversation secret',createdAt:iso(.1),editedAt:iso(.05)},'foreign-conversation');await page.waitForTimeout(100);
   check('other conversation update never inserts into active timeline',await page.locator('#message-m-foreign').count()===0);
   await emit('message.updated',{id:'m-protected-missing',senderId:'u-sam',content:'protected body must never render',createdAt:iso(.01),editedAt:iso(.005),messageLifecycle:{kind:'view_once',mediaKind:'photo',expiresAt:null,consumedAt:null}});await page.locator('#message-m-protected-missing').waitFor();await page.waitForTimeout(650);
   check('protected update remains sentinel in UI and ordinary local history',!(await page.locator('#message-m-protected-missing').innerText()).includes('protected body must never render')&&await page.evaluate(()=>!window.__mockCalls.filter(c=>c.cmd==='local_history_save').some(c=>JSON.stringify(c.args).includes('protected body must never render'))));
+  await page.locator('.pinned-message-strip').getByText('Private reply source body').waitFor();await page.locator('#message-m-quoted-source .stream-bubble').click({button:'right'});await page.locator('.message-context-menu [role=menuitem]').filter({has:page.locator('svg.lucide-reply')}).click();await page.locator('.composer-reply-banner').getByText('Private reply source body').waitFor();
+  await emit('message.deleted',{id:'m-quoted-source',senderId:'u-sam',content:'Private reply source body',createdAt:iso(6),deletedAt:iso(.005)});await page.locator('#message-m-quoted-source').waitFor({state:'detached'});await page.locator('.composer-reply-banner').waitFor({state:'detached'});await page.waitForTimeout(600);
+  check('deleted source disappears; pin/reply/composer never expose old quoted body',await page.locator('.pinned-message-strip').getByText('Private reply source body').count()===0&&!(await page.locator('#message-m-quote .message-reply-preview').innerText()).includes('Private reply source body')&&await page.locator('.composer-zone textarea').inputValue()==='Draft must stay'&&await page.evaluate(()=>{const saves=window.__mockCalls.filter(c=>c.cmd==='local_history_save'&&c.args.cache?.messages?.some(m=>m.id==='m-quoted-source'&&m.deletedAt));return saves.length>0&&saves.at(-1).args.cache.messages.find(m=>m.id==='m-quote')?.replyToContent===null}));
   // 4. The attachment metadata edit ("📎 name" via message.updated) must make
   //    the frontend fetch the attachment list (and its key/image preview).
   const before = await page.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'attachments_list').length);
@@ -162,13 +170,22 @@ try {
 
   check('no page errors', pageErrors.length === 0, JSON.stringify(pageErrors));
 
+  // Re-run the terminal/pin/reply UX through the actual Android phone shell.
+  const mobileTerminal=await browser.newPage({viewport:{width:363,height:792},deviceScaleFactor:3.5,isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+  await mobileTerminal.addInitScript(()=>{localStorage.setItem('opencord.locale','en');localStorage.setItem('opencord.notifyPromptDismissed','1');});
+  await mobileTerminal.addInitScript(mockTauri,data);await mobileTerminal.goto(PAGE_URL+'?platform=android');await mobileTerminal.locator('.conversation-card').first().tap();await mobileTerminal.locator('.pinned-message-strip').getByText('Private reply source body').waitFor();
+  await mobileTerminal.locator('#message-m-quoted-source .stream-bubble').click({button:'right'});await mobileTerminal.getByRole('menuitem',{name:'Reply',exact:true}).tap();await mobileTerminal.locator('.composer-reply-banner').getByText('Private reply source body').waitFor();await mobileTerminal.locator('.composer-zone textarea').fill('Keep mobile draft');
+  await mobileTerminal.evaluate(message=>window.__emit('message-created',{event:'message.deleted',conversationId:'c-sam',message,notify:false}),{id:'m-quoted-source',senderId:'u-sam',content:'Private reply source body',createdAt:iso(6),deletedAt:iso(.004)});
+  await mobileTerminal.locator('#message-m-quoted-source').waitFor({state:'detached'});await mobileTerminal.locator('.composer-reply-banner').waitFor({state:'detached'});
+  check('physical-size Android terminal row and pin disappear without old reply text',await mobileTerminal.locator('.pinned-message-strip').getByText('Private reply source body').count()===0&&!(await mobileTerminal.locator('#message-m-quote .message-reply-preview').innerText()).includes('Private reply source body')&&await mobileTerminal.locator('#message-m-quote .message-reply-preview').getByText('Original message unavailable',{exact:false}).count()===1&&await mobileTerminal.locator('.composer-zone textarea').inputValue()==='Keep mobile draft');
+  await mobileTerminal.close();
   // Android physical-size viewport: legacy authenticated captions can survive
   // without a typed receipt; translate presentation only, never grant actions.
   const captions=['[Community invitation]','[Community connection request]','[Community connection response]','[Community deletion notice]','[Community control message]','[Community control unavailable]'];
   const localizedRu=['Приглашение в сообщество','Запрос подключения к сообществу','Ответ подключения к сообществу','Уведомление об удалении сообщества','Служебное сообщение сообщества','Служебные данные сообщества недоступны'];
   const ordinary='A note about [Community connection request]';
   const legacyRows=[...captions,ordinary].map((content,index)=>({id:`legacy-${index}`,senderId:'u-sam',content,createdAt:iso(index===2?0:8-index)})).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
-  const legacyData={...data,conversations:[{conversationId:'c-sam',peer:sam,lastMessage:legacyRows.find(m=>m.id==='legacy-2'),updatedAt:legacyRows.find(m=>m.id==='legacy-2').createdAt}],directByUser:{__default:{conversationId:'c-sam',peer:sam,messages:legacyRows},'u-sam':{conversationId:'c-sam',peer:sam,messages:legacyRows}},history:legacyRows};
+  const legacyData={...data,pinnedMessageIds:[],conversations:[{conversationId:'c-sam',peer:sam,lastMessage:legacyRows.find(m=>m.id==='legacy-2'),updatedAt:legacyRows.find(m=>m.id==='legacy-2').createdAt}],directByUser:{__default:{conversationId:'c-sam',peer:sam,messages:legacyRows},'u-sam':{conversationId:'c-sam',peer:sam,messages:legacyRows}},history:legacyRows};
   const mobile=await browser.newPage({viewport:{width:363,height:792},deviceScaleFactor:3.5,isMobile:true,hasTouch:true,reducedMotion:'reduce'});
   await mobile.addInitScript(()=>{localStorage.setItem('opencord.locale','ru');localStorage.setItem('opencord.notifyPromptDismissed','1');});
   await mobile.addInitScript(mockTauri,legacyData);await mobile.goto(PAGE_URL+'?platform=android');await mobile.locator('.conversation-card').first().waitFor();

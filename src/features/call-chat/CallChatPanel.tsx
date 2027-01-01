@@ -16,6 +16,7 @@ export interface CallChatPanelProps {
   avatarUrl?: string | null;
   width: number;
   messages: Message[];
+  unavailableReplyIds?:ReadonlySet<string>;
   messagesLoading: boolean;
   messagesError: string;
   currentUserId: string;
@@ -48,7 +49,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  * lives in the parent hook and is never touched when this panel opens/closes.
  */
 export function CallChatPanel({
-  selectedIds,onSelect,canCopy,contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
+  selectedIds,onSelect,canCopy,contactName, avatarUrl, width, messages, unavailableReplyIds, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
   attachmentPreviews, bindPlayback, scrollRef, composer, pinnedBar, pinnedIds, renderMessageContent, onMessageContextMenu, onMessageKeyDown, onMessagePointerDown, onMessagePointerMove, onMessagePointerUp, onMessagePointerCancel, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
@@ -98,7 +99,7 @@ export function CallChatPanel({
             }, {}));
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
-            const replyText = original?.messageLifecycle?"[Protected message]":e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
+            const replyText = message.replyToMessageId&&unavailableReplyIds?.has(message.replyToMessageId)?t('chat.originalUnavailable'):original?.messageLifecycle?"[Protected message]":e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} id={`message-${message.id}`} tabIndex={message.deletedAt||message.messageLifecycle?undefined:0} onKeyDown={event=>onMessageKeyDown?.(event,message)} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               {selectedIds!==null&&selectedIds!==undefined&&canCopy?.(message)&&<SelectionToggle checked={selectedIds.includes(message.id)} onChange={()=>onSelect?.(message)}/>}<span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span>{!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>

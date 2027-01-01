@@ -168,8 +168,7 @@ try{
   check(await a.getByRole('menuitem',{name:menuName}).count()===0,id+' cannot be copied');
   await a.keyboard.press('Escape');
  }
- await hold(a,a.locator('#message-deleted'));
- check(await a.getByRole('menuitem',{name:menuName}).count()===0,'deleted cannot be copied');
+ check(await a.locator('#message-deleted').count()===0&&await a.getByRole('menuitem',{name:menuName}).count()===0,'deleted row hidden and cannot be copied');
  await hold(a,row,{move:true});
  check(await a.locator('.message-context-menu').count()===0,'vertical travel does not open copy menu');
  await hold(a,row);

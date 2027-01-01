@@ -3,6 +3,7 @@ import { ComposerReplyTransition } from './components/ui/ComposerReplyTransition
 import { RemoteSessionGate } from './components/call/remoteSessionGate';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { MessageMutationGate,useVersionedState,type MutationScope } from './features/chat/messageMutation';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { formatLastSeen } from './lib/formatLastSeen';
 import { playSurfaceEntrance } from './lib/surfaceEntrance';
@@ -379,8 +380,8 @@ export default function App() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
   const [draft, setDraft] = useState('');
-  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
-  const [editingDraft, setEditingDraft] = useState('');
+  const [editingMessageId, setEditingMessageId,editMessageRevision] = useVersionedState<string | null>(null);
+  const [editingDraft, setEditingDraft,editDraftRevision] = useVersionedState('');
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
   const [dismissedHoverActionsFor, setDismissedHoverActionsFor] = useState<string | null>(null);
   const [selectedIds,setSelectedIds]=useState<string[]|null>(null);
@@ -392,7 +393,7 @@ export default function App() {
   const [forwardJob,setForwardJob]=useState<{items:ForwardItem[];source:string;valid:()=>boolean}|null>(null);
   const [forwardCommunity,setForwardCommunity]=useState<{roomId:string;label:string;send:(text:string,clientId:string)=>Promise<void>}|null>(null);
   const [messageMenu, setMessageMenu] = useState<{ id: string; x: number; y: number; emojiOpen: boolean } | null>(null);
-  const [deleteConfirmMessageId, setDeleteConfirmMessageId] = useState<string | null>(null);
+  const [deleteConfirmMessageId, setDeleteConfirmMessageId,deleteUiRevision] = useVersionedState<string | null>(null);
   // On narrow windows the details panel is an overlay drawer, so it starts
   // collapsed there and opens via the header toggle instead of covering chat.
   const [infoOpen, setInfoOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1280);
@@ -1827,6 +1828,11 @@ export default function App() {
       if(row.target.kind!=='community'||!row.occurrence||!communityScheduleEndpoint||row.target.roomId!==communityScheduleEndpoint.roomId)throw Error('Community unavailable');
       await communityScheduleEndpoint.send(row.text,row.occurrence.clientId,row.occurrence.dueAt);
     }});
+  const messageMutations=useRef(new MessageMutationGate()).current;
+  const mutationSurface=JSON.stringify([activeView,isAndroidRuntime?androidScreen:'desktop',callChatVisible]);
+  const mutationSurfaceRef=useRef({value:mutationSurface,generation:0});
+  if(mutationSurfaceRef.current.value!==mutationSurface)mutationSurfaceRef.current={value:mutationSurface,generation:mutationSurfaceRef.current.generation+1};
+
   if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrowLoading')}</span><h1>OpenCord<span>.</span></h1><p>{t('auth.checking')}</p><div className="auth-loader" /></div></main>;
   if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><form className="auth-card" aria-busy={authBusy} onSubmit={submitLogin}>
     <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrow')}</span>
@@ -2387,22 +2393,36 @@ export default function App() {
       setSending(false);
     }
   };
+  const mutationScope=():MutationScope|null=>{
+    const owner=authUserIdRef.current,conversation=conversationIdRef.current;
+    if(!owner||!conversation||authBusyRef.current||owner!==authUser?.id||conversation!==conversationId)return null;
+    return {owner,conversation,authEpoch:authSessionEpochRef.current,authOperation:authOperationRef.current,navigation:navigationEpochRef.current,surface:mutationSurfaceRef.current.generation};
+  };
   const saveEdit = async () => {
-    if (!editingMessageId || !editingDraft.trim()) return;
+    const messageId=editingMessageId,content=editingDraft,scope=mutationScope();if(!messageId||!content.trim()||!scope)return;
+    const row=messagesRef.current.find(message=>message.id===messageId);if(!row?.mine||row.deletedAt||row.pending||row.messageLifecycle)return;
+    const editRevision=editMessageRevision.current,draftRevision=editDraftRevision.current;
+    const ticket=messageMutations.begin('edit',messageId,scope);if(!ticket)return;
+    const valid=()=>messageMutations.current(ticket,mutationScope());
     try {
-      const updated = await invoke<ApiMessage>('messages_edit', { messageId: editingMessageId, content: editingDraft, conversationId });
-      setMessages((current) => current.map((item) => item.id === updated.id ? { ...item, messageLifecycle:updated.messageLifecycle,forwarded:updated.forwarded,text:updated.messageLifecycle?"[Protected message]":updated.content, isCommunityControl: Boolean(updated.communityControl), editedAt: updated.editedAt } : item));
-      void reloadCommunityControls(); setEditingMessageId(null); setEditingDraft(''); announce(t('toast.messageEdited'));
-    } catch (error) { announce(String(error)); }
+      const updated=await invoke<ApiMessage>('messages_edit',{messageId,content,conversationId:scope.conversation});
+      if(!valid()||updated.id!==messageId)return;
+      setMessages(current=>current.map(item=>item.id===updated.id?{...item,forwarded:updated.forwarded,messageLifecycle:updated.messageLifecycle,text:updated.messageLifecycle?'[Protected message]':updated.content,isCommunityControl:Boolean(updated.communityControl),editedAt:updated.editedAt}:item));
+      void reloadCommunityControls();if(editMessageRevision.current===editRevision&&editDraftRevision.current===draftRevision){setEditingMessageId(null);setEditingDraft('');}
+      announce(t('toast.messageEdited'));
+    }catch(error){if(valid())announce(String(error));}finally{messageMutations.finish(ticket);}
   };
   const deleteMessage = async (messageId: string) => {
-
-    try {
-      const deleted = await invoke<ApiMessage>('messages_delete', { messageId });
-      setMessages((current) => current.map((item) => item.id === deleted.id ? { ...item, messageLifecycle:deleted.messageLifecycle,forwarded:deleted.forwarded,text:deleted.messageLifecycle?"[Protected message]":deleted.content, deletedAt: deleted.deletedAt } : item));
-      setAttachmentsByMessage((current) => { const next = { ...current }; delete next[messageId]; return next; });
-      void reloadCommunityControls(); setMessageMenu(null); setDeleteConfirmMessageId(null); announce(t('toast.messageDeleted'));
-    } catch (error) { announce(String(error)); }
+    const scope=mutationScope();if(!scope)return;const row=messagesRef.current.find(message=>message.id===messageId);if(!row?.mine||row.deletedAt||row.pending||row.messageLifecycle)return;
+    const deleteRevision=deleteUiRevision.current,startedMenu=messageMenu;
+    const ticket=messageMutations.begin('delete',messageId,scope);if(!ticket)return;const valid=()=>messageMutations.current(ticket,mutationScope());
+    try{
+      const deleted=await invoke<ApiMessage>('messages_delete',{messageId});if(!valid()||deleted.id!==messageId)return;
+      setMessages(current=>current.map(item=>item.id===deleted.id?{...item,forwarded:deleted.forwarded,messageLifecycle:deleted.messageLifecycle,text:deleted.messageLifecycle?'[Protected message]':deleted.content,deletedAt:deleted.deletedAt}:item));
+      setAttachmentsByMessage(current=>{const next={...current};delete next[messageId];return next;});
+      void reloadCommunityControls();setMessageMenu(current=>current===startedMenu?null:current);if(deleteUiRevision.current===deleteRevision)setDeleteConfirmMessageId(null);
+      announce(t('toast.messageDeleted'));
+    }catch(error){if(valid())announce(String(error));}finally{messageMutations.finish(ticket);}
   };
   const openMessageMenuAt = (message: Message, x: number, y: number) => {if(message.messageLifecycle)return;
     if (message.deletedAt) return; messageMenuArmedRef.current = true;

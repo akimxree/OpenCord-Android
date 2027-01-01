@@ -3,6 +3,7 @@ import { Download, Eye, File, FileImage, Film, LockKeyhole, Mic, Paperclip, Refr
 import { invoke } from '@tauri-apps/api/core';
 import { Modal } from '../../components/ui';
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
+import { isDeferredRecordedVideo, loadRecordedVideo } from './recordedVideo';
 import { t, localizeError } from '../../localization';
 import { formatBytes, formatMessageDate, type Attachment } from './types';
 import './attachment-gallery.css';
@@ -23,6 +24,7 @@ export function AttachmentGallery({conversationId,accountId,contactName,initialT
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState('');
   const [preview,setPreview]=useState<{url:string;item:GalleryItem}|null>(null);
+  useEffect(()=>()=>{if(preview?.url.startsWith('blob:'))URL.revokeObjectURL(preview.url);},[preview?.url]);
   const [busy,setBusy]=useState<string|null>(null);
   const [notice,setNotice]=useState('');
   const generation=useRef(0);const mounted=useRef(false);const currentRef=useRef(isCurrent);currentRef.current=isCurrent;
@@ -49,11 +51,12 @@ export function AttachmentGallery({conversationId,accountId,contactName,initialT
   },[conversationId,accountId]);
   const openPreview=async(item:GalleryItem)=>{
     if(!item.available||busyRef.current||!currentRef.current())return;
-    const epoch=generation.current;busyRef.current=true;setBusy(item.attachment.id);setError('');setNotice('');
+    const epoch=generation.current;busyRef.current=true;setBusy(item.attachment.id);setError('');setNotice('');setPreview(null);
     try{
-      const data=await invoke<string>('attachments_preview',{attachmentId:item.attachment.id,mimeType:item.attachment.mimeType,accountId});
-      if(!valid(epoch))return;
-      if(typeof data!=='string'||!data.startsWith('data:'))throw Error(t('gallery.previewError'));
+      const deferred=isDeferredRecordedVideo(item.attachment);
+      const data=deferred?await loadRecordedVideo(item.attachment,accountId):await invoke<string>('attachments_preview',{attachmentId:item.attachment.id,mimeType:item.attachment.mimeType,accountId});
+      if(!valid(epoch)){if(deferred)URL.revokeObjectURL(data);return;}
+      if(typeof data!=='string'||!data.startsWith(deferred?'blob:':'data:'))throw Error(t('gallery.previewError'));
       setPreview({url:data,item});
     }catch(error){if(valid(epoch))setNotice(localizeError(String(error)));}
     finally{if(valid(epoch)){busyRef.current=false;setBusy(null);}}
@@ -93,7 +96,7 @@ export function AttachmentGallery({conversationId,accountId,contactName,initialT
         {filtered.map(item=>{
           const attachment=item.attachment;const kind=mediaKind(attachment.mimeType);
           const Icon=!item.available?LockKeyhole:kind==='image'?FileImage:kind==='video'?Film:kind==='audio'?Mic:File;
-          const previewable=item.available&&kind!=='file'&&attachment.sizeBytes<=20*1024*1024;
+          const previewable=item.available&&kind!=='file'&&(attachment.sizeBytes<=20*1024*1024||isDeferredRecordedVideo(attachment));
           return <div key={attachment.id} className="gallery-row" data-attachment-id={attachment.id}>
             <span className="gallery-row-icon"><Icon size={20}/></span>
             <div className="gallery-row-info"><strong title={item.available?attachment.originalFilename:undefined}>{item.available?attachment.originalFilename:t('gallery.unavailable')}</strong><small>{item.available?formatBytes(attachment.sizeBytes)+' · '+(Number.isFinite(Date.parse(item.messageCreatedAt||attachment.createdAt))?formatMessageDate(item.messageCreatedAt||attachment.createdAt):""):t('gallery.keyUnavailable')}</small></div>

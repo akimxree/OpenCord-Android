@@ -102,6 +102,8 @@ import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { CallChatPanel } from './features/call-chat/CallChatPanel';
 import { AttachmentGallery, type GalleryTab } from './features/chat/AttachmentGallery';
 import { MediaPlayer } from './components/ui/MediaPlayer';
+import { DeferredRecordedVideo } from './features/chat/DeferredRecordedVideo';
+import { isDeferredRecordedVideo } from './features/chat/recordedVideo';
 import { sequenceTracks, usePlaybackPreferences, useSequentialPlayback } from './features/chat/sequentialPlayback';
 import './styles/hotfix-052.css';
 import './styles/hotfix-054-identity.css';
@@ -198,10 +200,11 @@ function pickAndroidImage(maxBytes: number): Promise<{ bytes: number[]; mimeType
   });
 }
 
-async function uploadAndroidAttachment(file: File, conversationId: string, onProgress: (value: number) => void): Promise<AttachmentUploadResult> {
+async function uploadAndroidAttachment(file: File, conversationId: string, onProgress: (value: number) => void, recorded = false, isCurrent = () => true): Promise<AttachmentUploadResult> {
   const maxBytes = 100 * 1024 * 1024 - 64;
   if (!file.size) throw new Error('Пустые файлы нельзя отправлять.');
   if (file.size > maxBytes) throw new Error('Файл превышает ограничение OpenCord в 100 MiB.');
+  if (!isCurrent()) throw new Error(t('chat.recordingUnavailable'));
   const uploadId = await invoke<string>('android_attachment_upload_begin', {
     filename: file.name,
     mimeType: file.type || 'application/octet-stream',
@@ -211,17 +214,19 @@ async function uploadAndroidAttachment(file: File, conversationId: string, onPro
   try {
     const chunkSize = 256 * 1024;
     for (let offset = 0; offset < file.size; offset += chunkSize) {
+      if (!isCurrent()) throw new Error(t('chat.recordingUnavailable'));
       const end = Math.min(offset + chunkSize, file.size);
       const chunk = Array.from(new Uint8Array(await file.slice(offset, end).arrayBuffer()));
       await invoke('android_attachment_upload_chunk', { uploadId, offset, chunk });
       onProgress(Math.floor((end / file.size) * 35));
     }
+    if (!isCurrent()) throw new Error(t('chat.recordingUnavailable'));
     const result = await invoke<AttachmentUploadResult>('android_attachment_upload_finish', {
       uploadId,
       conversationId,
       filename: file.name,
       mimeType: file.type || 'application/octet-stream',
-      expectedSize: file.size,
+      expectedSize: file.size, recorded,
     });
     completed = true;
     return result;
@@ -2366,7 +2371,9 @@ export default function App() {
   };
 
   const applyUploadedAttachment = async (result: AttachmentUploadResult, targetId: string) => {
-    if (conversationIdRef.current !== targetId) { void loadConversationsRef.current(); return; }
+    const uploadOwner=authUserIdRef.current,uploadEpoch=authSessionEpochRef.current;
+    const uploadCurrent=()=>sessionIsCurrent(uploadEpoch,uploadOwner)&&conversationIdRef.current===targetId;
+    if (!uploadCurrent()) { void loadConversationsRef.current(); return; }
     const item = result.message;
     if (!messageIdsRef.current.has(item.id)) {
       messageIdsRef.current.add(item.id);
@@ -2383,7 +2390,7 @@ export default function App() {
     if ((result.attachment.mimeType.startsWith('image/') || result.attachment.mimeType.startsWith('video/') || result.attachment.mimeType.startsWith('audio/')) && result.attachment.sizeBytes <= 20 * 1024 * 1024) {
       try {
         const preview = await invoke<string>('attachments_preview', { attachmentId: result.attachment.id, mimeType: result.attachment.mimeType, accountId:authUserIdRef.current });
-        if (conversationIdRef.current === targetId && messageIdsRef.current.has(item.id)) setAttachmentPreviews((current) => ({ ...current, [result.attachment.id]: preview }));
+        if (uploadCurrent() && messageIdsRef.current.has(item.id)) setAttachmentPreviews((current) => ({ ...current, [result.attachment.id]: preview }));
       } catch {
         // Keep the downloadable attachment card if preview generation is unavailable.
       }
@@ -2487,8 +2494,10 @@ export default function App() {
     if (!targetId || conversationIdRef.current !== targetId || uploading) throw new Error(t('chat.recordingUnavailable'));
     setUploading(true); setUploadProgress(0);
     try {
-      const result = await uploadAndroidAttachment(file, targetId, setUploadProgress);
-      if (conversationIdRef.current === targetId) await applyUploadedAttachment(result, targetId);
+      const owner=authUserIdRef.current, epoch=authSessionEpochRef.current;
+      const valid=()=>sessionIsCurrent(epoch,owner)&&conversationIdRef.current===targetId;
+      const result = await uploadAndroidAttachment(file, targetId, setUploadProgress, true, valid);
+      if (valid()) await applyUploadedAttachment(result, targetId);
       else void loadConversationsRef.current();
     } finally { setUploading(false); setUploadProgress(0); }
   };
@@ -2843,8 +2852,8 @@ export default function App() {
               return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                 {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
                   <img src={preview} alt={attachment.originalFilename} loading="lazy" />
-                </button> : preview && isVideo ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
-                <span className="attachment-info"><strong title={attachment.originalFilename}>{isAudio && attachment.originalFilename.startsWith('voice-') ? t('chat.voiceMessage') : isVideo && attachment.originalFilename.startsWith('video-message-') ? t('chat.videoMessage') : attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
+                </button> : preview && isVideo ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : isDeferredRecordedVideo(attachment) ? <DeferredRecordedVideo attachment={attachment} accountId={authUser.id} playback={bindPlayback(attachment)}/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
+                <span className="attachment-info"><strong title={attachment.originalFilename}>{isAudio && attachment.originalFilename.startsWith('voice-') ? t('chat.voiceMessage') : isVideo && attachment.originalFilename.startsWith('video-message-') ? t('chat.videoMessage') : attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && !isDeferredRecordedVideo(attachment) && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;
             })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{renderCommunityMessage(message)??e2eeDisplayText(message.text)}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}

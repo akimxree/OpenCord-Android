@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode, type RefObject, type PointerEvent, type MouseEvent, type KeyboardEvent } from 'react';
 import { Download, File, FileImage, Film, Mic, Reply, Pin, X } from 'lucide-react';
+import { SelectionToggle, ForwardedLabel } from '../chat/forwardSelection';
 import { Avatar } from '../../components/ui';
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
 import { DeferredRecordedVideo } from '../chat/DeferredRecordedVideo';
@@ -10,6 +11,7 @@ import { formatBytes, hasMessageArrivalMotion } from '../chat/types';
 import { t, useLocale, e2eeDisplayText } from '../../localization';
 
 export interface CallChatPanelProps {
+  selectedIds?:string[]|null;onSelect?:(message:Message)=>void;canCopy?:(message:Message)=>boolean;
   contactName: string;
   avatarUrl?: string | null;
   width: number;
@@ -46,7 +48,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  * lives in the parent hook and is never touched when this panel opens/closes.
  */
 export function CallChatPanel({
-  contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
+  selectedIds,onSelect,canCopy,contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
   attachmentPreviews, bindPlayback, scrollRef, composer, pinnedBar, pinnedIds, renderMessageContent, onMessageContextMenu, onMessageKeyDown, onMessagePointerDown, onMessagePointerMove, onMessagePointerUp, onMessagePointerCancel, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
@@ -98,7 +100,7 @@ export function CallChatPanel({
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = original?.messageLifecycle?"[Protected message]":e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} id={`message-${message.id}`} tabIndex={message.deletedAt||message.messageLifecycle?undefined:0} onKeyDown={event=>onMessageKeyDown?.(event,message)} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
-              <span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span>{!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
+              {selectedIds!==null&&selectedIds!==undefined&&canCopy?.(message)&&<SelectionToggle checked={selectedIds.includes(message.id)} onChange={()=>onSelect?.(message)}/>}<span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span>{!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>
                 {!message.messageLifecycle&&message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
@@ -118,7 +120,7 @@ export function CallChatPanel({
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;
                 })}</div>}
-                {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{renderMessageContent?.(message)??e2eeDisplayText(message.text)}</div>}
+                {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{renderMessageContent?.(message)??<><ForwardedLabel metadata={message.forwarded}/>{e2eeDisplayText(message.text)}</>}</div>}
                 {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
                 <div hidden={Boolean(message.messageLifecycle)} className="message-hover-actions">
                   <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>

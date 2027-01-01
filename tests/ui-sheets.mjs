@@ -282,16 +282,33 @@ async function run() {
     // ------------------------------------------------------------------ resize
     {
       const { context, page } = await openApp(browser, { width: 1440, height: 900 });
+      const inboxPanel = page.locator('#oc-inbox-panel');
+      const detailsPanel = page.locator('#oc-details-panel');
+      const trigger = page.locator('.stage-conversations');
       await page.setViewportSize({ width: 860, height: 760 });
-      await page.waitForTimeout(550);
-      assert.equal(await page.locator('.stage-conversations').count(), 1, 'trigger appears after shrinking');
-      assert.equal(await page.locator('#oc-inbox-panel').isVisible(), false);
-      assert.equal(await page.locator('#oc-details-panel').isVisible(), false, 'details closes when it becomes an overlay');
+      await trigger.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await trigger.count(), 1, 'trigger appears after shrinking');
+      // Resize updates the media-query state, then CSS settles the sheet.
+      // Observe both semantic closure and computed visibility, not wall-clock sleep.
+      await page.waitForFunction(() => ['oc-inbox-panel', 'oc-details-panel'].every(id => {
+        const panel = document.getElementById(id);
+        return panel?.getAttribute('aria-hidden') === 'true' && panel.inert;
+      }), undefined, { timeout: 5000 });
+      await inboxPanel.waitFor({ state: 'hidden', timeout: 5000 });
+      await detailsPanel.waitFor({ state: 'hidden', timeout: 5000 });
+      assert.equal(await inboxPanel.isVisible(), false);
+      assert.equal(await detailsPanel.isVisible(), false, 'details closes when it becomes an overlay');
       await page.setViewportSize({ width: 1440, height: 900 });
-      await page.waitForTimeout(600);
-      assert.equal(await page.locator('.stage-conversations').count(), 0);
-      assert.ok(await page.locator('#oc-inbox-panel').isVisible());
-      assert.ok(await page.locator('#oc-details-panel').isVisible(), 'details re-docks after widening');
+      await trigger.waitFor({ state: 'detached', timeout: 5000 });
+      await page.waitForFunction(() => ['oc-inbox-panel', 'oc-details-panel'].every(id => {
+        const panel = document.getElementById(id);
+        return panel && panel.getAttribute('aria-hidden') !== 'true' && !panel.inert;
+      }), undefined, { timeout: 5000 });
+      await inboxPanel.waitFor({ state: 'visible', timeout: 5000 });
+      await detailsPanel.waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await trigger.count(), 0);
+      assert.ok(await inboxPanel.isVisible());
+      assert.ok(await detailsPanel.isVisible(), 'details re-docks after widening');
       pass('resize: docked ↔ overlay switches cleanly', '1440 → 860 → 1440');
       await context.close();
     }

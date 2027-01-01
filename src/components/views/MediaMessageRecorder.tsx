@@ -2,7 +2,7 @@ import { useCameraZoom } from '../../features/media-message/cameraZoom';
 import { useEffect, useRef, useState } from 'react';
 import { Mic, Video, Square, Send, SwitchCamera } from 'lucide-react';
 import { Modal } from '../ui';
-import { t, useLocale } from '../../localization';
+import { t, useLocale, localizeError } from '../../localization';
 import { MediaPlayer } from '../ui/MediaPlayer';
 import { RECORDING_LIMITS } from '../../features/chat/recordingLimits';
 import { OneViewToggle } from '../../features/protected-message/OneViewMedia';
@@ -296,7 +296,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
     if (!file || stateRef.current !== 'preview' || viewOnce&&!protectedReady) return;
     setState('sending');
     try { if(!protectedClientId.current)protectedClientId.current=crypto.randomUUID();await onSend(file,{viewOnce,durationMs:Math.round(recordedDuration*1000),clientId:protectedClientId.current}); if (active.current) onClose(); }
-    catch (problem) { if (active.current) { setError(String(problem)); setState('preview'); } }
+    catch (problem) { if (active.current) { setError(localizeError(problem instanceof Error?problem.message:String(problem))); setState('preview'); } }
   };
   return <Modal title={t(kind === 'voice' ? 'chat.voiceMessage' : 'chat.videoMessage')} onClose={onClose} closeLabel={t('common.close')}
     size="md" className="media-message-modal" footer={<div className="media-recorder-actions">

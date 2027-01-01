@@ -1,3 +1,4 @@
+import { ComposerReplyTransition } from './components/ui/ComposerReplyTransition';
 import { RemoteSessionGate } from './components/call/remoteSessionGate';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -154,7 +155,7 @@ function isUndecryptablePlaceholder(text: string): boolean {
 }
 function conversationPreviewText(message: ApiMessage | null | undefined): string {
   if (!message) return '';
-  if(message.messageLifecycle)return "[Protected message]";
+  if(message.messageLifecycle&&!message.deletedAt)return t('chat.protectedMessage');
   if (message.deletedAt) return t('chat.deleted');
   if (validControl(message.communityControl)) return communityControlLabel(message.communityControl.kind,getLocale());
   const content = e2eeDisplayText(message.content.trim());
@@ -714,6 +715,7 @@ export default function App() {
   const scrollContextRef = useRef('');
   const scrollCountRef = useRef(0);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const jumpScrollRef=useRef<{element:HTMLDivElement;quietTimer:number;frame:number}|null>(null);
   useEffect(() => { conversationIdRef.current = conversationId; }, [conversationId]);
   const pendingSendRef = useRef<{ key: string; clientId: string } | null>(null);
   const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
@@ -795,7 +797,7 @@ export default function App() {
   const directViewerWasOpen=useRef(false),directLeaseWasReady=useRef(false);
   useEffect(()=>{if(!protectedVisible){setOneViewOpen(null);setDirectViewLease(false);setPhoto(null);return;}if(!directViewLease){directLeaseWasReady.current=false;directViewerWasOpen.current=false;return;}if(captureReady)directLeaseWasReady.current=true;else if(directLeaseWasReady.current){setOneViewOpen(null);setDirectViewLease(false);protectedState.closeViewer();return;}if(protectedState.viewer)directViewerWasOpen.current=true;else if(directViewerWasOpen.current){setDirectViewLease(false);directViewerWasOpen.current=false;}},[protectedVisible,directViewLease,captureReady,protectedState.viewer]);
   const visibleMessages=messages.filter(m=>m.messageLifecycle?.kind!=='ttl'||!protectedMessageExpired(m.messageLifecycle,protectedState.now));
-  const renderProtected=(m:Message)=>{if(!m.messageLifecycle)return null;const life=m.messageLifecycle;const ru=locale==='ru';if(m.deletedAt)return <span>{t('chat.deleted')}</span>;if(life.kind==='ttl'){const state=protectedState.texts[m.id];return <div className="oc-protected-text" onContextMenu={e=>e.preventDefault()}><TtlBadge expiresAt={life.expiresAt} now={protectedState.now}/><span>{captureReady&&state?.state==='ready'?state.text:(ru?'Защищённое сообщение':'Protected message')}</span></div>;}const kind=life.mediaKind;if(!kind)return <span>{ru?'Защищённое сообщение':'Protected message'}</span>;const meta=protectedState.metadata[m.id];return <OneViewCard kind={kind} mine={m.mine} consumed={Boolean(life.consumedAt||meta?.messageLifecycle.consumedAt)} expired={protectedMessageExpired(life,protectedState.now)} available={Boolean(meta?.availableOnDevice&&meta.readyToOpen)} busy={protectedState.busy===m.id} onOpen={()=>{setDirectViewLease(true);setOneViewOpen(m.id);}}/>;};
+  const renderProtected=(m:Message)=>{if(!m.messageLifecycle)return null;const life=m.messageLifecycle;const ru=locale==='ru';if(m.deletedAt)return <span>{t('chat.deleted')}</span>;if(life.kind==='ttl'){const state=protectedState.texts[m.id];return <div className="oc-protected-text" onContextMenu={e=>e.preventDefault()}><TtlBadge expiresAt={life.expiresAt} now={protectedState.now}/><span>{captureReady&&state?.state==='ready'?state.text:(ru?'Защищённое сообщение':'Protected message')}</span></div>;}const kind=life.mediaKind;if(!kind)return <span>{ru?'Защищённое сообщение':'Protected message'}</span>;const meta=protectedState.metadata[m.id];return <OneViewCard kind={kind} mine={m.mine} consumed={Boolean(life.consumedAt||meta?.messageLifecycle.consumedAt)} expired={protectedMessageExpired(life,protectedState.now)||protectedMessageExpired(meta?.messageLifecycle,protectedState.now)&&!meta?.messageLifecycle.consumedAt} available={Boolean(meta?.availableOnDevice&&meta.readyToOpen)} busy={protectedState.busy===m.id} onOpen={()=>{setDirectViewLease(true);setOneViewOpen(m.id);}}/>;};
   const authRecheckRef=useRef<{owner:string;epoch:number;operation:number;promise:Promise<void>}|null>(null);
   const revalidateAuthSession=(error:string)=>{
     // An endpoint-specific HTTP 401 may instead mean that action/device is
@@ -1652,13 +1654,38 @@ export default function App() {
     };
   }, [authUser?.id]);
 
-  const scrollChatToBottom = (behavior: ScrollBehavior = 'auto') => {
-    const element = scrollRef.current;
-    if (!element) return;
-    element.scrollTo({ top: element.scrollHeight, behavior });
-    nearBottomRef.current = true;
-    setShowJumpToBottom(false);
+  const settleJumpScroll=(element:HTMLDivElement,interrupted=false)=>{
+    const pending=jumpScrollRef.current;if(!pending||pending.element!==element)return;
+    window.clearTimeout(pending.quietTimer);cancelAnimationFrame(pending.frame);jumpScrollRef.current=null;
+    if(interrupted)element.scrollTo({top:element.scrollTop,behavior:'auto'});
+    const distance=element.scrollHeight-element.scrollTop-element.clientHeight;
+    nearBottomRef.current=distance<48;setShowJumpToBottom(distance>=48&&!messagesLoading);
   };
+  const armJumpQuiet=(element:HTMLDivElement)=>{
+    const pending=jumpScrollRef.current;if(!pending||pending.element!==element)return;
+    window.clearTimeout(pending.quietTimer);pending.quietTimer=window.setTimeout(()=>settleJumpScroll(element),240);
+  };
+  const scrollChatToBottom = (behavior: ScrollBehavior = 'auto') => {
+    const element = scrollRef.current;if(!element)return;
+    element.scrollTo({top:element.scrollHeight,behavior});nearBottomRef.current=true;setShowJumpToBottom(false);
+  };
+  const jumpToLatest=(event:MouseEvent<HTMLButtonElement>)=>{
+    const element=scrollRef.current;if(!element||!showJumpToBottom)return;
+    if(jumpScrollRef.current){window.clearTimeout(jumpScrollRef.current.quietTimer);cancelAnimationFrame(jumpScrollRef.current.frame);}
+    // Dismiss at the actual click, before a long history render or smooth-scroll
+    // layout can delay React's state commit. State and CSS remain authoritative.
+    const button=event.currentTarget;button.dataset.visible='false';button.disabled=true;button.tabIndex=-1;button.setAttribute('aria-hidden','true');
+    const pending={element,quietTimer:0,frame:0};jumpScrollRef.current=pending;setShowJumpToBottom(false);nearBottomRef.current=true;
+    pending.frame=requestAnimationFrame(()=>{if(jumpScrollRef.current!==pending)return;scrollChatToBottom(matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth');armJumpQuiet(element);});
+  };
+  const onTimelineScroll=(element:HTMLDivElement)=>{
+    const distance=element.scrollHeight-element.scrollTop-element.clientHeight;
+    if(jumpScrollRef.current?.element===element){
+      if(distance<48)settleJumpScroll(element);else{nearBottomRef.current=true;setShowJumpToBottom(false);armJumpQuiet(element);}return;
+    }
+    nearBottomRef.current=distance<48;setShowJumpToBottom(distance>=48&&!messagesLoading);
+  };
+  useEffect(()=>{window.clearTimeout(jumpScrollRef.current?.quietTimer);cancelAnimationFrame(jumpScrollRef.current?.frame??0);jumpScrollRef.current=null;setShowJumpToBottom(false);return()=>{window.clearTimeout(jumpScrollRef.current?.quietTimer);cancelAnimationFrame(jumpScrollRef.current?.frame??0);jumpScrollRef.current=null;};},[conversationId,activeView,androidScreen,callChatVisible]);
   // Initial history arrives asynchronously after the peer/conversation is
   // selected. Scroll after React has committed the messages and the WebView
   // has measured their bubbles, otherwise Android can remain at scrollTop=0.
@@ -2767,7 +2794,7 @@ export default function App() {
     if(sessionIsCurrent(epoch,owner))announce(locale==='ru'?'Расписание сохранено':'Schedule saved');
   };
   const renderChatComposer = () => selectedIds!==null?<>{pendingForwardBanner()}{selectionBar()}</>:<div className="composer-zone" {...keepComposerFocus}>{pendingForwardBanner()}
-    {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
+    <ComposerReplyTransition target={replyTarget?{id:replyTarget.id,text:messagePreview(replyTarget)}:null} scope={JSON.stringify([authUser?.id,conversationId,callChatVisible])} title={t('composer.replyTitle')} cancelLabel={t('composer.cancelReply')} onCancel={()=>setReplyTarget(null)}/>
     {ttlSeconds!==null&&<TtlComposerChip seconds={ttlSeconds} onRemove={()=>{setTtlSeconds(null);protectedAttempt.current=null;}} onEdit={()=>setTtlDialog(true)}/>}{clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
       <img src={clipboardImage.previewUrl} alt={t('composer.clipboardAlt')} />
       <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} · {clipboardImage.mimeType}</span></div>
@@ -3013,12 +3040,12 @@ export default function App() {
       </div>}
       {!displayCall && <>{isAndroidRuntime && androidSurface==="chat" && renderActiveCallBanner()}
         {renderPinnedBar()}
-        <div className="stage-timeline"><div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const el = event.currentTarget; const distance = el.scrollHeight - el.scrollTop - el.clientHeight; nearBottomRef.current = distance < 48; setShowJumpToBottom(distance >= 48 && !messagesLoading); }}>
+        <div className="stage-timeline"><div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={event=>onTimelineScroll(event.currentTarget)} onPointerDownCapture={event=>settleJumpScroll(event.currentTarget,true)} onWheel={event=>settleJumpScroll(event.currentTarget,true)} onKeyDownCapture={event=>{if(["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"," "].includes(event.key))settleJumpScroll(event.currentTarget,true);}}>
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
           {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{visibleMessages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${selectedIds?.includes(message.id)?" is-multi-selected":""}${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} tabIndex={message.deletedAt||message.messageLifecycle?undefined:0} onKeyDown={event=>openMessageMenuFromKeyboard(event,message)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={endMessageSwipe} onPointerCancel={() => endMessageSwipe()} onPointerLeave={event => { if (!messageSwipeOriginRef.current?.locked && event.pointerType === "mouse") endMessageSwipe(); }}>
             {selectedIds!==null&&mayForward(message)&&<SelectionToggle checked={selectedIds.includes(message.id)} onChange={()=>selectMessage(message)}/>}<span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span><Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
-            <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>{!message.messageLifecycle&&message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = original?.messageLifecycle?"[Protected message]":e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <DevBadge username={message.mine ? authUser.username : peer?.username} /> <span>·</span> <time>{message.time}</time></div>}{!message.messageLifecycle&&(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list"><ForwardedLabel metadata={message.forwarded}/>{attachmentsByMessage[message.id]?.map((attachment) => {
+            <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>{!message.messageLifecycle&&message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = original?.messageLifecycle?t('chat.protectedMessage'):e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <DevBadge username={message.mine ? authUser.username : peer?.username} /> <span>·</span> <time>{message.time}</time></div>}{!message.messageLifecycle&&(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list"><ForwardedLabel metadata={message.forwarded}/>{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
               const isAudio = attachment.mimeType.startsWith('audio/');
@@ -3036,7 +3063,7 @@ export default function App() {
               <div className="stream-meta">{conversationId && conversationPreferences[conversationId]?.pinnedMessageIds.includes(message.id) && <Pin size={13} aria-label={t('chat.pinned')}/>}<time>{message.time}</time>{message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}{message.mine && !message.deletedAt && (message.pending ? <span className="message-receipt-state">{t('chat.pending')}</span> : <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>)}</div></div>
           </article>)}</div>
         </div>
-        {showJumpToBottom && <button type="button" className="jump-to-bottom" onClick={() => scrollChatToBottom(matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth')}>{t('chat.jumpToBottom')}</button>}
+        <button type="button" className="jump-to-bottom" data-visible={showJumpToBottom?"true":"false"} disabled={!showJumpToBottom} aria-hidden={!showJumpToBottom} tabIndex={showJumpToBottom?0:-1} onClick={jumpToLatest}>{t('chat.jumpToBottom')}</button>
         </div>{renderChatComposer()}
       </>}
     </section>
@@ -3059,7 +3086,7 @@ export default function App() {
         <button type="button" className="shared-stat shared-stat-action" disabled={!conversationId} onClick={()=>openGallery('media')}><span className="shared-stat-icon"><ImageIcon size={16}/></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><ChevronRight size={17}/></button>
       </div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
-      <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>
+      <div className="context-bottom"><span>OPENCORD / 01</span><span>{locale==="ru"?"СОЗДАНО ДЛЯ ДВОИХ":"MADE FOR TWO"}</span></div>
       </div>
     </aside>
     {messageMenu && (() => {

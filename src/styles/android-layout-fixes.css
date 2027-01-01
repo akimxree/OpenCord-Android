@@ -449,3 +449,12 @@ html[data-oc-platform="android"] {
   --oc-safe-area-bottom: max(env(safe-area-inset-bottom, 0px), var(--oc-native-inset-bottom, 0px));
   --oc-safe-area-left: max(env(safe-area-inset-left, 0px), var(--oc-native-inset-left, 0px));
 }
+/* Landing on latest dismisses the pill immediately and suppresses reappearance
+   until the intentional scroll settles. Reply row expands in flow, not on top. */
+.jump-to-bottom{opacity:0;visibility:hidden;transform:translateY(-4px);pointer-events:none;transition:opacity 140ms ease,transform 140ms ease,visibility 0s linear 140ms;}
+.jump-to-bottom[data-visible="true"]{opacity:1;visibility:visible;transform:none;pointer-events:auto;transition-delay:0s;}
+.composer-reply-slot{display:grid;grid-template-rows:0fr;min-width:0;overflow:hidden;opacity:0;transform:translateY(-3px);pointer-events:none;transition:grid-template-rows 180ms ease,opacity 150ms ease,transform 150ms ease;}
+.composer-reply-slot[data-open="true"]{grid-template-rows:1fr;opacity:1;transform:none;pointer-events:auto;}
+.composer-reply-clip{min-height:0;min-width:0;overflow:hidden;}
+html[data-oc-platform="android"] .composer-reply-slot .composer-reply-banner{animation:none!important;}
+@media(prefers-reduced-motion:reduce){.jump-to-bottom,.composer-reply-slot{transition:none!important;transform:none!important;}}

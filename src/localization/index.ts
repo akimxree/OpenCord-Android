@@ -238,6 +238,7 @@ const ru = {
   'chat.delivered': 'Доставлено',
   'chat.sent': 'Отправлено',
   'chat.deleted': 'Сообщение удалено',
+  'chat.protectedMessage': 'Защищённое сообщение',
   'chat.undecryptable': '🔒 Не удалось расшифровать сообщение',
   'chat.encryptedReply': '🔒 Зашифрованный ответ',
   'chat.edited': 'изменено',
@@ -867,6 +868,7 @@ const en: Record<MessageKey, string> = {
   'chat.delivered': 'Delivered',
   'chat.sent': 'Sent',
   'chat.deleted': 'Message deleted',
+  'chat.protectedMessage': 'Protected message',
   'chat.undecryptable': '🔒 Could not decrypt the message',
   'chat.encryptedReply': '🔒 Encrypted reply',
   'chat.edited': 'edited',
@@ -1332,6 +1334,7 @@ export function isE2eeReplyPlaceholderText(text: string): boolean {
 export function e2eeDisplayText(text: string): string {
   if (isE2eeUndecryptableText(text)) return t('chat.undecryptable');
   if (isE2eeReplyPlaceholderText(text)) return t('chat.encryptedReply');
+  if (text.trim()==='[Protected message]'||text.trim()==='[OpenCord 0.6.1 protected message]') return t('chat.protectedMessage');
   return text;
 }
 

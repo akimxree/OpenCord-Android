@@ -2,7 +2,7 @@
 // Local loopback only; fake capture device and no external STUN/TURN.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-const base=process.env.OPENCORD_URL||'http://127.0.0.1:15642/';
+const base=process.env.OPENCORD_URL||'http://127.0.0.1:1420/';
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--disable-features=WebRtcHideLocalIpsWithMdns']});
 try {
   const context=await browser.newContext({permissions:['microphone']});const page=await context.newPage();

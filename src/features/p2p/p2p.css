@@ -306,3 +306,9 @@ html.oc-compact-viewport .oc-runtime--android .p2p-panel {
 .oc-runtime--android .p2p-room-footer .p2p-ghost{max-width:65%;min-height:44px}
 html.oc-compact-viewport .oc-runtime--android .p2p-room-footer{display:none}
 .p2p-audio-output{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:center;gap:6px 10px;min-width:0}.p2p-audio-output small{grid-column:1/-1;color:var(--oc-text-muted,var(--color-text-muted));font-size:11px;overflow-wrap:anywhere}.p2p-audio-output select{min-width:0;max-width:100%}.oc-runtime--android .p2p-audio-output select{font-size:14px;min-height:44px}
+
+/* Copy is an explicit action, not selection or accidental release/click-through. */
+.p2p-msg[tabindex="0"]:focus-visible{outline:2px solid var(--color-primary);outline-offset:3px;border-radius:8px}
+html[data-oc-platform="android"] .p2p-msg[tabindex="0"]{touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.p2p-copy-action{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;justify-content:flex-start}
+.p2p-copy-notice{color:var(--color-text-secondary);font-size:12px;text-align:center;padding:5px 8px;flex:none}

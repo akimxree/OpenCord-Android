@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-import { Radio, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { Radio, ShieldCheck, Copy } from 'lucide-react';
+import { Modal } from '../../components/ui';
+import { copyableUserText, copyUserMessage } from '../chat/copyMessage';
 import { loadIdentity, type P2PIdentity } from './crypto';
 import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
 import { ANDROID_AUDIO_OWNER_EVENT, isAndroidDirectAudioActive, readAndroidAudioRouteState, type AndroidAudioRoute } from '../call-chat/androidAudio';
-import { getLocale, useLocale } from '../../localization';
+import { getLocale, useLocale, t } from '../../localization';
 import { preserveAndroidComposerFocus } from '../../lib/composerFocus';
 import { loadRooms, saveRooms } from './communityStore';
 import { validReceipt, makeControl, makeDeletionControl, verifyDeletionControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
@@ -68,12 +70,12 @@ function RemoteAudio({ stream, muted }: { stream: MediaStream; muted: boolean })
 }
 
 type CommunityFriend = { id: string; username: string; displayName: string };
-type CommunityProps = { account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
+type CommunityProps = { visible?:boolean; account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
   selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
-export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged }: CommunityProps) {
+export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged }: CommunityProps) {
   useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
@@ -89,6 +91,38 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [messages, setMessages] = useState<ChatEntry[]>([]);
+  const [copyEntryId,setCopyEntryId] = useState<string|null>(null);
+  const [copyNotice,setCopyNotice] = useState('');
+  const copyArmed=useRef(true);
+  const copyPress=useRef<{timer:number,x:number,y:number,pointer:number}|null>(null);
+  const copyNoticeTimer=useRef<number|undefined>(undefined);
+  const stopCopyPress=()=>{if(copyPress.current){window.clearTimeout(copyPress.current.timer);copyPress.current=null;}};
+  const openCopyMenu=(entry:ChatEntry,armed:boolean)=>{
+    if(copyableUserText(entry.text)===null)return;
+    copyArmed.current=armed;setCopyEntryId(entry.id);
+  };
+  const startCopyPress=(event:PointerEvent<HTMLDivElement>,entry:ChatEntry)=>{
+    if(!event.isPrimary||(event.pointerType!=='touch'&&event.pointerType!=='pen')||copyableUserText(entry.text)===null)return;
+    stopCopyPress(); const el=event.currentTarget,pointer=event.pointerId;
+    copyPress.current={x:event.clientX,y:event.clientY,pointer,timer:window.setTimeout(()=>{
+      copyPress.current=null;
+      try{el.setPointerCapture(pointer);}catch{/* release guard still protects */}
+      openCopyMenu(entry,false);
+    },430)};
+  };
+  const moveCopyPress=(event:PointerEvent<HTMLDivElement>)=>{
+    const p=copyPress.current;if(p&&p.pointer===event.pointerId&&Math.hypot(event.clientX-p.x,event.clientY-p.y)>12)stopCopyPress();
+  };
+  useEffect(()=>{
+    if(!visible){stopCopyPress();setCopyEntryId(null);setCopyNotice('');}
+    return()=>{stopCopyPress();window.clearTimeout(copyNoticeTimer.current);};
+  },[visible,account.id]);
+  useEffect(()=>{
+    // App's native Back closes the top modal via its close button.
+    const armBack=()=>{copyArmed.current=true;setCopyEntryId(null);};
+    window.addEventListener('opencord-native-back',armBack,true);
+    return()=>window.removeEventListener('opencord-native-back',armBack,true);
+  },[]);
   const [roster, setRoster] = useState<RosterMember[]>([]);
   const [roleDefs, setRoleDefs] = useState<RoleDef[]>([]);
   const [files, setFiles] = useState<IncomingFile[]>([]);
@@ -180,7 +214,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   function resetRoom(): void {
     settleRoomSwitch(false);stopRoom();
     setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
-    setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setMedia(null);
+    stopCopyPress();setCopyEntryId(null);setCopyNotice('');setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setMedia(null);
     setDraft(''); setTab('members'); setExpandedMember(null); setVoiceSeconds(0); setAdvanced(false);
   }
 
@@ -614,7 +648,12 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
         <div className="p2p-chat-notice"><ShieldCheck size={14} aria-hidden="true" /><span>{tr("Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.","Messages are encrypted with the community key (AES-GCM) and signed with your device key. History stays on this device.")}</span></div>
         <div className="p2p-messages">
           {messages.map((entry) => (
-            <div key={entry.id} className="p2p-msg" data-testid="p2p-message">
+            <div key={entry.id} className="p2p-msg" data-testid="p2p-message"
+              tabIndex={copyableUserText(entry.text)!==null?0:undefined}
+              onPointerDown={event=>startCopyPress(event,entry)} onPointerMove={moveCopyPress}
+              onPointerUp={stopCopyPress} onPointerCancel={stopCopyPress} onPointerLeave={stopCopyPress}
+              onContextMenu={event=>{event.preventDefault();event.stopPropagation();stopCopyPress();const p=(event.nativeEvent as globalThis.PointerEvent).pointerType;openCopyMenu(entry,p==='mouse'||(p!=='touch'&&p!=='pen'&&copyArmed.current));}}
+              onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))){event.preventDefault();openCopyMenu(entry,true);}}}>
               <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span>
               <div className="p2p-msg-body">
                 <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span></div>
@@ -633,6 +672,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           ))}
         </div>
       </div>
+      {copyNotice&&<div className="p2p-copy-notice" role="status">{copyNotice}</div>}
       <form className="p2p-compose" onPointerDownCapture={event=>{if((event.target as Element).closest('button[type=submit]'))preserveAndroidComposerFocus(event,composeInputRef.current);}} onMouseDownCapture={event=>{if((event.target as Element).closest('button[type=submit]'))preserveAndroidComposerFocus(event,composeInputRef.current);}} onSubmit={(event) => { event.preventDefault(); void send(); }}>
         <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
         <input ref={composeInputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} />
@@ -935,6 +975,18 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           </div>
         )}
         {mode!=='home'&&activeRoomId&&<div className="p2p-room-footer"><span>{sessionRef.current?.invite.title}</span><button type="button" className="p2p-ghost p2p-danger" data-testid="p2p-delete-active" disabled={busy} onClick={()=>setDeleteId(activeRoomId)}>{mode==='host'?tr("Удалить сообщество","Delete community"):tr("Покинуть сообщество","Leave community")}</button></div>}
+        {visible&&copyEntryId&&messages.some(entry=>entry.id===copyEntryId&&copyableUserText(entry.text)!==null)&&
+          <Modal title={t('chat.messageActions')} closeLabel={t('common.close')} onClose={()=>setCopyEntryId(null)} size="sm" releaseGuard={copyArmed}>
+            <button type="button" className="oc-btn p2p-copy-action" onClick={()=>{
+              const entry=messages.find(item=>item.id===copyEntryId);
+              setCopyEntryId(null);
+              const text=entry?copyableUserText(entry.text):null;
+              if(text===null)return;
+              const epoch=sessionEpoch.current;
+              const notify=(label:string)=>{if(epoch!==sessionEpoch.current)return;setCopyNotice(label);window.clearTimeout(copyNoticeTimer.current);copyNoticeTimer.current=window.setTimeout(()=>setCopyNotice(''),2200);};
+              void copyUserMessage(text).then(()=>notify(t('toast.messageCopied')),()=>notify(t('toast.messageCopyFailed')));
+            }}><Copy size={18}/>{t('chat.copyMessage')}</button>
+          </Modal>}
         {switchConfirmation&&<div className="p2p-confirm" role="dialog" aria-modal="true" data-testid="p2p-switch-confirm" aria-label={tr("Переключить сообщество","Switch community")}><div>
           <h3>{tr("Перейти в сообщество","Switch to community")}: {switchConfirmation.title}?</h3>
           <p>{tr("Голосовая связь и демонстрация экрана в текущем сообществе завершатся. Сохранённое сообщество и его история останутся на устройстве.","Voice and screen sharing in the current community will stop. The saved community and its history will remain on this device.")}</p>

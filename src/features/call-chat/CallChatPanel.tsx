@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject, type PointerEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject, type PointerEvent, type MouseEvent, type KeyboardEvent } from 'react';
 import { Download, File, FileImage, Film, Mic, Reply, Pin, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
@@ -23,6 +23,7 @@ export interface CallChatPanelProps {
   pinnedBar?:ReactNode;
   renderMessageContent?:(message:Message)=>ReactNode;
   pinnedIds?:string[];
+  onMessageKeyDown?:(event:KeyboardEvent<HTMLElement>,message:Message)=>void;
   onMessageContextMenu?:(event:MouseEvent<HTMLElement>,message:Message)=>void;
   onMessagePointerDown?:(event:PointerEvent<HTMLElement>,message:Message)=>void;
   onMessagePointerMove?:(event:PointerEvent<HTMLElement>)=>void;
@@ -44,7 +45,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  */
 export function CallChatPanel({
   contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
-  attachmentPreviews, bindPlayback, scrollRef, composer, pinnedBar, pinnedIds, renderMessageContent, onMessageContextMenu, onMessagePointerDown, onMessagePointerMove, onMessagePointerUp, onMessagePointerCancel, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
+  attachmentPreviews, bindPlayback, scrollRef, composer, pinnedBar, pinnedIds, renderMessageContent, onMessageContextMenu, onMessageKeyDown, onMessagePointerDown, onMessagePointerMove, onMessagePointerUp, onMessagePointerCancel, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
   const nearBottomRef = useRef(true);
@@ -94,7 +95,7 @@ export function CallChatPanel({
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
-            return <article key={message.id} id={`message-${message.id}`} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
+            return <article key={message.id} id={`message-${message.id}`} tabIndex={message.deletedAt?undefined:0} onKeyDown={event=>onMessageKeyDown?.(event,message)} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               <span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span>{!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}

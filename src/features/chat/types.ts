@@ -20,6 +20,7 @@ export type ApiMessage = {
 export type Reaction = { userId: string; emoji: string; createdAt: string };
 export type Receipt = { recipientId: string; deliveredAt?: string | null; readAt?: string | null };
 export type Message = {
+  isCommunityControl?: boolean;
   id: string;
   text: string;
   time: string;

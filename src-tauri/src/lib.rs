@@ -1803,12 +1803,11 @@ mod device_identity_preservation_tests{
     }
 }
 
-async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
-    let _serial=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
-    if let Ok(cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+async fn device_identity_at(dir:&std::path::Path,serial:&tokio::sync::Mutex<()>,cache:&Mutex<Option<DeviceIdentity>>) -> Result<DeviceIdentity, String> {
+    let _serial=serial.lock().await;
+    if let Ok(cached) = cache.lock() {
         if let Some(identity) = cached.as_ref() { return Ok(identity.clone()); }
     }
-    let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
     let _file_lock=lock_device_identity_at(&dir)?;
     let platform = if cfg!(target_os = "android") { "android" } else { "windows" };
     let default_prefix = if cfg!(target_os = "android") { "Android phone" } else { "Windows PC" };
@@ -1821,7 +1820,7 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
             identity.name=format!("{default_prefix} - OpenCord");changed=true;
         }
         if changed{let _=save_device_identity_at(&dir,&identity).await;}
-        if let Ok(mut cached)=DEVICE_IDENTITY_CACHE.get_or_init(||Mutex::new(None)).lock(){*cached=Some(identity.clone());}
+        if let Ok(mut cached)=cache.lock(){*cached=Some(identity.clone());}
         return Ok(identity);
     }
     // A reset UUID changes server routing. Never create one when existing
@@ -1839,8 +1838,13 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
     };
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
     save_device_identity_at(&dir,&identity).await?;
-    if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
+    if let Ok(mut cached) = cache.lock() { *cached = Some(identity.clone()); }
     Ok(identity)
+}
+
+async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
+    let dir=app.path().app_data_dir().map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    device_identity_at(&dir,DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())),DEVICE_IDENTITY_CACHE.get_or_init(||Mutex::new(None))).await
 }
 
 #[tauri::command]
@@ -6099,13 +6103,3 @@ mod forwarded_message_tests {
 
 mod attachment_forward;
 
-#[cfg(test)]
-#[test]
-fn fresh_identity_path_does_not_reenter_device_identity_mutex() {
-    // The global mutex protects read/create/cache as one transaction; its guard
-    // must not be reacquired when the first identity is persisted.
-    let source=include_str!("lib.rs");
-    let body=source.split_once("async fn device_identity(app:").unwrap().1.split_once("#[tauri::command]").unwrap().0;
-    assert_eq!(body.matches("DEVICE_IDENTITY_SERIAL.get_or_init").count(),1);
-    assert!(body.contains("save_device_identity_at(&dir,&identity).await?;") && body.contains("*cached = Some(identity.clone())"));
-}

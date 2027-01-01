@@ -14,7 +14,7 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
 jsonwebtoken = { version = "10.3", default-features = false, features = ["use_pem", "aws_lc_rs"] }
-hmac = "0.12"
+hmac = "0.13"
 sha1 = "0.10"
 futures-util = "0.3"
 mime = "0.3"

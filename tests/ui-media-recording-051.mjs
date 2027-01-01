@@ -60,6 +60,9 @@ function mockTauri() {
 function instrumentMedia() {
   const nativeGet = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   const Native = window.MediaRecorder;
+  const realNow=performance.now.bind(performance);
+  window.recordingClockOffset=0;
+  performance.now=()=>realNow()+window.recordingClockOffset;
   window.mediaLog={constraints:[],streams:[],attempts:[],actual:[],chunks:[],recorders:[],mp4:Native.isTypeSupported('video/mp4'),mode:'normal'};
   navigator.mediaDevices.getUserMedia=async constraints=>{
     window.mediaLog.constraints.push(structuredClone(constraints));
@@ -157,7 +160,7 @@ try {
   check('capture tracks released at stop',await page.evaluate(()=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')));
   await video.getByRole('button',{name:'Send',exact:true}).tap();await video.waitFor({state:'detached'});
   const uploaded=await page.evaluate(()=>window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').at(-1).args);
-  check('real recording uploaded with matching extension/MIME and bounded size',((uploaded.mimeType==='video/mp4'&&uploaded.filename.endsWith('.mp4'))||(uploaded.mimeType==='video/webm'&&uploaded.filename.endsWith('.webm')))&&uploaded.size>0&&uploaded.size<19*1024*1024);
+  check('real recording uploaded with matching extension/MIME and bounded size',((uploaded.mimeType==='video/mp4'&&uploaded.filename.endsWith('.mp4'))||(uploaded.mimeType==='video/webm'&&uploaded.filename.endsWith('.webm')))&&uploaded.size>0&&uploaded.size<=50*1024*1024);
   const voice=await open('Voice message');await page.waitForTimeout(650);
   const voiceUpload=await stopAndSend(voice);
   check('voice uses audio-only capture and matching encoder MIME',await page.evaluate(()=>window.mediaLog.constraints.at(-1).video===false) && voiceUpload.mimeType==='audio/webm'&&voiceUpload.filename.endsWith('.webm'));
@@ -174,10 +177,48 @@ try {
   await page.evaluate(()=>window.mediaLog.mode='normal');
   const oversize=await open('Video message');
   const previousUploadCount=await page.evaluate(()=>window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').length);
-  await page.evaluate(()=>window.mediaLog.recorders.at(-1).dispatchEvent(new BlobEvent('dataavailable',{data:new Blob([new Uint8Array(19*1024*1024+1)],{type:'video/webm'})})));
+  await page.evaluate(()=>window.mediaLog.recorders.at(-1).dispatchEvent(new BlobEvent('dataavailable',{data:new Blob([new Uint8Array(50*1024*1024+1)],{type:'video/webm'})})));
   await oversize.getByRole('alert').filter({hasText:'Recording exceeds the size limit.'}).waitFor();
   check('oversize chunk aborts safely, releases capture and cannot upload',await page.evaluate(count=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')&&window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').length===count,previousUploadCount));
   await oversize.getByRole('button',{name:'Close',exact:true}).tap();await oversize.waitFor({state:'detached'});
+  // Fast deadline simulation: the actual MediaRecorder, capture stream and
+  // component interval remain live, only monotonic elapsed time is advanced.
+  for(const [kind,seconds,maxMiB] of [['Voice message',600,8],['Video message',90,50]]){
+    const modal=await open(kind);
+    check(kind+' localized duration and byte budget',await modal.locator('.media-recorder-limit').innerText()===`Up to ${seconds}s, maximum ${maxMiB} MiB.`);
+    await page.waitForTimeout(650);
+    await page.evaluate(sec=>window.recordingClockOffset=(sec-3)*1000,seconds);
+    await page.waitForTimeout(350);
+    check(kind+' not prematurely stopped before deadline',await modal.getByRole('button',{name:'Stop recording'}).isVisible());
+    await page.evaluate(sec=>window.recordingClockOffset=sec*1000,seconds);
+    await modal.getByRole('button',{name:'Send',exact:true}).waitFor();
+    check(kind+' auto-stops at deadline, releases tracks and retains review',await page.evaluate(()=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')));
+    check(kind+' time display is capped at configured duration',(await modal.locator('.media-recorder-duration').innerText()).includes(`${seconds} / ${seconds}s`));
+    await modal.getByRole('button',{name:'Close',exact:true}).tap();await modal.waitFor({state:'detached'});
+    await page.evaluate(()=>window.recordingClockOffset=0);
+    // Variable rate encoder can exhaust byte budget early. Use actual recorder's
+    // current event stream with controlled-size synthetic test chunks; do not
+    // upload fake media. Existing real encodes above validate media output.
+    const early=await open(kind);
+    await page.evaluate(mib=>{
+      const r=window.mediaLog.recorders.at(-1);
+      r.dispatchEvent(new BlobEvent('dataavailable',{data:new Blob([new Uint8Array((mib-1)*1024*1024)],{type:r.mimeType})}));
+    },maxMiB);
+    await early.getByRole('button',{name:'Send',exact:true}).waitFor();
+    check(kind+' early size-stop retains review and releases tracks',await early.getByRole('status').filter({hasText:'Recording stopped early'}).isVisible() && await page.evaluate(()=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')));
+    await early.getByRole('button',{name:'Close',exact:true}).tap();await early.waitFor({state:'detached'});
+    const tooBig=await open(kind);
+    const uploads=await page.evaluate(()=>window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').length);
+    await page.evaluate(mib=>{
+      const r=window.mediaLog.recorders.at(-1);
+      // A final encoder event can still cross the hard cap after soft stop.
+      r.dispatchEvent(new BlobEvent('dataavailable',{data:new Blob([new Uint8Array((mib-1)*1024*1024)],{type:r.mimeType})}));
+      r.dispatchEvent(new BlobEvent('dataavailable',{data:new Blob([new Uint8Array(1024*1024+1)],{type:r.mimeType})}));
+    },maxMiB);
+    await tooBig.getByRole('alert').filter({hasText:'Recording exceeds the size limit.'}).waitFor();
+    check(kind+' oversized terminal chunk is rejected, cannot send or leak tracks',await tooBig.getByRole('button',{name:'Send',exact:true}).count()===0&&await page.evaluate(count=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')&&window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').length===count,uploads));
+    await tooBig.getByRole('button',{name:'Close',exact:true}).tap();await tooBig.waitFor({state:'detached'});
+  }
   await page.evaluate(()=>window.mediaLog.mode='delayed');
   await page.locator('.composer-media-toggle').tap();
   await page.getByRole('button',{name:'Video message',exact:true}).tap();

@@ -3,6 +3,7 @@ import { Mic, Video, Square, Send, SwitchCamera } from 'lucide-react';
 import { Modal } from '../ui';
 import { t, useLocale } from '../../localization';
 import { MediaPlayer } from '../ui/MediaPlayer';
+import { RECORDING_LIMITS } from '../../features/chat/recordingLimits';
 import './MediaMessageRecorder.css';
 
 export type RecordingKind = 'voice' | 'video';
@@ -13,10 +14,10 @@ const videoConstraints=(facing:CameraFacing,exact:boolean):MediaTrackConstraints
   width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30,max:30},
 });
 const stopTracks=(media:MediaStream|null)=>media?.getTracks().forEach(track=>track.stop());
-const MAX_BYTES = 19 * 1024 * 1024;
-// Full HD at 30 FPS. A 35-second clip targets ~17.0 MB (3.8 Mb/s
-// video + 96 kb/s audio), preserving headroom inside the 19 MiB ceiling
-// for real encoder variability. Voice recordings retain their existing limit.
+// Full HD at 30 FPS: a 90-second clip targets ~43.8 MB (3.8 Mb/s
+// video + 96 kb/s audio), preserving headroom inside the 50 MiB ceiling.
+// Voice remains 48 kb/s (~3.6 MB over ten minutes) under its 8 MiB ceiling.
+const SIZE_STOP_HEADROOM = 1024 * 1024;
 const VIDEO_BITRATE = 3_800_000;
 const AUDIO_BITRATE = 96_000;
 const VOICE_BITRATE = 48_000;
@@ -48,6 +49,8 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
   const starting = useRef(false);
   const generation = useRef(0);
   const stopTimer = useRef<number | null>(null);
+  const deadlineTimer = useRef<number | null>(null);
+  const stoppedAt = useRef<number | null>(null);
   const startedAt = useRef(0);
   const [elapsed, setElapsed] = useState(0);
   const [recordedDuration,setRecordedDuration]=useState(0);
@@ -60,10 +63,12 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
   const [url, setUrl] = useState('');
   const [state, setState] = useState<'ready' | 'switching' | 'starting' | 'recording' | 'stopping' | 'preview' | 'sending'>('ready');
   const [error, setError] = useState('');
-  const limit = kind === 'video' ? 35 : 120;
+  const {seconds:limit,maxBytes}=RECORDING_LIMITS[kind];
   const release = () => {
     if (stopTimer.current !== null) clearInterval(stopTimer.current);
     stopTimer.current = null;
+    if(deadlineTimer.current!==null)clearTimeout(deadlineTimer.current);
+    deadlineTimer.current=null;
     stopTracks(stream.current);
     stream.current = null;
     if (preview.current) preview.current.srcObject = null;
@@ -80,7 +85,12 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
   }, []);
   const stop = () => {
     const current = recorder.current;
-    if (current?.state === 'recording') { setState('stopping'); current.stop(); }
+    if (current?.state === 'recording' || current?.state === 'paused') {
+      stoppedAt.current ??= performance.now();
+      setElapsed(Math.min(limit,Math.floor((stoppedAt.current-startedAt.current)/1000)));
+      setState('stopping');
+      try { current.stop(); } catch { cancelled.current=true;setError(t('chat.mediaRecorderUnavailable'));setState('ready');release(); }
+    }
   };
   const configureCamera=async(media:MediaStream,requested:CameraFacing,exact:boolean,valid:()=>boolean)=>{
     const videoTrack=media.getVideoTracks()[0];
@@ -152,7 +162,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
     starting.current = true;
     const session = ++generation.current;
     const valid = () => active.current && !cancelled.current && generation.current === session;
-    setError(''); setElapsed(0); setCaptureInfo('');setSizeLimited(false);setRecordedDuration(0); setState('starting'); cancelled.current = false;
+    setError(''); setElapsed(0); setCaptureInfo('');setSizeLimited(false);setRecordedDuration(0);stoppedAt.current=null; setState('starting'); cancelled.current = false;
     try {
       if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) throw new Error(t('chat.mediaRecorderUnavailable'));
       const mimes = kind === 'video' ? videoMimeTypes() : VOICE_MIME_TYPES;
@@ -201,21 +211,21 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
         current.ondataavailable = event => {
           if (!valid() || recorder.current !== current || !event.data.size) return;
           size += event.data.size;
-          if (size > MAX_BYTES) {
-            cancelled.current = true; if (current.state === 'recording') current.stop();
+          if (size > maxBytes) {
+            cancelled.current = true; chunks.length=0; if (current.state !== 'inactive') try{current.stop();}catch{/* release below */}
             if (active.current) { setError(t('chat.recordingTooLarge')); setState('ready'); }
             release(); return;
           }
           chunks.push(event.data);
           // Keep the accepted clip if a variable-rate encoder approaches the
           // hard cap early, but still reject an oversized final chunk.
-          if(size>=MAX_BYTES-1024*1024&&current.state==='recording'){
-            setSizeLimited(true);setState('stopping');current.stop();
+          if(size>=maxBytes-SIZE_STOP_HEADROOM&&current.state==='recording'){
+            setSizeLimited(true);stop();
           }
         };
         current.onerror = () => {
           if (!valid() || recorder.current !== current) return;
-          cancelled.current = true; release();
+          cancelled.current = true; chunks.length=0; if(current.state!=='inactive')try{current.stop();}catch{/* release below */} release();
           if (active.current) { setError(t('chat.mediaRecorderUnavailable')); setState('ready'); }
         };
         current.onstop = () => {
@@ -225,11 +235,11 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
           // Preserve the actual encoded container. In particular never label
           // an MP4 fallback as a .webm attachment.
           const encoded = recordingMime(kind, current.mimeType || chunks[0]?.type || mimeType || '');
-          if (!size || !encoded) { setError(t('chat.mediaRecorderUnavailable')); setState('ready'); return; }
+          if (!size || !encoded || size > maxBytes) { setError(t('chat.mediaRecorderUnavailable')); setState('ready'); return; }
           const recording = new File(chunks, `${kind === 'voice' ? 'voice' : 'video-message'}-${crypto.randomUUID()}.${encoded.extension}`, { type: encoded.type });
           const object = URL.createObjectURL(recording);
           if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-          previewUrlRef.current = object; setFile(recording); setUrl(object);setRecordedDuration(Math.max(0.1,(Date.now()-startedAt.current)/1000)); setState('preview');
+          previewUrlRef.current = object; setFile(recording); setUrl(object);setRecordedDuration(Math.max(0.1,Math.min(limit,((stoppedAt.current??performance.now())-startedAt.current)/1000))); setState('preview');
         };
         recorder.current = current;
         try {
@@ -242,9 +252,10 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
         }
       }
       if (!started) throw new Error(t('chat.mediaRecorderUnavailable'));
-      setState('recording'); startedAt.current = Date.now();
+      setState('recording'); startedAt.current = performance.now();
+      deadlineTimer.current=window.setTimeout(stop,limit*1000);
       stopTimer.current = window.setInterval(() => {
-        const seconds = Math.floor((Date.now() - startedAt.current) / 1000);
+        const seconds = Math.floor((performance.now() - startedAt.current) / 1000);
         setElapsed(Math.min(limit, seconds)); if (seconds >= limit) stop();
       }, 250);
     } catch (problem) {
@@ -277,6 +288,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
       {kind==='voice'&&state!=='preview'&&state!=='sending'&&<div className="media-recorder-voice"><Mic size={30}/></div>}
       {(state==='preview'||state==='sending')&&<MediaPlayer src={url} kind={kind==='video'?'video':'audio'} durationHint={recordedDuration}/>}
       <p className="media-recorder-duration">{t('chat.recordingDuration',{seconds:elapsed,limit})}</p>
+      <p className="media-recorder-limit">{t('chat.recordingLimitHint',{seconds:limit,mib:maxBytes/(1024*1024)})}</p>
       {kind==='video'&&<p className="media-recorder-quality">{captureInfo ? (locale==='ru'?'Камера: ':'Camera: ')+captureInfo : (locale==='ru'?'1080p · до 30 кадров/с при поддержке камеры':'1080p · up to 30 FPS when supported by the camera')}</p>}
       {sizeLimited&&<p role="status">{locale==='ru'?'Запись остановлена досрочно из-за ограничения размера.':'Recording stopped early to stay within the file size limit.'}</p>}
       {error&&<p role="alert">{error}</p>}

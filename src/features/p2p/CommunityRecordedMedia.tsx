@@ -16,12 +16,12 @@ export type CommunityRecordedEntry = {
 export type CommunityRecordingTransport = {
   sendRecordedMedia:(blob:Blob,kind:'audio'|'video'|'photo',durationMs:number,viewOnce:boolean)=>Promise<void>;
   openRecordedMedia:(id:string)=>Promise<Blob>;
-  cancelRecordedMedia?:(id?:string)=>void;
+  cancelRecordedMediaOpen?:(id?:string)=>void;
   snapshotRecordedMedia?:()=>CommunityRecordedEntry[];
 };
 export type CommunityRecordingEvents = {
   onRecordedMedia?:(entry:CommunityRecordedEntry)=>void;
-  onRecordedMediaExpired?:(ids:string[])=>void;
+  onRecordedMediaExpired?:(ids:string[],reason?:"expired"|"consumed"|"unavailable")=>void;
   onRecordedMediaConsumed?:(id:string)=>void;
 };
 export const protectedKind=(entry:CommunityRecordedEntry)=>entry.kind==='audio'?'voice' as const:entry.kind==='photo'?'photo' as const:'video' as const;

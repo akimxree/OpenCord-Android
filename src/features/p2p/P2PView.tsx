@@ -141,10 +141,12 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
   const [recordMenu,setRecordMenu]=useState(false);
   const [recordingTarget,setRecordingTarget]=useState<{kind:RecordingKind;roomId:string;epoch:number}|null>(null);
   const [oneOpen,setOneOpen]=useState<CommunityRecordedEntry|null>(null);
+  const oneOpenSecure=useAndroidProtectedWindow(Boolean(oneOpen));
   const [oneBusy,setOneBusy]=useState(false);
   const oneLease=useRef<null|(()=>void)>(null);const [onePhoto,setOnePhoto]=useState<{blob:Blob;url:string;roomId:string;epoch:number}|null>(null);const photoSecure=useAndroidProtectedWindow(Boolean(onePhoto));
   useEffect(()=>()=>{if(onePhoto)URL.revokeObjectURL(onePhoto.url);},[onePhoto]);
   const [oneViewer,setOneViewer]=useState<{entry:CommunityRecordedEntry;blob:Blob}|null>(null);
+  useEffect(()=>{if(!oneOpen&&!oneViewer&&!oneBusy){const release=oneLease.current;oneLease.current=null;release?.();}},[oneOpen,oneViewer,oneBusy]);
   const [recordedNotice,setRecordedNotice]=useState('');
   const [recordedClock,setRecordedClock]=useState(Date.now);
   const mediaUiEpoch=useRef(0),oneAttempt=useRef<{id:string;epoch:number}|null>(null);
@@ -238,8 +240,8 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
     setOnePhoto(null);const lease=oneLease.current;oneLease.current=null;lease?.();
     ++mediaUiEpoch.current;
     const transport=sessionRef.current as (P2PSession&Partial<CommunityRecordingTransport>)|null;
-    if(oneAttempt.current)transport?.cancelRecordedMedia?.(oneAttempt.current.id);
-    if(recordingSending.current)transport?.cancelRecordedMedia?.();
+    if(oneAttempt.current)transport?.cancelRecordedMediaOpen?.(oneAttempt.current.id);
+    transport?.cancelRecordedMediaOpen?.();
     oneAttempt.current=null;recordingSending.current=false;setOneBusy(false);setOneOpen(null);setOneViewer(null);setRecordMenu(false);setRecordingTarget(null);setRecordedNotice('');
   }
   useEffect(()=>{
@@ -342,7 +344,7 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
       onExpired: ids=>{if(live()){const removed=new Set(ids);setMessages(current=>current.filter(e=>!removed.has(e.id)));}},
       onRecordedMedia:entry=>{if(live()&&entry.expiresAt>Date.now())setRecordedEntries(current=>[...current.filter(item=>item.id!==entry.id),entry]);},
       onRecordedMediaConsumed:id=>{if(live())setConsumedRecordings(current=>new Set([...current,id]));},
-      onRecordedMediaExpired:ids=>{if(live()){const removed=new Set(ids);setRecordedEntries(current=>current.filter(item=>!removed.has(item.id)));if(oneAttempt.current&&removed.has(oneAttempt.current.id))closeMediaUi();setOneOpen(current=>current&&removed.has(current.id)?null:current);setOneViewer(current=>current&&removed.has(current.entry.id)?null:current);}},
+      onRecordedMediaExpired:(ids,reason)=>{if(live()){const removed=new Set(ids);setRecordedEntries(current=>current.filter(item=>!removed.has(item.id)));if(reason==="consumed"){setConsumedRecordings(current=>new Set([...current,...ids]));return;}if(oneAttempt.current&&removed.has(oneAttempt.current.id))closeMediaUi();setOneOpen(current=>current&&removed.has(current.id)?null:current);setOneViewer(current=>current&&removed.has(current.entry.id)?null:current);}},
       onRoster: (members,roles) => {
         if(!live())return;
         setRoster(members);setRoleDefs(roles);setConnected(sessionRef.current?.isConnected()??false);
@@ -779,7 +781,7 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
   };
   const confirmOneView=async()=>{
     const entry=oneOpen,session=roomTransport;
-    if(!entry||oneAttempt.current||oneBusy||!entry.viewOnce||entry.senderAccountId===accountId||consumedRecordings.has(entry.id)||entry.expiresAt<=Date.now()||entry.roomId!==session?.invite.roomId||!session.openRecordedMedia||!session.isConnected()||!visibleRef.current)return;
+    if(!oneOpenSecure||!entry||oneAttempt.current||oneBusy||!entry.viewOnce||entry.senderAccountId===accountId||consumedRecordings.has(entry.id)||entry.expiresAt<=Date.now()||entry.roomId!==session?.invite.roomId||!session.openRecordedMedia||!session.isConnected()||!visibleRef.current)return;
     const release=acquireAndroidProtectedWindow();if(!release){setRecordedNotice(tr("Защита экрана недоступна","Screen protection unavailable"));return;}oneLease.current=release;
     const epoch=++mediaUiEpoch.current,roomEpoch=sessionEpoch.current;
     oneAttempt.current={id:entry.id,epoch};setOneBusy(true);setConsumedRecordings(current=>new Set([...current,entry.id]));
@@ -813,7 +815,7 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
   const renderRecordedEntry=(entry:CommunityRecordedEntry)=><div key={'recorded:'+entry.id} className="p2p-msg p2p-recorded-msg" data-testid="p2p-recorded-message">
     <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span><div className="p2p-msg-body"><div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span></div>
       {entry.viewOnce?<OneViewCard kind={protectedKind(entry)} mine={entry.senderAccountId===accountId} consumed={consumedRecordings.has(entry.id)||entry.consumedForMe===true} expired={entry.expiresAt<=recordedClock} available={visible&&connected&&recordingSupported} onOpen={()=>{setRecordedNotice('');setOneOpen(entry);}}/>:
-      <CommunityRecordedMedia entry={entry} playback={bindRecording({id:entry.id,messageId:entry.id,originalFilename:entry.kind==='audio'?'voice':'video',mimeType:entry.mime,sizeBytes:entry.size,createdAt:new Date(entry.ts).toISOString()})} open={openNormalRecording} cancel={id=>roomTransport?.cancelRecordedMedia?.(id)}/>}
+      <CommunityRecordedMedia entry={entry} playback={bindRecording({id:entry.id,messageId:entry.id,originalFilename:entry.kind==='audio'?'voice':'video',mimeType:entry.mime,sizeBytes:entry.size,createdAt:new Date(entry.ts).toISOString()})} open={openNormalRecording} cancel={id=>roomTransport?.cancelRecordedMediaOpen?.(id)}/>}
     </div></div>;
   const timeline=[...messages.filter(entry=>!isTtlEntry(entry)||(validTtlEntry(entry)&&entry.expiresAt>Math.max(ttlClock,Date.now()))).map(entry=>({kind:'text' as const,entry})),...roomRecordings.map(entry=>({kind:'recorded' as const,entry}))].sort((a,b)=>a.entry.ts-b.entry.ts||a.entry.id.localeCompare(b.entry.id));
   const chat = (
@@ -855,6 +857,7 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
 
         <label className="p2p-file-label p2p-composer-icon" aria-label={t("composer.attach")}><Paperclip size={19} aria-hidden="true"/><span className="p2p-file-text">{tr("+ Файл","+ File")}</span><input type="file" aria-label={t("composer.attach")} disabled={!canChat || !connected || ttlSeconds!==null || ttlSending} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
         <input ref={composeInputRef} value={draft} onChange={(event) => {setDraft(event.target.value);if(!ttlSendingRef.current)ttlAttempt.current=null;}} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} readOnly={ttlSending} />
+        <button type="button" className="p2p-record-tool p2p-composer-icon" aria-label={tr("Голосовое или видеосообщение","Voice or video message")} aria-expanded={recordMenu} disabled={!canRecord} onClick={()=>setRecordMenu(value=>!value)}><Mic size={19}/></button>
         <button type="button" className={"p2p-ttl-tool"+(ttlSeconds!==null?" is-active":"")} aria-label={tr("Таймер исчезновения","Disappearing message timer")} title={tr("Таймер исчезновения","Disappearing message timer")} aria-expanded={ttlPanel} aria-pressed={ttlSeconds!==null} disabled={!canChat||!connected||ttlSending} onClick={()=>{composeInputRef.current?.blur();setTtlPanel(true);}}><Timer size={17}/></button>{onScheduleRequest&&<button type="button" className="p2p-schedule-tool" aria-label={tr("Запланировать сообщение","Schedule a message")} title={tr("Запланировать сообщение","Schedule a message")} disabled={!canChat||!connected||ttlSeconds!==null||ttlSending} onClick={openCommunitySchedule}><CalendarClock size={17}/></button>}
 
         <button type="submit" className="p2p-composer-icon p2p-composer-send" aria-label={t("common.send")} disabled={!draft.trim() || !canChat || !connected || ttlSending}><Send size={19} aria-hidden="true"/><span>{tr("Отправить","Send")}</span></button>
@@ -1169,8 +1172,8 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
             }}><Copy size={18}/>{t('chat.copyMessage')}</button>
             <button type="button" className="oc-btn" data-testid="select-message-menu" onClick={()=>{const entry=messages.find(item=>item.id===copyEntryId);if(entry)selectEntry(entry);}}>{tr("Выбрать сообщения","Select messages")}</button>
           </Modal>}
-        {visible&&recordingTarget&&recordingTarget.epoch===sessionEpoch.current&&recordingTarget.roomId===activeRoomId&&<MediaMessageRecorder kind={recordingTarget.kind} oneViewAvailable onClose={()=>{if(recordingSending.current)roomTransport?.cancelRecordedMedia?.();setRecordingTarget(null);}} onSend={sendCommunityRecording}/>}
-        {visible&&oneOpen&&<OneViewOpenDialog kind={protectedKind(oneOpen)} busy={oneBusy} onClose={()=>setOneOpen(null)} onConfirm={()=>void confirmOneView()}/>}
+        {visible&&recordingTarget&&recordingTarget.epoch===sessionEpoch.current&&recordingTarget.roomId===activeRoomId&&<MediaMessageRecorder kind={recordingTarget.kind} oneViewAvailable onClose={()=>{roomTransport?.cancelRecordedMediaOpen?.();setRecordingTarget(null);}} onSend={sendCommunityRecording}/>}
+        {visible&&oneOpen&&<OneViewOpenDialog allowed={oneOpenSecure} error={oneOpenSecure?undefined:tr("Защита экрана недоступна","Screen protection unavailable")} kind={protectedKind(oneOpen)} busy={oneBusy} onClose={()=>setOneOpen(null)} onConfirm={()=>void confirmOneView()}/>}
         {visible&&onePhoto&&<Modal title={tr("Одноразовое фото","View-once photo")} closeLabel={t('common.close')} onClose={()=>setOnePhoto(null)} size="sm" footer={<button className="oc-btn oc-btn--primary" disabled={!photoSecure} onClick={()=>void sendCommunityPhoto()}>{t('common.send')}</button>}>{photoSecure?<img src={onePhoto.url} alt="" style={{width:'100%',maxHeight:320,objectFit:'contain'}}/>:<p>{tr("Защита экрана недоступна","Screen protection unavailable")}</p>}</Modal>}
         {visible&&oneViewer&&<OneViewViewer kind={protectedKind(oneViewer.entry)} blob={oneViewer.blob} onClose={()=>{setOneViewer(null);const release=oneLease.current;oneLease.current=null;release?.();}}/>}
         {switchConfirmation&&<div className="p2p-confirm" role="dialog" aria-modal="true" data-testid="p2p-switch-confirm" aria-label={tr("Переключить сообщество","Switch community")}><div>

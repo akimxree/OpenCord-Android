@@ -162,6 +162,25 @@ try {
 
   check('no page errors', pageErrors.length === 0, JSON.stringify(pageErrors));
 
+  // Android physical-size viewport: legacy authenticated captions can survive
+  // without a typed receipt; translate presentation only, never grant actions.
+  const captions=['[Community invitation]','[Community connection request]','[Community connection response]','[Community deletion notice]','[Community control message]','[Community control unavailable]'];
+  const localizedRu=['Приглашение в сообщество','Запрос подключения к сообществу','Ответ подключения к сообществу','Уведомление об удалении сообщества','Служебное сообщение сообщества','Служебные данные сообщества недоступны'];
+  const ordinary='A note about [Community connection request]';
+  const legacyRows=[...captions,ordinary].map((content,index)=>({id:`legacy-${index}`,senderId:'u-sam',content,createdAt:iso(index===2?0:8-index)})).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+  const legacyData={...data,conversations:[{conversationId:'c-sam',peer:sam,lastMessage:legacyRows.find(m=>m.id==='legacy-2'),updatedAt:legacyRows.find(m=>m.id==='legacy-2').createdAt}],directByUser:{__default:{conversationId:'c-sam',peer:sam,messages:legacyRows},'u-sam':{conversationId:'c-sam',peer:sam,messages:legacyRows}},history:legacyRows};
+  const mobile=await browser.newPage({viewport:{width:363,height:792},deviceScaleFactor:3.5,isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+  await mobile.addInitScript(()=>{localStorage.setItem('opencord.locale','ru');localStorage.setItem('opencord.notifyPromptDismissed','1');});
+  await mobile.addInitScript(mockTauri,legacyData);await mobile.goto(PAGE_URL+'?platform=android');await mobile.locator('.conversation-card').first().waitFor();
+  await mobile.waitForTimeout(500);check('legacy control inbox is localized in Android',(await mobile.locator('.conversation-card').first().innerText()).includes(localizedRu[2]),await mobile.locator('.conversation-card').first().innerText());
+  await mobile.locator('.conversation-card').first().tap();await mobile.locator('#message-legacy-6').waitFor();
+  for(let i=0;i<captions.length;i++)check(`exact Android legacy caption RU ${i+1}`, (await mobile.locator(`#message-legacy-${i} .stream-bubble`).innerText()).trim()===localizedRu[i]);
+  check('ordinary text substring unchanged', (await mobile.locator('#message-legacy-6 .stream-bubble').innerText()).trim()===ordinary);
+  check('legacy control has no actionable receipt card', await mobile.locator('#message-legacy-0 button').count()===0||!(await mobile.locator('#message-legacy-0').innerText()).includes('Принять приглашение'));
+  await mobile.evaluate(async()=>{(await import('/src/localization/index.ts')).setLocale('en');});
+  for(let i=0;i<captions.length;i++)check(`exact Android legacy caption EN ${i+1}`, (await mobile.locator(`#message-legacy-${i} .stream-bubble`).innerText()).trim()===captions[i].slice(1,-1));
+  check('ordinary cache retains untranslated reserved sentinel',await mobile.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='local_history_save').some(c=>JSON.stringify(c.args).includes('[Community connection response]'))));
+  await mobile.close();
   console.log('E2EE sync checks passed: ' + passed);
 } finally {
   await browser.close();

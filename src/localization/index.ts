@@ -6,6 +6,12 @@ export const LOCALE_LABELS: Record<Locale, string> = { ru: 'Русский', en:
 
 const STORAGE_KEY = 'opencord.locale';
 const ru = {
+  'chat.communityInvitation': 'Приглашение в сообщество',
+  'chat.communityConnectionRequest': 'Запрос подключения к сообществу',
+  'chat.communityConnectionResponse': 'Ответ подключения к сообществу',
+  'chat.communityDeletionNotice': 'Уведомление об удалении сообщества',
+  'chat.communityControlMessage': 'Служебное сообщение сообщества',
+  'chat.communityControlUnavailable': 'Служебные данные сообщества недоступны',
   'camera.zoom': 'Приближение',
   'camera.zoomFailed': 'Не удалось изменить приближение камеры.',
   'window.panel': 'Панель окна',
@@ -636,6 +642,12 @@ const ru = {
 
 export type MessageKey = keyof typeof ru;
 const en: Record<MessageKey, string> = {
+  'chat.communityInvitation': 'Community invitation',
+  'chat.communityConnectionRequest': 'Community connection request',
+  'chat.communityConnectionResponse': 'Community connection response',
+  'chat.communityDeletionNotice': 'Community deletion notice',
+  'chat.communityControlMessage': 'Community control message',
+  'chat.communityControlUnavailable': 'Community control unavailable',
   'camera.zoom': 'Zoom',
   'camera.zoomFailed': 'Unable to change camera zoom.',
   'window.panel': 'Window controls',
@@ -1330,8 +1342,19 @@ export function isE2eeReplyPlaceholderText(text: string): boolean {
   return E2EE_REPLY_FORMS.includes(trimmed);
 }
 
+const COMMUNITY_CONTROL_CAPTIONS: Readonly<Record<string,MessageKey>>=Object.freeze({
+  '[Community invitation]':'chat.communityInvitation',
+  '[Community connection request]':'chat.communityConnectionRequest',
+  '[Community connection response]':'chat.communityConnectionResponse',
+  '[Community deletion notice]':'chat.communityDeletionNotice',
+  '[Community control message]':'chat.communityControlMessage',
+  '[Community control unavailable]':'chat.communityControlUnavailable',
+});
+export function isCommunityControlCaption(text:string):boolean{return Object.prototype.hasOwnProperty.call(COMMUNITY_CONTROL_CAPTIONS,text);}
+
 /** Caption for an E2EE placeholder string; other text is returned unchanged. */
 export function e2eeDisplayText(text: string): string {
+  if(isCommunityControlCaption(text))return t(COMMUNITY_CONTROL_CAPTIONS[text]);
   if (isE2eeUndecryptableText(text)) return t('chat.undecryptable');
   if (isE2eeReplyPlaceholderText(text)) return t('chat.encryptedReply');
   if (text.trim()==='[Protected message]'||text.trim()==='[OpenCord 0.6.1 protected message]') return t('chat.protectedMessage');

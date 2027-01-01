@@ -129,7 +129,7 @@ import { FriendsView } from './components/views/FriendsView';
 import { MediaMessageRecorder, type RecordingKind } from './components/views/MediaMessageRecorder';
 import { NotificationsView } from './components/views/NotificationsView';
 import { LanguageSwitch } from './localization/LanguageSwitch';
-import { t, useLocale, getLocale, localizeError, localizeCallError, e2eeDisplayText, type MessageKey } from './localization';
+import { t, useLocale, getLocale, localizeError, localizeCallError, e2eeDisplayText, isCommunityControlCaption, type MessageKey } from './localization';
 import {
   disposeUiSounds, loadUiSoundPreferences, playUiSound, saveUiSoundPreferences, unlockUiSounds,
   type UiSoundCategory, type UiSoundEvent, type UiSoundPreferences,
@@ -1499,7 +1499,7 @@ export default function App() {
         }
         if (shouldNotify) {
           const senderName = belongsToCurrent ? (currentPeer?.displayName || currentPeer?.username || t('toast.newMessage')) : t('toast.newMessage');
-          const preview = payload.message.messageLifecycle?"[Protected message]":validControl(payload.message.communityControl)?communityControlLabel(payload.message.communityControl.kind,getLocale()):payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : e2eeDisplayText(payload.message.content);
+          const preview = payload.message.messageLifecycle?"[Protected message]":isCommunityControlCaption(payload.message.content)?payload.message.content:validControl(payload.message.communityControl)?communityControlLabel(payload.message.communityControl.kind,getLocale()):payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : e2eeDisplayText(payload.message.content);
           setNotifications((current) => [{
             id: payload.message.id,
             kind: 'message' as const,
@@ -1616,7 +1616,19 @@ export default function App() {
   };
   const armJumpQuiet=(element:HTMLDivElement)=>{
     const pending=jumpScrollRef.current;if(!pending||pending.element!==element)return;
-    window.clearTimeout(pending.quietTimer);pending.quietTimer=window.setTimeout(()=>settleJumpScroll(element),240);
+    window.clearTimeout(pending.quietTimer);
+    const observedTop=element.scrollTop;
+    pending.quietTimer=window.setTimeout(()=>{
+      if(jumpScrollRef.current!==pending||scrollRef.current!==element)return;
+      if(element.scrollHeight-element.scrollTop-element.clientHeight<48){settleJumpScroll(element);return;}
+      // A late compositor frame may not yet have emitted its scroll event.
+      // Only a genuinely stalled jump snaps to the current bottom; a user
+      // pointer, wheel or navigation cancels the exact pending token first.
+      if(Math.abs(element.scrollTop-observedTop)>1){armJumpQuiet(element);return;}
+      element.scrollTo({top:element.scrollHeight,behavior:'auto'});
+      if(element.scrollHeight-element.scrollTop-element.clientHeight<48)settleJumpScroll(element);
+      else armJumpQuiet(element);
+    },600);
   };
   const scrollChatToBottom = (behavior: ScrollBehavior = 'auto') => {
     const element = scrollRef.current;if(!element)return;

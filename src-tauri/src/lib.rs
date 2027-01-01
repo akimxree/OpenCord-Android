@@ -1839,7 +1839,6 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
     };
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
     save_device_identity_at(&dir,&identity).await?;
-    let _serial=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
     Ok(identity)
 }
@@ -6099,3 +6098,14 @@ mod forwarded_message_tests {
 }
 
 mod attachment_forward;
+
+#[cfg(test)]
+#[test]
+fn fresh_identity_path_does_not_reenter_device_identity_mutex() {
+    // The global mutex protects read/create/cache as one transaction; its guard
+    // must not be reacquired when the first identity is persisted.
+    let source=include_str!("lib.rs");
+    let body=source.split_once("async fn device_identity(app:").unwrap().1.split_once("#[tauri::command]").unwrap().0;
+    assert_eq!(body.matches("DEVICE_IDENTITY_SERIAL.get_or_init").count(),1);
+    assert!(body.contains("save_device_identity_at(&dir,&identity).await?;") && body.contains("*cached = Some(identity.clone())"));
+}

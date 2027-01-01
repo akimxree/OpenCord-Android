@@ -1,5 +1,5 @@
 import { RemoteSessionGate } from './components/call/remoteSessionGate';
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { formatLastSeen } from './lib/formatLastSeen';
@@ -101,6 +101,7 @@ import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { CallChatPanel } from './features/call-chat/CallChatPanel';
 import { AttachmentGallery, type GalleryTab } from './features/chat/AttachmentGallery';
 import { MediaPlayer } from './components/ui/MediaPlayer';
+import { sequenceTracks, usePlaybackPreferences, useSequentialPlayback } from './features/chat/sequentialPlayback';
 import './styles/hotfix-052.css';
 import './styles/hotfix-054-identity.css';
 import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
@@ -552,6 +553,10 @@ export default function App() {
   const activeCall = voiceCall.call.status !== 'idle';
   const displayCall = activeCall && !callMinimized && (conversationId === voiceCall.call.conversationId || voiceCall.call.status === 'incoming');
   const callChatVisible = callChatOpen && displayCall && conversationId === voiceCall.call.conversationId;
+  const { preferences: playbackPreferences, sequencePreferences, update: updatePlaybackPreference } = usePlaybackPreferences(authUser?.id);
+  const playbackTracks = useMemo(()=>sequenceTracks(messages,attachmentsByMessage),[messages,attachmentsByMessage]);
+  const playbackScope = authUser && conversationId && (callChatVisible || (!displayCall && activeView === 'chat' && (!isAndroidRuntime || androidScreen === 'chat'))) ? JSON.stringify([authUser.id,conversationId,callChatVisible?'call':'direct']) : null;
+  const bindPlayback = useSequentialPlayback(playbackScope,playbackTracks,sequencePreferences);
   const featureViewOpen = activeView !== 'chat' && !displayCall;
   const androidSurface = displayCall ? 'chat' : activeView !== 'chat' ? activeView : androidScreen;
   const workspaceMotionRef = useRef<HTMLElement>(null);
@@ -2708,7 +2713,7 @@ export default function App() {
       <button type="button" className="android-appbar-button android-appbar-bell" aria-label={t('nav.notifications')} aria-expanded={notificationsOpen} onClick={toggleNotifications}><Bell size={20} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
     </header>}
     {isAndroidRuntime && androidDrawerOpen && <div className="android-drawer-scrim" aria-hidden="true" onClick={() => setAndroidDrawerOpen(false)} />}
-    {audioVideoSettingsOpen && <AudioVideoSettings devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
+    {audioVideoSettingsOpen && <AudioVideoSettings devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} playbackPreferences={playbackPreferences} onPlaybackPreference={updatePlaybackPreference} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
     {auditOpen && <AuditModal entries={auditEntries} loading={auditLoading} error={auditError} currentUserId={authUser.id} onClose={() => setAuditOpen(false)} />}
     {passwordOpen && <PasswordModal current={passwordCurrent} next={passwordNew} saving={passwordSaving} error={passwordError} done={passwordDone} busy={recoveryBusy} recoveryError={recoveryError} recoveryCodes={recoveryCodes} onCurrent={setPasswordCurrent} onNext={setPasswordNew} onSubmit={() => void changePassword()} onGenerate={() => void generateRecoveryCodes()} onClose={() => setPasswordOpen(false)} />}
     {updatesOpen && <UpdatesModal loading={updateLoading} error={updateError} check={updateCheck} downloading={updateDownloading} downloadPath={updateDownloadPath} downloadError={updateDownloadError} onCheck={() => void checkUpdates()} onDownload={() => void downloadUpdate()} onLaunch={() => void launchUpdate()} onOpenRelease={() => void openUpdateRelease()} onClose={() => setUpdatesOpen(false)} />}
@@ -2807,7 +2812,7 @@ export default function App() {
         </div>
         {callChatVisible && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
-          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedBar={renderPinnedBar()} pinnedIds={pinnedIds} renderMessageContent={renderCommunityMessage} onMessageContextMenu={openMessageMenu} onMessagePointerDown={startMessageLongPress} onMessagePointerMove={moveMessageLongPress} onMessagePointerUp={endMessageSwipe} onMessagePointerCancel={()=>endMessageSwipe()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} bindPlayback={bindPlayback} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedBar={renderPinnedBar()} pinnedIds={pinnedIds} renderMessageContent={renderCommunityMessage} onMessageContextMenu={openMessageMenu} onMessagePointerDown={startMessageLongPress} onMessagePointerMove={moveMessageLongPress} onMessagePointerUp={endMessageSwipe} onMessagePointerCancel={()=>endMessageSwipe()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
         </>}
       </div>}
       {!displayCall && <>{isAndroidRuntime && androidSurface==="chat" && renderActiveCallBanner()}
@@ -2826,7 +2831,7 @@ export default function App() {
               return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                 {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
                   <img src={preview} alt={attachment.originalFilename} loading="lazy" />
-                </button> : preview && isVideo ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename}/> : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename}/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
+                </button> : preview && isVideo ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename} playback={bindPlayback(attachment)}/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
                 <span className="attachment-info"><strong title={attachment.originalFilename}>{isAudio && attachment.originalFilename.startsWith('voice-') ? t('chat.voiceMessage') : isVideo && attachment.originalFilename.startsWith('video-message-') ? t('chat.videoMessage') : attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;

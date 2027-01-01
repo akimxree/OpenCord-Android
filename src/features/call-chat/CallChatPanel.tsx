@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode, type RefObject, type PointerEvent, t
 import { Download, File, FileImage, Film, Mic, Reply, Pin, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
+import type { PlaybackBinding } from '../chat/sequentialPlayback';
 import type { Attachment, Message } from '../chat/types';
 import { formatBytes, hasMessageArrivalMotion } from '../chat/types';
 import { t, useLocale, e2eeDisplayText } from '../../localization';
@@ -16,6 +17,7 @@ export interface CallChatPanelProps {
   currentUserId: string;
   attachmentsByMessage: Record<string, Attachment[]>;
   attachmentPreviews: Record<string, string>;
+  bindPlayback?: (attachment: Attachment) => PlaybackBinding | undefined;
   scrollRef: RefObject<HTMLDivElement | null>;
   composer: ReactNode;
   pinnedBar?:ReactNode;
@@ -42,7 +44,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  */
 export function CallChatPanel({
   contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
-  attachmentPreviews, scrollRef, composer, pinnedBar, pinnedIds, renderMessageContent, onMessageContextMenu, onMessagePointerDown, onMessagePointerMove, onMessagePointerUp, onMessagePointerCancel, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
+  attachmentPreviews, bindPlayback, scrollRef, composer, pinnedBar, pinnedIds, renderMessageContent, onMessageContextMenu, onMessagePointerDown, onMessagePointerMove, onMessagePointerUp, onMessagePointerCancel, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
   const nearBottomRef = useRef(true);
@@ -107,8 +109,8 @@ export function CallChatPanel({
                     {preview && isImage
                       ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title={t('chat.openImage')}><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
                       : preview && isVideo
-                        ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename}/>
-                        : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename}/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
+                        ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename} playback={bindPlayback?.(attachment)}/>
+                        : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename} playback={bindPlayback?.(attachment)}/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
                     <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)}</small></span>
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;

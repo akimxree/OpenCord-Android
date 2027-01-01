@@ -7,14 +7,14 @@ import {ttlSeconds,protectedMessageExpired,validOneViewBlob,type ProtectedMediaK
 import '../../src/App.css';
 import '../../src/styles/designer-overrides.css';
 import '../../src/styles/premium.css';
-import '../../src/styles/desktop-mobile-chat.css';
+
 import '../../src/styles/motion-050.css';
-import '../../src/styles/visual-052.css';
+
 import '../../src/styles/globals.css';
 import '../../src/styles/sheets.css';
 import '../../src/styles/shell-v3.css';
 import '../../src/styles/feature-views.css';
-import '../../src/styles/orbital-060.css';
+import '../../src/styles/redesign-060.css';
 
 let claims=0;const revoked:string[]=[];const original=URL.revokeObjectURL;URL.revokeObjectURL=(url:string)=>{revoked.push(url);original.call(URL,url);};
 Object.assign(window,{protectedQa:{get claims(){return claims;},revoked,ttlSeconds,protectedMessageExpired,validOneViewBlob}});

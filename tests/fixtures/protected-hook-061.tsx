@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {useProtectedMessages,type ProtectedChatRef} from '../../src/features/protected-message/useProtectedMessages';
 import {parseProtectedMediaFrame} from '../../src/features/protected-message/protectedClient';
 import {OneViewViewer} from '../../src/features/protected-message/OneViewMedia';
-import '../../src/App.css';import '../../src/styles/designer-overrides.css';import '../../src/styles/premium.css';import '../../src/styles/globals.css';import '../../src/styles/sheets.css';import '../../src/styles/orbital-060.css';
+import '../../src/App.css';import '../../src/styles/designer-overrides.css';import '../../src/styles/premium.css';import '../../src/styles/globals.css';import '../../src/styles/sheets.css';import '../../src/styles/redesign-060.css';
 const owner1='11111111-1111-4111-8111-111111111111',owner2='22222222-2222-4222-8222-222222222222',conversation='33333333-3333-4333-8333-333333333333',ttlId='44444444-4444-4444-8444-444444444444',oneId='55555555-5555-4555-8555-555555555555';
 const expiresAt=new Date(Date.now()+60_000).toISOString();
 const refs:ProtectedChatRef[]=[{id:ttlId,mine:false,messageLifecycle:{kind:'ttl',expiresAt,mediaKind:null,consumedAt:null}},{id:oneId,mine:false,messageLifecycle:{kind:'view_once',expiresAt,mediaKind:'photo',consumedAt:null}}];

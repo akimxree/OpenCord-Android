@@ -1,5 +1,5 @@
 import {chromium} from 'playwright-core';import assert from 'node:assert/strict';
-const url=process.env.OPENCORD_URL||'http://127.0.0.1:1420/';const android=process.env.OPENCORD_MUTATION_ANDROID==='1';const exe=process.env.CHROME_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const url=process.env.OPENCORD_URL||'http://127.0.0.1:1420/';const android=process.env.OPENCORD_MUTATION_ANDROID!=='0';const exe=process.env.CHROME_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 function fixture(){localStorage.setItem('opencord.locale','en');localStorage.setItem('opencord.notifyPromptDismissed','1');const callbacks=new Map(),events=new Map();let seq=1,owner='owner-a';const deferred=[];const calls=[];const updated=new Map();const stamp=new Date().toISOString();const users={'owner-a':{id:'owner-a',username:'alice',displayName:'Account A',status:'online'},'owner-b':{id:'owner-b',username:'bravo',displayName:'Account B',status:'online'}};
  const peer=which=>({id:'peer-'+which,username:'peer'+which,displayName:which==='a'?'Chat Alpha':'Chat Beta',status:'online'});
  const row=which=>updated.get(owner+which)||{id:'msg-'+which,senderId:owner,content:(owner==='owner-a'?'Account A':'Account B')+' original '+which,createdAt:stamp};

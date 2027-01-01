@@ -20,7 +20,7 @@ futures-util = "0.3"
 mime = "0.3"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rpassword = "7"
+rpassword = "8"
 sha2 = "0.10"
 ring = "0.17"
 uuid = { version = "1", features = ["v4", "serde"] }

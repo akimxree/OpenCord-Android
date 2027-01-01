@@ -6,6 +6,8 @@ export const LOCALE_LABELS: Record<Locale, string> = { ru: 'Русский', en:
 
 const STORAGE_KEY = 'opencord.locale';
 const ru = {
+  'camera.zoom': 'Приближение',
+  'camera.zoomFailed': 'Не удалось изменить приближение камеры.',
   'window.panel': 'Панель окна',
   'common.minimize': 'Свернуть',
   'common.close': 'Закрыть',
@@ -633,6 +635,8 @@ const ru = {
 
 export type MessageKey = keyof typeof ru;
 const en: Record<MessageKey, string> = {
+  'camera.zoom': 'Zoom',
+  'camera.zoomFailed': 'Unable to change camera zoom.',
   'window.panel': 'Window controls',
   'common.minimize': 'Minimize',
   'common.close': 'Close',

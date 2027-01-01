@@ -88,7 +88,10 @@ function instrumentCamera() {
       request.reportedFacing=reportedFacing;
       for(const track of stream.getVideoTracks()){
         const nativeSettings=track.getSettings.bind(track);
-        track.getSettings=()=>({...nativeSettings(),facingMode:reportedFacing});
+        let zoom=1;const capabilities=track.getCapabilities.bind(track), apply=track.applyConstraints.bind(track);
+        track.getCapabilities=()=>({...capabilities(),zoom:reportedFacing==='environment'?{min:1,max:4,step:.5}:undefined});
+        track.getSettings=()=>({...nativeSettings(),facingMode:reportedFacing,...(reportedFacing==='environment'?{zoom}:{})});
+        track.applyConstraints=async constraints=>{if(constraints.zoom){audit.zoomRequests??=[];audit.zoomRequests.push({value:constraints.zoom.exact,track,settings:track.getSettings(),constraints});zoom=constraints.zoom.exact;let actual={...constraints};delete actual.zoom;await apply(actual);return;}return apply(constraints);};
       }
       request.streamIndex=audit.streams.length;
       audit.streams.push(stream);request.state='granted';return stream;
@@ -132,6 +135,7 @@ try{
     assert.ok(await button.evaluate(el=>{const r=el.getBoundingClientRect();const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return Boolean(hit&&el.contains(hit));}), 'Camera switch center is not covered');
     await button.tap();await liveFacing(modal,to);
     await modal.getByRole('button',{name:labels[to],exact:true}).waitFor();
+    await page.waitForFunction(()=>document.querySelector('.media-message-recorder')?.dataset.state==='ready');
     check('switch '+from+' → '+to+' uses exact facing video-only request; no two live cameras',await page.evaluate(to=>{
       const r=window.cameraAudit.requests.at(-1),v=r.constraints.video;
       return r.facing===to&&v.facingMode?.exact===to&&!r.constraints.audio&&r.liveVideoAtStart===0&&r.state==='granted';
@@ -167,9 +171,19 @@ try{
   }
   check('Chromium reports native facingMode constraint support',await page.evaluate(()=>navigator.mediaDevices.getSupportedConstraints().facingMode===true));
   let modal=await open();
-  await toggle(modal,'user','environment');
+  await page.evaluate(()=>{window.cameraAudit.delayNext='environment';});
+  await modal.getByRole('button',{name:labels.user,exact:true}).tap();
+  await page.waitForFunction(()=>window.cameraAudit.releasePending!==null);
+  check('rapid switch and record controls cannot overlap pending acquisition',await modal.getByRole('button',{name:labels.user,exact:true}).isDisabled()&&await modal.getByRole('button',{name:'Start recording'}).count()===0);
+  await page.evaluate(()=>{const b=document.querySelector('.media-recorder-switch-camera');for(let i=0;i<5;i++)b?.click();window.cameraAudit.releasePending();});
+  await liveFacing(modal,'environment');await page.waitForFunction(()=>document.querySelector('.media-message-recorder')?.dataset.state==='ready');
+  check('only one camera request survives rapid attempts',await page.evaluate(()=>window.cameraAudit.requests.length===1));
+  const zoom=modal.getByRole('slider',{name:'Zoom'});
+  await zoom.waitFor();await zoom.fill('4');await page.waitForFunction(()=>window.cameraAudit.zoomRequests?.at(-1)?.value===4&&!document.querySelector('.camera-zoom-control input').disabled);
+  check('supported rear camera zoom applies exact bounded hardware constraint preserving resolution',await page.evaluate(()=>{const r=window.cameraAudit.zoomRequests.at(-1),v=document.querySelector('.media-recorder-camera video');return r.value===4&&r.track===v.srcObject.getVideoTracks()[0]&&r.settings.width===1920&&r.settings.height===1080&&r.track.getSettings().width===1920&&r.track.getSettings().height===1080&&r.track.getSettings().frameRate>=29;}));
   check('rear preview is not mirrored',!await mirrored(await liveFacing(modal,'environment')));
   await toggle(modal,'environment','user');
+  check('unsupported front camera does not display fake zoom',await zoom.count()===0);
   check('front preview is mirrored',await mirrored(await liveFacing(modal,'user')));
   check('opening and switching camera never acquired microphone',await page.evaluate(()=>window.cameraAudit.requests.every(r=>!r.constraints.audio)));
   await page.evaluate(()=>{window.cameraAudit.failNext='environment';window.rollbackOffset=window.cameraAudit.requests.length;});
@@ -201,7 +215,7 @@ try{
   await page.evaluate(()=>window.cameraAudit.unsupportedFacing=false);
   await recordAndSend(modal,'user');
 
-  modal=await open();await toggle(modal,'user','environment');await recordAndSend(modal,'environment');
+  modal=await open();await toggle(modal,'user','environment');check('new rear camera resets to reported zoom',await modal.getByRole('slider',{name:'Zoom'}).inputValue()==='1');await recordAndSend(modal,'environment');
 
   modal=await open();await toggle(modal,'user','environment');
   await modal.getByRole('button',{name:'Close',exact:true}).tap();await modal.waitFor({state:'detached'});

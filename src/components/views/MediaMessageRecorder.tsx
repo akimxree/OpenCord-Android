@@ -1,3 +1,4 @@
+import { useCameraZoom } from '../../features/media-message/cameraZoom';
 import { useEffect, useRef, useState } from 'react';
 import { Mic, Video, Square, Send, SwitchCamera } from 'lucide-react';
 import { Modal } from '../ui';
@@ -65,14 +66,19 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
   const [sizeLimited,setSizeLimited]=useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState('');
-  const [state, setState] = useState<'ready' | 'switching' | 'starting' | 'recording' | 'stopping' | 'preview' | 'sending'>('ready');
+  const [state, updateState] = useState<'ready' | 'switching' | 'starting' | 'recording' | 'stopping' | 'preview' | 'sending'>('ready');
+  const stateRef=useRef<typeof state>('ready');
+  const setState=(next:typeof state)=>{stateRef.current=next;updateState(next);};
   const [error, setError] = useState('');
+  const zoom=useCameraZoom(setError);
+  const trackCleanup=useRef<(()=>void)|null>(null);
   const {seconds:limit,maxBytes}=RECORDING_LIMITS[kind];
   const release = () => {
     if (stopTimer.current !== null) clearInterval(stopTimer.current);
     stopTimer.current = null;
     if(deadlineTimer.current!==null)clearTimeout(deadlineTimer.current);
     deadlineTimer.current=null;
+    trackCleanup.current?.();trackCleanup.current=null;zoom.attach(null);
     stopTracks(stream.current);
     stream.current = null;
     if (preview.current) preview.current.srcObject = null;
@@ -89,7 +95,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
   }, []);
   const stop = () => {
     const current = recorder.current;
-    if (current?.state === 'recording' || current?.state === 'paused') {
+    if (stateRef.current==='recording' && (current?.state === 'recording' || current?.state === 'paused')) {
       stoppedAt.current ??= performance.now();
       setElapsed(Math.min(limit,Math.floor((stoppedAt.current-startedAt.current)/1000)));
       setState('stopping');
@@ -114,6 +120,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
       }
     }catch{/* use negotiated lower-capability camera */}
     if(!valid()){stopTracks(media);return false;}
+    if(videoTrack.readyState!=='live'||stream.current!==media)throw new Error(t('chat.cameraSwitchFailed'));
     const settings=videoTrack.getSettings();
     if(exact&&settings.facingMode&&settings.facingMode!==requested)throw new Error(t('chat.cameraSwitchFailed'));
     const actual=settings.facingMode==='user'||settings.facingMode==='environment'?settings.facingMode:requested;
@@ -121,7 +128,18 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
     setCaptureInfo([settings.width&&settings.height?`${settings.width}×${settings.height}`:'',settings.frameRate?`${Math.round(settings.frameRate)} FPS`:''].filter(Boolean).join(' · '));
     if(preview.current){preview.current.srcObject=media;void preview.current.play().catch(()=>undefined);}
     setCameraPreview(true);
-    return true;
+    zoom.attach(videoTrack);
+    // A granted camera may still be starting during a rapid lens switch.
+    // Wait for this exact preview source to produce a decoded frame.
+    const element=preview.current;
+    const deadline=performance.now()+4000;
+    while(valid()&&stream.current===media&&videoTrack.readyState==='live'){
+      if(element?.srcObject===media&&element.readyState>=2&&element.videoWidth>0&&element.videoHeight>0)return true;
+      if(performance.now()>=deadline)throw new Error(t('chat.cameraSwitchFailed'));
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    if(!valid()){stopTracks(media);return false;}
+    throw new Error(t('chat.cameraSwitchFailed'));
   };
   const openExactCamera=async(facing:CameraFacing,valid:()=>boolean)=>{
     const devices=navigator.mediaDevices;
@@ -134,7 +152,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
     return configureCamera(media,facing,true,valid);
   };
   const switchCamera=async()=>{
-    if(kind!=='video'||state!=='ready'||starting.current)return;
+    if(kind!=='video'||stateRef.current!=='ready'||starting.current||zoom.isBusy())return;
     const devices=navigator.mediaDevices;
     if(!devices?.getUserMedia||devices.getSupportedConstraints?.().facingMode!==true){
       setError(t('chat.cameraSwitchFailed'));return;
@@ -162,7 +180,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
     }
   };
   const start = async () => {
-    if (state !== 'ready' || starting.current) return;
+    if (stateRef.current !== 'ready' || starting.current || zoom.isBusy()) return;
     starting.current = true;
     const session = ++generation.current;
     const valid = () => active.current && !cancelled.current && generation.current === session;
@@ -201,6 +219,10 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
       stream.current=media;
       if(!media.getAudioTracks().some(track=>track.readyState==='live'))throw new Error(t('chat.mediaRecorderUnavailable'));
       if(kind==='video'&&!await configureCamera(media,cameraFacing,explicitlySelectedCamera.current,valid))return;
+      if(!valid()||stream.current!==media||!media.getTracks().every(track=>track.readyState==='live'))throw new Error(t('chat.mediaRecorderUnavailable'));
+      const captureEnded=()=>{if(!valid()||stream.current!==media)return;cancelled.current=true;try{if(recorder.current?.state!=='inactive')recorder.current?.stop();}catch{}release();if(active.current){setError(t('chat.mediaRecorderUnavailable'));setState('ready');}};
+      for(const track of media.getTracks())track.addEventListener('ended',captureEnded);
+      trackCleanup.current=()=>{for(const track of media.getTracks())track.removeEventListener('ended',captureEnded);};
       let started = false;
       for (const mimeType of [...supported, undefined]) {
         let current: MediaRecorder;
@@ -234,8 +256,10 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
         };
         current.onstop = () => {
           if (generation.current !== session || recorder.current !== current) return;
-          release();
+          const tracksLive=media.getTracks().every(track=>track.readyState==='live');
+          release();recorder.current=null;
           if (!valid()) return;
+          if(!tracksLive){setError(t('chat.mediaRecorderUnavailable'));setState('ready');return;}
           // Preserve the actual encoded container. In particular never label
           // an MP4 fallback as a .webm attachment.
           const encoded = recordingMime(kind, current.mimeType || chunks[0]?.type || mimeType || '');
@@ -256,7 +280,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
         }
       }
       if (!started) throw new Error(t('chat.mediaRecorderUnavailable'));
-      setState('recording'); startedAt.current = performance.now();
+      startedAt.current = performance.now(); setState('recording');
       deadlineTimer.current=window.setTimeout(stop,limit*1000);
       stopTimer.current = window.setInterval(() => {
         const seconds = Math.floor((performance.now() - startedAt.current) / 1000);
@@ -269,14 +293,14 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
     } finally { if (generation.current === session) starting.current = false; }
   };
   const send = async () => {
-    if (!file || state !== 'preview' || viewOnce&&!protectedReady) return;
+    if (!file || stateRef.current !== 'preview' || viewOnce&&!protectedReady) return;
     setState('sending');
     try { if(!protectedClientId.current)protectedClientId.current=crypto.randomUUID();await onSend(file,{viewOnce,durationMs:Math.round(recordedDuration*1000),clientId:protectedClientId.current}); if (active.current) onClose(); }
     catch (problem) { if (active.current) { setError(String(problem)); setState('preview'); } }
   };
   return <Modal title={t(kind === 'voice' ? 'chat.voiceMessage' : 'chat.videoMessage')} onClose={onClose} closeLabel={t('common.close')}
     size="md" className="media-message-modal" footer={<div className="media-recorder-actions">
-      {state === 'ready' && <button className="oc-btn oc-btn--primary" onClick={()=>void start()}>{kind==='voice'?<Mic size={18}/>:<Video size={18}/>} {t('chat.recordStart')}</button>}
+      {state === 'ready' && <button className="oc-btn oc-btn--primary" disabled={zoom.isBusy()} onClick={()=>void start()}>{kind==='voice'?<Mic size={18}/>:<Video size={18}/>} {t('chat.recordStart')}</button>}
       {state === 'recording' && <button className="oc-btn oc-btn--danger" onClick={stop}><Square size={18}/> {t('chat.recordStop')}</button>}
       {state === 'preview' && <button className="oc-btn oc-btn--primary" disabled={viewOnce&&!protectedReady} onClick={()=>void send()}><Send size={18}/> {t('common.send')}</button>}
       {(state==='switching'||state==='starting'||state==='stopping'||state==='sending')&&<p role="status">{t('common.loading')}</p>}
@@ -286,8 +310,9 @@ export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=f
         <div className="media-recorder-camera" data-facing={cameraFacing} data-live={cameraPreview}><video ref={preview} autoPlay muted playsInline/></div>
         <div className="media-recorder-camera-options">
           <span className="media-recorder-camera-facing" aria-live="polite">{t(cameraFacing==='user'?'chat.frontCamera':'chat.rearCamera')}</span>
-          <button type="button" className="oc-btn media-recorder-switch-camera" disabled={state!=='ready'} onClick={()=>void switchCamera()} aria-label={t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}><SwitchCamera size={18}/>{t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}</button>
+          <button type="button" className="oc-btn media-recorder-switch-camera" disabled={state!=='ready'||zoom.isBusy()} onClick={()=>void switchCamera()} aria-label={t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}><SwitchCamera size={18}/>{t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}</button>
         </div>
+        {zoom.render(state!=='ready'&&state!=='recording')}
       </>}
 
       {oneViewAvailable&&state==='preview'&&<OneViewToggle kind={kind} value={viewOnce} onChange={setViewOnce}/>}{(state==='preview'||state==='sending')&&(!viewOnce||protectedReady)&&<MediaPlayer src={url} kind={kind==='video'?'video':'audio'} durationHint={recordedDuration}/>}

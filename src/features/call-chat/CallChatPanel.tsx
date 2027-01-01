@@ -3,7 +3,7 @@ import { Download, File, FileImage, Film, Mic, Reply, Pin, X } from 'lucide-reac
 import { Avatar } from '../../components/ui';
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
 import type { Attachment, Message } from '../chat/types';
-import { formatBytes } from '../chat/types';
+import { formatBytes, hasMessageArrivalMotion } from '../chat/types';
 import { t, useLocale, e2eeDisplayText } from '../../localization';
 
 export interface CallChatPanelProps {
@@ -94,7 +94,7 @@ export function CallChatPanel({
             const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} id={`message-${message.id}`} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               <span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span>{!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
-              <div className="stream-message-body">
+              <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
                 {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {

@@ -113,7 +113,7 @@ import {
 } from './features/sounds/uiSounds';
 import './features/sounds/uiSounds.css';
 import {
-  CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, formatMessageDate, messagePreviewText,
+  CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, formatMessageDate, messagePreviewText, messageArrivalMotion, hasMessageArrivalMotion,
   type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type ConversationSummary, type ConversationPreferences, type DirectConversation,
   type InboxNotification, type Message, type MessageActionEvent, type MessageCreatedEvent,
   type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type OutboxEntry,
@@ -277,9 +277,9 @@ function outboxToMessage(entry: OutboxEntry): Message {
   };
 }
 
-function mergeOutboxMessages(current: Message[], entries: OutboxEntry[], conversationId: string | null): Message[] {
+function mergeOutboxMessages(current: Message[], entries: OutboxEntry[], conversationId: string | null, arrivalMotionUntil?: number): Message[] {
   const ids = new Set(current.map((item) => item.id));
-  const missing = entries.filter((entry) => conversationId !== null && entry.conversationId === conversationId && !ids.has(entry.clientId)).map(outboxToMessage);
+  const missing = entries.filter((entry) => conversationId !== null && entry.conversationId === conversationId && !ids.has(entry.clientId)).map(entry => ({ ...outboxToMessage(entry), arrivalMotionUntil }));
   if (missing.length === 0) return current;
   return [...current, ...missing].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
@@ -687,6 +687,13 @@ export default function App() {
   const callMinimizedRef = useRef(callMinimized); callMinimizedRef.current = callMinimized;
   const activeViewRef = useRef(activeView);
   const androidScreenRef = useRef(androidScreen);
+  // Motion applies to live insertions on the visible timeline only; loading
+  // history, returning to a section, receipts and old outbox restore are static.
+  const liveMessageMotion = () => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.visibilityState !== 'visible' || activeViewRef.current !== 'chat' || (isAndroidRuntime && androidScreenRef.current !== 'chat')) return undefined;
+    if (!callMinimizedRef.current && activeCallConversationRef.current === conversationIdRef.current && callStatusRef.current !== 'idle' && !callChatOpenRef.current) return undefined;
+    return messageArrivalMotion();
+  };
   const authUserIdRef = useRef<string | null>(authUser?.id ?? null);
   const authSessionEpochRef = useRef(0);
   // Update before any effects so an old account's responses cannot commit
@@ -1433,8 +1440,9 @@ export default function App() {
           announce(t('inbox.newMessage', { name: senderName }));
         }
         if (!belongsToCurrent) return;
+        const arrivalMotionUntil = liveMessageMotion();
         setMessages((current) => [...current, {
-          id: payload.message.id,
+          id: payload.message.id, arrivalMotionUntil,
           text: payload.message.content,
           time: formatMessageTime(payload.message.createdAt),
           mine: payload.message.senderId === authUser.id,
@@ -2148,8 +2156,9 @@ export default function App() {
       const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyId, clientId });
       if (!sessionIsCurrent(epoch,owner) || conversationIdRef.current !== conversationId) { void loadConversationsRef.current(); return; }
       messageIdsRef.current.add(sent.id);
+      const arrivalMotionUntil = liveMessageMotion();
       setMessages((items) => items.some((item) => item.id === sent.id) ? items : [...items, {
-        id: sent.id,
+        id: sent.id, arrivalMotionUntil,
         text: sent.content,
         time: formatMessageTime(sent.createdAt),
         mine: true,
@@ -2174,7 +2183,7 @@ export default function App() {
         const next = [...outboxRef.current.filter((item) => item.clientId !== clientId), entry];
         outboxRef.current = next;
         setOutbox(next);
-        if (conversationIdRef.current === conversationId) { messageIdsRef.current.add(clientId); setMessages((current) => mergeOutboxMessages(current, [entry], conversationIdRef.current)); setDraft(''); setReplyTarget(null); pendingSendRef.current = null; }
+        if (conversationIdRef.current === conversationId) { messageIdsRef.current.add(clientId); const arrivalMotionUntil=liveMessageMotion(); setMessages((current) => mergeOutboxMessages(current, [entry], conversationIdRef.current, arrivalMotionUntil)); setDraft(''); setReplyTarget(null); pendingSendRef.current = null; }
       } else {
         playSound('sendError');
         setMessagesError(String(error));
@@ -2329,8 +2338,9 @@ export default function App() {
     const item = result.message;
     if (!messageIdsRef.current.has(item.id)) {
       messageIdsRef.current.add(item.id);
+      const arrivalMotionUntil = liveMessageMotion();
       setMessages((current) => [...current, {
-        id: item.id,
+        id: item.id, arrivalMotionUntil,
         text: item.content,
         time: formatMessageTime(item.createdAt),
         mine: true,
@@ -2778,7 +2788,7 @@ export default function App() {
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
           {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={endMessageSwipe} onPointerCancel={() => endMessageSwipe()} onPointerLeave={event => { if (!messageSwipeOriginRef.current?.locked && event.pointerType === "mouse") endMessageSwipe(); }}>
             <span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span><Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
-            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <DevBadge username={message.mine ? authUser.username : peer?.username} /> <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
+            <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <DevBadge username={message.mine ? authUser.username : peer?.username} /> <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
               const isAudio = attachment.mimeType.startsWith('audio/');

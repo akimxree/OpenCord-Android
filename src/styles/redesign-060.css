@@ -165,3 +165,51 @@ html[data-oc-platform="android"] :is(.oc-dialog,.p2p-panel) {transform-origin:ce
 .oc-dialog input[type=checkbox]:checked::before,.oc-workspace input[type=checkbox]:checked::before {transform:scale(1);}
 
 .p2p-chat-notice>svg {flex:none;color:var(--color-primary);margin-top:1px;}
+
+/* Motion is event-scoped, not a mount animation for every historical row.
+   Individual translate does not overwrite the swipe-reply transform. */
+.oc-workspace .stream-message { animation: none !important; }
+@keyframes oc-midnight-arrival {
+  from { opacity: .48; translate: 0 3px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes oc-midnight-fade {
+  from { opacity: .76; }
+  to { opacity: 1; }
+}
+@keyframes oc-midnight-overlay-in {
+  from { opacity: .65; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .oc-workspace .stream-message-body--arrival { animation: oc-midnight-arrival 160ms ease-out both; }
+  /* Navigation and call opening fade without moving the header, timeline,
+     keyboard anchors or decoded WebRTC media. Existing drag settles remain. */
+  html[data-oc-platform="android"] .oc-workspace[data-android-screen="list"] > .inbox-panel,
+  html[data-oc-platform="android"] .oc-workspace[data-android-screen="chat"] > .conversation-stage,
+  html[data-oc-platform="android"] :is(.feature-view,.p2p-panel,.call-panel,.voice-call-panel,.call-chat-panel) {
+    animation: oc-midnight-fade 160ms ease-out both;
+  }
+  html[data-oc-platform="android"] :is(.oc-dialog,.composer-media-picker,.composer-emoji-picker,.composer-reply-banner,.composer-clipboard-preview) {
+    animation: oc-midnight-overlay-in 150ms ease-out both;
+  }
+  html[data-oc-platform="android"] :is(.waiting-call-banner,.pinned-message-strip,.call-options-popover,.call-device-settings) {
+    animation: oc-midnight-fade 140ms ease-out both;
+  }
+  html[data-oc-platform="android"] :is(.android-appbar-button,.stage-action,.android-back,.composer-tool,.composer-send,.call-control,.rail-item,.rail-status,.oc-dialog__close,.call-chat-close) {
+    transition: color 130ms ease, background-color 130ms ease, border-color 130ms ease, opacity 130ms ease !important;
+  }
+}
+/* No icon nudge or scaling on selection/press (including synthesized hover). */
+html[data-oc-platform="android"] :is(.android-appbar-button,.stage-action,.android-back,.composer-tool,.composer-send,.call-control,.rail-item,.rail-status,.oc-dialog__close,.call-chat-close):is(:hover,:active) {
+  transform: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .oc-workspace .stream-message-body--arrival,
+  html[data-oc-platform="android"] :is(.feature-view,.p2p-panel,.call-panel,.voice-call-panel,.call-chat-panel,.oc-dialog,.composer-media-picker,.composer-emoji-picker,.composer-reply-banner,.composer-clipboard-preview,.waiting-call-banner,.pinned-message-strip,.call-options-popover,.call-device-settings) {
+    animation: none !important;
+  }
+  html[data-oc-platform="android"] :is(.android-appbar-button,.stage-action,.android-back,.composer-tool,.composer-send,.call-control,.rail-item,.rail-status,.oc-dialog__close,.call-chat-close) {
+    transition: none !important;
+  }
+}

@@ -33,7 +33,12 @@ export type Message = {
   reactions: Reaction[];
   receipts: Receipt[];
   pending?: boolean;
+  /** Ephemeral UI-only marker; never persisted or set by a history load. */
+  arrivalMotionUntil?: number;
 };
+/** A short-lived local rendering hint, not a message timestamp. */
+export const messageArrivalMotion = () => performance.now() + 260;
+export const hasMessageArrivalMotion = (message: Message) => message.arrivalMotionUntil !== undefined && message.arrivalMotionUntil > performance.now();
 export type OutboxEntry = {
   clientId: string;
   conversationId: string;

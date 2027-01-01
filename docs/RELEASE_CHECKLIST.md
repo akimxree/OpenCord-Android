@@ -1,5 +1,7 @@
 # OpenCord Android 0.5.3 Android layout hotfix checklist
 
+> **Historical snapshot:** this checklist records older release work and does not attest to the 0.6.0 candidate. For each new release verify the exact commit, CI results, real-device and backend integration checks, original signing continuity, SHA-256, signed update manifest and approved published assets independently. See [release engineering](RELEASING.md) and [release history](../CHANGELOG.md).
+
 - Candidate: v0.5.3, versionCode 5003, package com.opencord.desktop, minSdk 24, targetSdk 36, universal four ABIs.
 - Run all UI regressions including test:ui:051, test:ui:052 and test:ui:053, TypeScript, production build and native Rust tests. Verify original APK certificate and original update-manifest signing key before publishing. Do not publish compile-only CI artifacts.
 

@@ -32,7 +32,7 @@ OpenCord is an open-source messenger with device-encrypted direct-message text a
 - Front/rear camera switching in calls and video messages; swipe replies, compact recorder and attachments on mobile.
 - Can request consent-based control of a Windows host. Android cannot be controlled remotely by OpenCord.
 
-The 0.5.4 release series expanded persistent community admission/retry, local media ownership and device routing, and hardened account/session/remote-input boundaries. See [release history](CHANGELOG.md) for individual releases; the download link always points to the latest published build.
+**0.6.0 highlights:** the Midnight visual system unifies both clients and repository sites with a cold graphite and silver-blue palette, a refreshed brand mark, and consistent messaging, call, profile and community controls. Invisible automatically hides account last-seen without changing the saved privacy preference or Do not disturb behavior. Earlier 0.5.4 changes introduced persistent community admission/retry and improved media ownership, device routing and session boundaries. See [release history](CHANGELOG.md); the download link always points to the latest published build.
 
 ### Screenshots
 
@@ -129,11 +129,13 @@ npm run typecheck
 npm run build
 npm run test:ui
 npm run test:ui:054
+npm run test:ui:060
+node server/tests/qa_presence_privacy.mjs
 cargo test --locked --manifest-path server/Cargo.toml
 cargo test --lib --locked --manifest-path src-tauri/Cargo.toml
 ~~~
 
-GitHub Actions runs build, Rust tests and browser checks. The browser suite uses synthetic Tauri IPC, synthetic accounts and real WebRTC where applicable; native media/device behavior also needs real device testing. A successful synthetic test is not a guarantee about every device or network.
+The deterministic presence SQL fixture uses Node.js 24 or newer (the CI runtime is Node.js 26); it is not a substitute for real PostgreSQL/API validation. GitHub Actions runs build, Rust tests and browser checks. The browser suite uses synthetic Tauri IPC, synthetic accounts and real WebRTC where applicable; native media/device behavior also needs real device testing. A successful synthetic test is not a guarantee about every device or network.
 
 ### Repository map
 
@@ -179,6 +181,8 @@ Bug reports and feature requests are welcome via [GitHub Issues](https://github.
 ## OpenCord для Android
 
 OpenCord — мессенджер с открытым исходным кодом, шифрованием текста личных сообщений и содержимого вложений на устройстве, статусами пользователей, голосовыми и видеозвонками, демонстрацией экрана и постоянными P2P-сообществами. Клиенты для Windows и Android подключаются к одному серверу; сервер можно развернуть самостоятельно.
+
+**Новое в 0.6.0:** общая дизайн-система Midnight (холодный графит, серебристо-синие акценты и обновлённый знак), единые элементы переписки, звонков, профиля и сообществ, а также оформление обоих сайтов. «Невидимка» автоматически скрывает последнее посещение, не меняя сохранённую настройку приватности и режим «Не беспокоить». Ссылка на скачивание всегда ведёт к последней опубликованной сборке.
 
 ### Возможности
 

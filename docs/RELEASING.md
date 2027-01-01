@@ -2,6 +2,18 @@
 
 This runbook is for maintainers. It covers versioning, Android signing-key safety, local builds, update-manifest signatures, GitHub publication and post-release verification.
 
+> **Maintainer gate:** this is a parameterized runbook, not permission to publish. Confirm the exact approved release version, source commit, final artifact bytes, signing identity, validation results and publication authorization before any tag, push, upload or release edit. Never copy a historical tag into a release command.
+
+Use the following variables in the same PowerShell session, beginning at the verified repository checkout:
+
+```powershell
+$Version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+$ApprovedVersion = Read-Host 'Enter the explicitly approved release version'
+if ($Version -ne $ApprovedVersion) { throw 'Source version is not the approved release version' }
+$Tag = "v$Version"
+$Apk = "app-universal-release.apk"
+```
+
 ## Release inputs
 
 Keep these items outside the repository and back them up in separate protected locations:
@@ -46,7 +58,7 @@ Do not generate a new key for an update to an already published OpenCord package
 
 ## 1. Choose versionName and versionCode
 
-Use semantic versioning for `versionName`. Keep the numeric Android `versionCode` strictly increasing; in this project patch releases use 4000 + the patch number, for example 0.4.2 becomes 4002 and 0.4.8 becomes 4005. After building, inspect:
+Use semantic versioning for `versionName` and keep the generated numeric `versionCode` strictly increasing. The current 0.6.0 candidate is expected to produce versionCode 6000; verify the generated value and ensure it is greater than the previous public release. Update CI assertions when choosing another version. After building, inspect:
 
 ```text
 src-tauri/gen/android/app/tauri.properties
@@ -72,6 +84,10 @@ npm ci
 npm run typecheck
 npm run build
 npm run test:ui
+npm run test:ui:054
+npm run test:ui:060
+# Node.js 24+ for this deterministic SQL fixture; real PostgreSQL/API testing is separate.
+node server/tests/qa_presence_privacy.mjs
 cargo test --locked --manifest-path server/Cargo.toml
 cargo test --lib --locked --manifest-path src-tauri/Cargo.toml
 git diff --check
@@ -88,7 +104,7 @@ Confirm that no JKS, PEM, `google-services.json`, APK, password file, user expor
 
 ## Optional unsigned universal compilation (not a release)
 
-The manually dispatched **Build Android universal UNSIGNED (not for installation)** workflow checks that the optimized code can produce one APK for arm64-v8a, armeabi-v7a, x86 and x86_64 without any signing inputs. Its isolated CI checkout temporarily removes the release signing assignment and restores the tracked Gradle file immediately afterward. It verifies package `com.opencord.desktop`, versionName 0.5.3, versionCode 5003, minSdk 24, targetSdk 36, all four ABIs, and the absence of valid signing. It has read-only GitHub permissions, no publication step and a three-day artifact retention.
+The manually dispatched **Build Android universal UNSIGNED (not for installation)** workflow checks that the optimized code can produce one APK for arm64-v8a, armeabi-v7a, x86 and x86_64 without any signing inputs. Its isolated CI checkout temporarily removes the release signing assignment and restores the tracked Gradle file immediately afterward. It verifies package `com.opencord.desktop`, the candidate versionName 0.6.0, versionCode 6000, minSdk 24, targetSdk 36, all four ABIs, and the absence of valid signing. It has read-only GitHub permissions, no publication step and a three-day artifact retention.
 
 **Do not install or sign the CI artifact for publication.** Its Firebase client configuration is synthetic, intended only to compile the native project. Use the original signing-key host to rebuild the APK with genuine production `google-services.json` supplied separately by the maintainer. Firebase client configuration is not the backend service-account credential. Do not copy the latter into an APK, CI artifact or repository.
 
@@ -123,24 +139,24 @@ Do not publish a debug-signed or differently signed build.
 Use Android SDK Build Tools `apksigner`:
 
 ```powershell
-apksigner verify --verbose --print-certs .\app-universal-release.apk
+apksigner verify --verbose --print-certs $Apk
 ```
 
 Record the certificate SHA-256 digest and compare it with the previous public release. It must be identical. Also inspect the package and version:
 
 ```powershell
-aapt dump badging .\app-universal-release.apk |
+aapt dump badging $Apk |
   Select-String package:,versionCode,versionName,sdkVersion,targetSdkVersion
 ```
 
-Expected package identity is `com.opencord.desktop`, minimum SDK 24, and a version higher than the previous release. Install over an older signed APK with `adb install -r`; Android must accept it as an update and retain the application data. Test sign-in, one new encrypted message, an existing encrypted conversation, a call and push delivery when applicable.
+Expected package identity is `com.opencord.desktop`, minimum SDK 24, target SDK 36, all four supported ABIs for the universal package, and a version higher than the previous release. For the 0.6.0 candidate require versionName 0.6.0 and versionCode 6000. Install over an older signed APK with `adb install -r`; Android must accept it as an update and retain the application data. Test sign-in, one new encrypted message, an existing encrypted conversation, a call and push delivery when applicable.
 
 ## 5. Generate checksums and sign the update manifest
 
 Hash the final APK:
 
 ```powershell
-$hash = (Get-FileHash .\app-universal-release.apk -Algorithm SHA256).Hash.ToLower()
+$hash = (Get-FileHash $Apk -Algorithm SHA256).Hash.ToLower()
 ```
 
 Write `SHA256SUMS`:
@@ -167,13 +183,13 @@ Sign the manifest for the exact final APK:
 
 ```powershell
 $date = Get-Date -Format yyyy-MM-dd
-$url = 'https://github.com/akimxree/OpenCord-Android/releases/download/v0.4.8/app-universal-release.apk'
-$notes = 'OpenCord 0.4.8: reliability and security fixes.'
+$url = "https://github.com/akimxree/OpenCord-Android/releases/download/$Tag/$Apk"
+$notes = Get-Content RELEASE_NOTES.md -Raw
 
 node scripts/sign_update_manifest.mjs `
   C:\secure\opencord-update-key.pem `
   .\manifest.json `
-  0.4.8 `
+  $Version `
   $url `
   $hash `
   $notes `
@@ -184,35 +200,35 @@ The argument order is `<private-key.pem> <out.json> <version> <url> <sha256> [no
 
 ## 6. Commit, tag and publish
 
-Commit the source and documentation on `stable`, push and wait for the validation workflow. Create a new annotated tag for a new version:
+Only after explicit approval of the exact source and public release, commit the source and documentation on `stable`, push and wait for the validation workflow. Create a new annotated tag for a new version:
 
 ```powershell
-git tag -a v0.4.8 -m "OpenCord for Android v0.4.8"
+git tag -a $Tag -m "OpenCord for Android $Tag"
 git push origin stable
-git push origin v0.4.8
+git push origin $Tag
 ```
 
 Do not rewrite historical release tags. If an already-published binary is defective, publish a higher patch version.
 
-Upload the final assets:
+Upload the final assets to the authorized unpublished draft (do not overwrite released assets):
 
 ```powershell
-gh release upload v0.4.8 .\app-universal-release.apk .\SHA256SUMS .\manifest.json --clobber
-gh release edit v0.4.8 --notes-file RELEASE_NOTES.md
+gh release upload $Tag $Apk .\SHA256SUMS .\manifest.json
+gh release edit $Tag --notes-file RELEASE_NOTES.md
 ```
 
-For a new release, use `gh release create v0.4.8 --title "OpenCord for Android 0.4.8" --notes-file RELEASE_NOTES.md` with the same assets.
+For a new release, use `gh release create $Tag --title "OpenCord for Android $Version" --notes-file RELEASE_NOTES.md` with the same assets.
 
 ## 7. Verify the published release
 
 Download the public assets into an empty directory and verify them independently from the build folder:
 
 ```powershell
-gh release download v0.4.8 --pattern app-universal-release.apk
-gh release download v0.4.8 --pattern SHA256SUMS
-Get-FileHash .\app-universal-release.apk -Algorithm SHA256
-apksigner verify --verbose --print-certs .\app-universal-release.apk
-gh release view v0.4.8 --json tagName,assets,url,body
+gh release download $Tag --pattern $Apk
+gh release download $Tag --pattern SHA256SUMS
+Get-FileHash $Apk -Algorithm SHA256
+apksigner verify --verbose --print-certs $Apk
+gh release view $Tag --json tagName,assets,url,body
 ```
 
 Install the downloaded APK over the prior version on a disposable test device. Verify the version, preserved encrypted history, updater detection, a direct message, a call and notification behavior. Check that no signed-in session is needed to download the release.

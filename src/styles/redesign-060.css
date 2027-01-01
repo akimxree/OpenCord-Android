@@ -171,7 +171,7 @@ html[data-oc-platform="android"] :is(.oc-dialog,.p2p-panel) {transform-origin:ce
 .oc-workspace .stream-message { animation: none !important; }
 @keyframes oc-midnight-arrival {
   from { opacity: .48; translate: 0 3px; }
-  to { opacity: 1; translate: 0 0; }
+  to { opacity: 1; translate: none; }
 }
 @keyframes oc-midnight-fade {
   from { opacity: .76; }
@@ -182,7 +182,7 @@ html[data-oc-platform="android"] :is(.oc-dialog,.p2p-panel) {transform-origin:ce
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .oc-workspace .stream-message-body--arrival { animation: oc-midnight-arrival 160ms ease-out both; }
+  .oc-workspace .stream-message-body--arrival { animation: oc-midnight-arrival 160ms ease-out; }
   /* Navigation and call opening fade without moving the header, timeline,
      keyboard anchors or decoded WebRTC media. Existing drag settles remain. */
   html[data-oc-platform="android"] .oc-workspace[data-android-screen="list"] > .inbox-panel,

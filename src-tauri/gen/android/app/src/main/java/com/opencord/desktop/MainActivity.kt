@@ -29,6 +29,7 @@ class MainActivity : TauriActivity() {
   // before revealing any protected content. Old WebViews cannot clear leases.
   private val protectedLeases = mutableSetOf<String>()
   @Volatile private var protectedGeneration = 0L
+  internal fun protectedWindowVerified(): Boolean = !isDestroyed && protectedLeases.isNotEmpty() && (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
   private class ProtectedWindowBridge(private val activity: MainActivity, private val generation: Long) {
     @JavascriptInterface fun acquire(lease: String): Boolean = activity.setProtectedLease(generation, lease, true)
     @JavascriptInterface fun release(lease: String): Boolean = activity.setProtectedLease(generation, lease, false)

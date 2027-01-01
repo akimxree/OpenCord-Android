@@ -325,11 +325,28 @@ html[data-oc-platform="android"] .p2p-compose .p2p-schedule-tool{width:44px;heig
 @media(max-width:620px){.p2p-compose .p2p-ttl-tool{width:44px;height:44px}.p2p-compose{flex-wrap:wrap}.p2p-compose input:not([type=file]){min-width:88px}}
 
 html[data-oc-platform="android"] .p2p-compose .p2p-ttl-tool{width:44px;height:44px}
-
+/* Room recording controls and cards. Compact 44px icon targets leave the
+   middle input usable even with file, schedule and protection actions. */
+.p2p-record-menu{display:flex;flex-wrap:wrap;gap:6px;padding:8px;border:1px solid var(--oc-border);border-radius:12px;background:var(--oc-raised);min-width:0}
+.p2p-record-menu>.oc-btn{flex:1;min-height:44px;min-width:0;justify-content:center;white-space:normal}
+.p2p-compose .p2p-composer-icon,.p2p-compose .p2p-record-tool {display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.p2p-compose .p2p-record-tool{flex:none;width:38px;height:38px;padding:0;border:1px solid var(--oc-border);border-radius:10px;background:var(--oc-surface);color:var(--oc-text-muted)}
+.p2p-compose .p2p-record-tool:disabled{opacity:.42}
+.p2p-compose .p2p-file-label>svg,.p2p-composer-send>svg{display:none}
+.p2p-recorded-msg .oc-one-view-card,.p2p-recorded-player,.p2p-recorded-deferred{max-width:100%;min-width:0}
+.p2p-recorded-deferred{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.p2p-recorded-deferred .oc-btn{min-height:44px;white-space:normal}
 html[data-oc-platform="android"] .p2p-compose{gap:4px}
 html[data-oc-platform="android"] .p2p-compose :is(.p2p-composer-icon,.p2p-record-tool,.p2p-schedule-tool,.p2p-ttl-tool){box-sizing:border-box;display:grid;place-items:center;flex:0 0 44px!important;width:44px!important;height:44px!important;min-width:44px!important;max-width:44px!important;padding:0!important}
 html[data-oc-platform="android"] .p2p-compose :is(.p2p-composer-icon,.p2p-record-tool,.p2p-schedule-tool,.p2p-ttl-tool)>svg{display:block;width:20px;height:20px;flex:none}
 html[data-oc-platform="android"] .p2p-compose :is(.p2p-file-text,.p2p-composer-send>span){display:none}
-html[data-oc-platform="android"] .p2p-compose{display:flex;flex-wrap:nowrap;gap:4px}
-.p2p-file-label>svg,.p2p-composer-send>svg{display:none}
-html[data-oc-platform="android"] .p2p-compose :is(.p2p-file-label,.p2p-composer-send)>svg{display:block}
+html[data-oc-platform="android"] .p2p-compose input:not([type=file]){min-width:50px}
+
+.p2p-chat{position:relative}
+.p2p-record-menu{position:absolute;z-index:6;bottom:64px;left:8px;right:8px;box-shadow:0 12px 30px rgba(0,0,0,.4)}
+html[data-oc-platform="android"] .p2p-compose{flex-wrap:nowrap}
+@media(max-width:380px){
+ html[data-oc-platform="android"] .p2p-compose{display:grid;grid-template-columns:repeat(5,44px);justify-content:space-between;gap:4px}
+ html[data-oc-platform="android"] .p2p-compose input:not([type=file]){grid-column:1/-1;grid-row:1;width:100%;min-width:0}
+ html[data-oc-platform="android"] .p2p-record-menu{bottom:111px}
+}

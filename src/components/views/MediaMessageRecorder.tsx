@@ -40,7 +40,8 @@ function recordingMime(kind: RecordingKind, value: string): { type: string; exte
   return null;
 }
 
-export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=false }: { kind: RecordingKind; onSend: (file: File, options?:{viewOnce:boolean;durationMs:number;clientId:string}) => Promise<void>; onClose: () => void; oneViewAvailable?:boolean }) {
+export type RecordingDelivery={viewOnce:boolean;durationMs:number;clientId:string};
+export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=false }: { kind: RecordingKind; onSend: (file: File, options:RecordingDelivery) => Promise<void>; onClose: () => void; oneViewAvailable?:boolean }) {
   const locale=useLocale();
   const [viewOnce,setViewOnce]=useState(false);const protectedReady=useAndroidProtectedWindow(viewOnce);const protectedClientId=useRef<string|null>(null);
   const recorder = useRef<MediaRecorder | null>(null);

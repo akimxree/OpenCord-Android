@@ -339,6 +339,10 @@ export default function App() {
   const [clearHistoryError, setClearHistoryError] = useState('');
   const [recordingTarget, setRecordingTarget] = useState<{kind: RecordingKind; id: string} | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  type ChatOpening = {userId:string;owner:string;epoch:number;error?:string};
+  const [chatOpening,setChatOpening]=useState<ChatOpening|null>(null);
+  const chatOpeningRef=useRef<ChatOpening|null>(null);
+  const updateChatOpening=(value:ChatOpening|null)=>{chatOpeningRef.current=value;setChatOpening(value);};
   const [needsFriend, setNeedsFriend] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
@@ -784,7 +788,7 @@ export default function App() {
   },[authUser?.id]);
   const showOfficialRole=officialRoleScope!==null&&sessionIsCurrent(officialRoleScope.epoch,officialRoleScope.owner);
 
-  useEffect(() => { setGalleryTarget(null);setPinnedPreviewById({});setPinPreviewId(null);setConversationPreferences({}); prefsRef.current = {}; prefsRevisionRef.current = {}; navigationEpochRef.current += 1; presenceSnapshotRef.current = {}; presenceRevisionRef.current = {}; presenceRefreshRef.current += 1; peerProfileRequestRef.current += 1; setNotifications([]); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(""); setFriendsError(""); setFriendsLoading(false); setPrefsBusy(false); setMessageMenu(null); setConversationMenu(null); setClearHistoryConfirm(null); setPeerProfile(null); setRecordingTarget(null); setSelectedPreview(null); setReplyTarget(null); setDraft(""); setAttachmentsByMessage({}); setAttachmentPreviews({}); attachmentPreviewsRef.current={}; setActiveView("chat"); setAndroidScreen("list"); setPreferencesOpen(false); }, [authUser?.id]);
+  useEffect(() => { updateChatOpening(null);setGalleryTarget(null);setPinnedPreviewById({});setPinPreviewId(null);setConversationPreferences({}); prefsRef.current = {}; prefsRevisionRef.current = {}; navigationEpochRef.current += 1; presenceSnapshotRef.current = {}; presenceRevisionRef.current = {}; presenceRefreshRef.current += 1; peerProfileRequestRef.current += 1; setNotifications([]); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(""); setFriendsError(""); setFriendsLoading(false); setPrefsBusy(false); setMessageMenu(null); setConversationMenu(null); setClearHistoryConfirm(null); setPeerProfile(null); setRecordingTarget(null); setSelectedPreview(null); setReplyTarget(null); setDraft(""); setAttachmentsByMessage({}); setAttachmentPreviews({}); attachmentPreviewsRef.current={}; setActiveView("chat"); setAndroidScreen("list"); setPreferencesOpen(false); }, [authUser?.id]);
   useEffect(() => { peerRef.current = peer; setPeerProfile(current => current && current.id !== peer?.id ? null : current); }, [peer]);
   useEffect(() => {
     if (!authUser || !conversationId) return;
@@ -2104,7 +2108,11 @@ export default function App() {
   };
   const openFriendChat = async (userId: string, explicit = true) => {
     const accountEpoch=authSessionEpochRef.current, owner=authUser?.id;
+    if(!owner||!sessionIsCurrent(accountEpoch,owner))return;
+    const previous=chatOpeningRef.current;
+    if(isAndroidRuntime&&previous?.userId===userId&&previous.owner===owner&&previous.epoch===navigationEpochRef.current&&!previous.error)return;
     const epoch = ++navigationEpochRef.current; const valid=()=>sessionIsCurrent(accountEpoch,owner)&&epoch===navigationEpochRef.current;
+    if(isAndroidRuntime)updateChatOpening({userId,owner,epoch});
     window.OpenCordPush?.clearPendingConversationId?.();
     setHistoryLoading(false); setMessagesLoading(true); setFriendsError('');
     // Keep the call panel mounted, but show the selected conversation separately.
@@ -2133,6 +2141,7 @@ export default function App() {
         replyToMessageId: item.replyToMessageId, replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent,
         reactions: item.reactions ?? [], receipts: item.receipts ?? [],
       }));
+      if(isAndroidRuntime&&chatOpeningRef.current?.epoch===epoch)updateChatOpening(null);
       setPeer(reconcilePeerPresence(conversation.peer,presenceBefore));
       conversationIdRef.current = conversation.conversationId; setConversationId(conversation.conversationId);
       messageIdsRef.current = new Set(mapped.map((item) => item.id));
@@ -2157,7 +2166,7 @@ export default function App() {
       }
       await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       void loadConversationsRef.current();
-    } catch (error) { if (valid()) {setFriendsError(localizeError(String(error)));announce(String(error));} }
+    } catch (error) { if (valid()) {const text=localizeError(String(error));setFriendsError(text);if(isAndroidRuntime)updateChatOpening({userId,owner,epoch,error:text});announce(String(error));} }
     finally { if (valid()) setMessagesLoading(false); }
   };
   openFriendChatRef.current = openFriendChat;
@@ -2812,20 +2821,21 @@ export default function App() {
         {inboxList.map((item) => {
           const tone = presenceTone(item.peer.status);
           const itemName = item.peer.displayName || item.peer.username || t('peer.connecting');
+          const opening=isAndroidRuntime&&chatOpening?.owner===authUser.id&&chatOpening.epoch===navigationEpochRef.current&&chatOpening.userId===item.peerId?chatOpening:null;
           const openItem = () => {
-            if (performance.now() < conversationSuppressClickRef.current) return; if (!item.isActive) { void openFriendChat(item.peerId); return; } navigationEpochRef.current += 1; window.OpenCordPush?.clearPendingConversationId?.(); setMessagesLoading(false); setCallChatOpen(false); if (activeCall && item.peerId === voiceCall.call.peerId) setCallMinimized(false);
+            if (performance.now() < conversationSuppressClickRef.current) return; if (!item.isActive) { void openFriendChat(item.peerId); return; } updateChatOpening(null);navigationEpochRef.current += 1; window.OpenCordPush?.clearPendingConversationId?.(); setMessagesLoading(false); setCallChatOpen(false); if (activeCall && item.peerId === voiceCall.call.peerId) setCallMinimized(false);
             setActiveView('chat'); nearBottomRef.current = true; scrollContextRef.current = '';
             if (inboxSheetModal) setInboxOpen(false);
             if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); }
           };
-          return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem}
+          return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} aria-busy={Boolean(opening&&!opening.error)} onClick={openItem}
             onContextMenu={event => { event.preventDefault(); event.stopPropagation(); if (item.key !== 'current') { const pointer=(event.nativeEvent as PointerEvent).pointerType; if (pointer === 'touch' || pointer === 'pen' || performance.now() < conversationSuppressClickRef.current) conversationMenuArmedRef.current=false; else conversationMenuArmedRef.current=true; setConversationMenu({id:item.key,name:itemName}); } }}
             onPointerDown={event => { conversationSuppressClickRef.current=0; if (event.pointerType === 'mouse' || item.key === 'current') return; if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); const element=event.currentTarget, pointerId=event.pointerId; const timer = window.setTimeout(() => { conversationSuppressClickRef.current = Number.POSITIVE_INFINITY; conversationMenuArmedRef.current=false; try { element.setPointerCapture(pointerId); } catch { /* fresh-action guard remains */ } setConversationMenu({id:item.key,name:itemName}); conversationPressRef.current = null; }, 500); conversationPressRef.current = {timer,x:event.clientX,y:event.clientY}; }}
             onPointerMove={event => { const press = conversationPressRef.current; if (press && Math.hypot(event.clientX-press.x,event.clientY-press.y) > 12) {clearTimeout(press.timer); conversationPressRef.current=null;} }}
             onPointerUp={() => {if(conversationSuppressClickRef.current === Number.POSITIVE_INFINITY) conversationSuppressClickRef.current=performance.now()+100; if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); conversationPressRef.current=null;}}
             onPointerCancel={() => {if(conversationSuppressClickRef.current === Number.POSITIVE_INFINITY) conversationSuppressClickRef.current=performance.now()+100; if (conversationPressRef.current) clearTimeout(conversationPressRef.current.timer); conversationPressRef.current=null;}}>
             <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} showStatus={isAndroidRuntime} /></div>
-            <div className="conversation-card-main"><div className="conversation-card-title"><strong>{conversationPreferences[item.key]?.pinned && <Pin size={12} aria-label={t('chat.pinned')} />} {itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
+            <div className="conversation-card-main"><div className="conversation-card-title"><strong>{conversationPreferences[item.key]?.pinned && <Pin size={12} aria-label={t('chat.pinned')} />} {itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{opening?<span role={opening.error?'alert':'status'} title={opening.error}>{opening.error?t('chat.openRetry'):t('chat.opening')}</span>:item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
           </button>;
         })}
       </div> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}

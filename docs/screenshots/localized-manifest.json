@@ -1,21 +1,21 @@
 {
   "platform": "Android",
-  "sourceCommit": "76dad7e30669a4e9be621d91f2d9dcee01ce5eb9",
+  "sourceCommit": "4cdc9a215d00801fe313c3ec0ed0251a838b5c35",
   "syntheticFixture": true,
-  "generatedAt": "2027-01-01T13:44:33.645Z",
+  "generatedAt": "2027-01-01T14:57:06.812Z",
   "outputs": {
     "en": [
       {
         "file": "android-chats.png",
-        "sha256": "ba5e1beb9d868ceaf76431c58135c4f388c4616be757d6024ba041fa38c077f0"
+        "sha256": "ac3662985d5b51710187bb7344696494f57c30a530cd81fe13704d935799cec1"
       },
       {
         "file": "android-chat.png",
-        "sha256": "7658f18f82edb569fb49360ebb8f8444c0767af9d4e9eb7bb9f50cbf1749ee43"
+        "sha256": "9a5bcb6b1613097157998225f1f27c916b122a6194c93f29132722187a0f877d"
       },
       {
         "file": "showcase.png",
-        "sha256": "7658f18f82edb569fb49360ebb8f8444c0767af9d4e9eb7bb9f50cbf1749ee43"
+        "sha256": "9a5bcb6b1613097157998225f1f27c916b122a6194c93f29132722187a0f877d"
       },
       {
         "file": "android-friends.png",
@@ -31,7 +31,7 @@
       },
       {
         "file": "android-attachments.png",
-        "sha256": "c655cccae8d8cc07e15835f3297732173b09c266eba6374710d0a6e10099ac1a"
+        "sha256": "85cf412b54d6dd69fe7a950fe4f861e86fcb9f1ba9a14502ec18de62fba2b9e5"
       },
       {
         "file": "android-call.png",
@@ -39,7 +39,7 @@
       },
       {
         "file": "android-video-message.png",
-        "sha256": "2c1b9f55920913f2d620bad5b195d29ddd05c0ec211965fd5c95f5aeb381bc02"
+        "sha256": "f959859e9e4ae6c8fde49f8d22c739844fa4eabe44151aeb145948bb046bda95"
       }
     ],
     "ru": [
@@ -49,11 +49,11 @@
       },
       {
         "file": "android-chat.png",
-        "sha256": "bfaadd3f228350ecab214b29042f9d646b9dd85397292f120bb39342997ba0c0"
+        "sha256": "c03c71f15a240bfaa8b654535485548bdb80bf6dfbaaf175f6ad6d7548047f3c"
       },
       {
         "file": "showcase.png",
-        "sha256": "bfaadd3f228350ecab214b29042f9d646b9dd85397292f120bb39342997ba0c0"
+        "sha256": "c03c71f15a240bfaa8b654535485548bdb80bf6dfbaaf175f6ad6d7548047f3c"
       },
       {
         "file": "android-friends.png",
@@ -69,7 +69,7 @@
       },
       {
         "file": "android-attachments.png",
-        "sha256": "407180179556a9756c1cd16b89893c89025227d9c41031f89caab3727cfff2be"
+        "sha256": "ab6978dcd89c9b8b848b0e0d21a5001a04934ed919145a1c7b3b87b2724f146d"
       },
       {
         "file": "android-call.png",
@@ -77,7 +77,7 @@
       },
       {
         "file": "android-video-message.png",
-        "sha256": "8eceb356200c0a1b22fd17ec7f2a0e00ae9acf2d0ceea73413f647ad96a8bb9e"
+        "sha256": "91344d947d4e570a31cd86276d8162a12ad44b0e2c6f2de6ebb815ce966fb2ca"
       }
     ]
   }

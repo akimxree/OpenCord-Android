@@ -4,7 +4,7 @@
 
 ## Русский
 
-В 0.6.1 OpenCord расширяет управление сообщениями и исправляет ошибки, выявленные при тестировании Windows и Android.
+В 0.6.1 OpenCord расширяет управление сообщениями и исправляет ошибки, выявленные при тестировании Windows и Android. На узком экране Android параметры доставки доступны в компактном меню записи, а при вводе текста — отдельной кнопкой; область ввода остаётся свободной.
 
 ### Сообщения и приватность
 - Исчезающие текстовые сообщения с выбираемым таймером (от 5 секунд до 30 дней).
@@ -56,4 +56,4 @@ OpenCord 0.6.1 expands message controls and addresses issues found during Window
 - Deleted messages and expired or consumed protected rows are hidden from the timeline, with internal tombstones preventing resurrection. A successfully opened one-view viewer is not closed solely by the consumed marker. Duplicate badges for the same connecting state are removed.
 
 ### Validation
-Isolated tests confirmed encrypted messaging, timers, view-once media and upgrading the QA apps while preserving synthetic history and keys. The physical Windows–OnePlus LAN retest confirmed voice/video calls, proximity, sharing in both directions, explicitly approved remote control (input lag observed; subsequent pacing correction passed simulation, physical retest pending), and core P2P community features. Cross-network connectivity and physical TURN operation after the latest ICE change remain unverified. See [validation results](VALIDATION_0.6.1.md).
+Isolated tests confirmed encrypted messaging, timers, view-once media and upgrading the QA apps while preserving synthetic history and keys. On narrow Android displays, delivery options are available in the recording menu when the draft is empty and directly while typing, keeping the input spacious. The physical Windows–OnePlus LAN retest confirmed voice/video calls, proximity, sharing in both directions, explicitly approved remote control (input lag observed; subsequent pacing correction passed simulation, physical retest pending), and core P2P community features. Cross-network connectivity and physical TURN operation after the latest ICE change remain unverified. See [validation results](VALIDATION_0.6.1.md).

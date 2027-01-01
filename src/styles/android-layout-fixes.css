@@ -157,7 +157,7 @@ body,
 .oc-workspace.oc-runtime--android .conversation-stage > .stage-header {
   flex: 0 0 auto !important;
 }
-.oc-workspace.oc-runtime--android .conversation-stage > .stage-scroll {
+.oc-workspace.oc-runtime--android .conversation-stage > .stage-timeline > .stage-scroll {
   box-sizing: border-box !important;
   flex: 1 1 0% !important;
   height: 0 !important;
@@ -200,7 +200,24 @@ body,
     min-width: 0 !important;
   }
 }
-.jump-to-bottom { position: absolute; right: 16px; bottom: calc(84px + var(--oc-safe-area-bottom, env(safe-area-inset-bottom, 0px))); z-index: 6; padding: 8px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.16); background: rgba(24,24,34,.92); color: inherit; font: inherit; font-size: 12px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+/* The timeline wrapper has exactly the remaining space between pins/header
+   and composer; the floating control can never cover a reply/cancel or upload. */
+.conversation-stage > .stage-timeline {
+  position: relative; grid-row: 2; display: flex; flex-direction: column;
+  flex: 1 1 0%; min-width: 0; min-height: 0; overflow: clip;
+  container-type: size;
+}
+.stage-timeline > .stage-scroll { flex: 1 1 0%; min-height: 0; }
+.jump-to-bottom {
+  position: absolute; right: max(16px, var(--oc-safe-area-right, 0px)); bottom: 8px; z-index: 6;
+  min-height: 44px; max-width: calc(100% - 32px); padding: 8px 14px; border-radius: 999px;
+  border: 1px solid var(--color-border-strong); background: var(--color-surface-elevated);
+  color: var(--color-text-primary); font: inherit; font-size: 12px; font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35);
+}
+/* When keyboard/preview leaves less than a single touch target, let the
+   user scroll history normally instead of showing an inaccessible pill. */
+@container (max-height: 52px) { .jump-to-bottom { display: none; } }
 
 /* Android 0.5.2. Runtime marker is assigned before React mounts, including
    the logged-out screen and body-portaled dialogs. Width media queries alone

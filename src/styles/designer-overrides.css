@@ -363,7 +363,7 @@ button{ -webkit-tap-highlight-color:transparent }
   min-width: 0;
 }
 
-.conversation-stage > .stage-scroll {
+.conversation-stage > .stage-timeline > .stage-scroll {
   grid-row: 2;
   display: flex;
   flex-direction: column;
@@ -389,7 +389,7 @@ button{ -webkit-tap-highlight-color:transparent }
 }
 
 /* Keep the message list sized by its contents so it creates real scroll height. */
-.conversation-stage > .stage-scroll > .message-stream {
+.conversation-stage > .stage-timeline > .stage-scroll > .message-stream {
   flex: 0 0 auto;
   min-height: max-content;
   width: 100%;

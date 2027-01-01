@@ -266,7 +266,7 @@
 .oc-runtime--desktop .stage-action-divider { display: none; }
 
 /* -- PC timeline: Discord-like flat rows with visible authors ------------- */
-.oc-runtime--desktop > .conversation-stage > .stage-scroll { padding: 10px 14px 4px !important; }
+.oc-runtime--desktop > .conversation-stage > .stage-timeline > .stage-scroll { padding: 10px 14px 4px !important; }
 /* A wide window caps the timeline at 980px; it must stay centered in the
    stage instead of sticking to the left edge (designer-overrides.css zeroes
    the inline margins with higher specificity, so the centering is explicit).

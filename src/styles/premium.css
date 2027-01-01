@@ -848,7 +848,7 @@ select:focus-visible {
   border-radius: 24px;
 }
 .conversation-stage > .call-stage { grid-row: 2; min-height: 0; min-width: 0; }
-.conversation-stage > .stage-scroll { grid-row: 2; min-height: 0; min-width: 0; }
+.conversation-stage > .stage-timeline > .stage-scroll { grid-row: 2; min-height: 0; min-width: 0; }
 .conversation-stage > .composer-zone { grid-row: 3; min-width: 0; }
 
 /* ---------- Audio & video settings dialog body (two columns) ---------- */

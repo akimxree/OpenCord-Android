@@ -11,7 +11,7 @@ This guide describes Android development, the shared Rust/React core, device tes
 | Rust | Stable toolchain with Android Rust targets |
 | JDK | 17 or newer |
 | Android Studio / SDK | Android SDK, Platform Tools, Command-line tools and an NDK (side by side) |
-| Target | Android 8.0 (API 24) or newer for runtime testing |
+| Target | Android 8.0 (API 26) or newer for runtime testing |
 | Docker | Compose v2 for the local backend stack |
 
 For an ARM64 physical device:

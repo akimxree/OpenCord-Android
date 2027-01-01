@@ -1,12 +1,24 @@
 # Changelog / История изменений
 
-## [0.6.0] - candidate
+## [0.6.0] - 2027-01-01
 
-- Introduce the Midnight visual system: cold graphite, silver-blue brand mark, calm static illumination, and a consistent set of controls.
-- Refresh sign-in, messaging, friends, communities, profile, attachments, call workspace, and audio/video settings.
-- Preserve the existing messaging, call and community behavior; verify keyboard, responsive layouts, reduced motion and media lifecycle.
-- Update repository cover images, actual interface screenshots, GitHub Pages and bilingual README documentation.
-- Invisible automatically hides account last-seen time and clears stale client presence metadata without altering the existing privacy preference or Do not disturb.
+### Русский
+- **Midnight:** холодный графит, серебристо-синие акценты, обновлённый знак и иконки Android; единый дизайн переписки, звонков, профиля, сообществ, медиа, настроек и сайтов.
+- Плавное появление новых отправленных и полученных сообщений, входящих и исходящих звонков, переключения разделов и окон профиля; старые сообщения не анимируются повторно, режим уменьшенного движения учитывается.
+- Профиль собеседника открывается нажатием на аватар или имя в заголовке чата; отдельная маленькая иконка профиля убрана, кнопка сведений о чате сохранена.
+- Android: исправлено горизонтальное смещение окна входа при фокусе и работе системной клавиатуры, в том числе на OnePlus 15; кнопка «К последним сообщениям» остаётся над лентой и не перекрывает панель ответа или поле ввода.
+- Android: отправка сообщений в личных чатах, чате звонка и сообществах, открытие панели эмодзи и выбор эмодзи сохраняют существующий фокус поля ввода и предотвращают мигание клавиатуры. Выбор файла и переход к записи намеренно могут закрыть клавиатуру без принудительного повторного открытия.
+- «Невидимка» автоматически скрывает последнее посещение независимо от сохранённой настройки приватности; устаревшие ответы не восстанавливают скрытое время. «Не беспокоить» сохраняет видимый статус и теперь корректно подавляет FCM-уведомления о новых сообщениях. Исправлена обработка подписи OAuth-утверждения FCM.
+- Обновлены README, GitHub Pages и реальные скриншоты интерфейса с тестовыми данными. Полные проверки и границы подтверждённого описаны в [чек-листе выпуска](docs/RELEASE_CHECKLIST.md).
+
+### English
+- **Midnight:** cold graphite, silver-blue accents, refreshed branding and Android icons; consistent styling across chats, calls, profiles, communities, media, settings and both websites.
+- Subtle entrance animations for newly sent and received messages, incoming/outgoing calls, active sections and profile dialogs; old history is not replayed and reduced-motion preferences are respected.
+- Open a contact profile through its avatar or name in the chat header; remove the redundant small profile icon while retaining conversation details.
+- Android: keep sign-in content in the visible viewport when the keyboard opens, including the verified OnePlus 15 layout; anchor Jump to latest within the message timeline so it does not cover the reply preview or composer.
+- Android: preserve existing composing focus while sending in direct, in-call and community chats or opening/selecting emoji; intentionally dismiss the keyboard for the file picker or recording without forcibly reopening it.
+- Invisible automatically hides last-seen regardless of the stored visibility setting, and stale responses cannot restore it. Do not disturb remains visible and now correctly suppresses new-message FCM push. Fix FCM OAuth assertion signing.
+- Refresh the README, GitHub Pages and actual application screenshots using synthetic data. See the [release checklist](docs/RELEASE_CHECKLIST.md) for validation evidence and limitations.
 
 ## [0.5.4] - 2026-12-31
 

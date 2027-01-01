@@ -1,3 +1,32 @@
+# OpenCord Android 0.6.0 release validation
+
+Release date: **2027-01-01**. Runtime candidate baseline: `3d9bda7950114b16a0c974f6701493439c299029` (documentation-only commits may follow). The release owner must record and verify the actual final published commit and artifact hashes separately; this checklist is not proof of CI success, production signing, deployment or publication.
+
+## Package and distribution requirements
+
+- VersionName `0.6.0`; expected generated versionCode `6000` (strictly higher than the preceding public release); application ID `com.opencord.desktop`, minSdk 24, targetSdk/compileSdk 36.
+- Universal APK with `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`; public assets `app-universal-release.apk`, signed `manifest.json`, `SHA256SUMS` at the [Android releases](https://github.com/akimxree/OpenCord-Android/releases/latest). GitHub Pages: [Android site](https://akimxree.github.io/OpenCord-Android/); [Windows client](https://github.com/akimxree/OpenCord-Windows).
+- Release build uses the original Android certificate and genuine Firebase client configuration; update manifest uses the original Ed25519 key. CI debug/synthetic-Firebase and unsigned artifacts are **not** release packages. No keys, service-account credentials or populated environment files belong in Git, release assets or the app.
+
+## Recorded validation before publication
+
+- Earlier 0.6.0 redesign candidate: TypeScript, optimized frontend build, legacy and versioned UI suites (`test:ui`, `test:ui:050` through `:054`, `:060`) and remote-session gate completed successfully. Final IME runtime follow-up: fresh typecheck and optimized build succeeded; 32 focused keyboard checks passed (actual Chrome touch input, delayed acknowledgements, send/Enter, pending/reply, emoji, file chooser, recorder, system-hidden keyboard, in-call and community composers).
+- On the final IME follow-up, all ten targeted Chromium suites exited successfully: v3 (19), v051 (26), composer geometry and connected-call input (158), media recording (21), front/rear video camera (31), live message motion (32), real browser P2P (51), community invitation and reconnect, community/native-inset geometry (217), and Jump to latest (182). Earlier focused redesign checks: login/register/recovery and viewport (348), presence privacy (15), active-section/profile transitions (120). These results describe the source tested at each step, not a claim that every CI job ran against the final release tag.
+- Isolated OnePlus 15 Android QA reproduced and verified the login horizontal-scroll and floating Jump to latest corrections. Native viewport/IME telemetry also identified the send-button focus handoff and resulting keyboard hide/reopen; focused Chromium tests verify its prevention and the related inline-action behavior. Physical QA is limited to the tested device and setup, not every Android version, keyboard, camera or network. Record the final exact-device result separately before publishing.
+- Browser tests use synthetic accounts and a Tauri IPC fixture; multiple-browser community flows use actual WebRTC data/media channels. The FCM signer has an offline synthetic RSA signature verification test, plus canonical DND suppression coverage; live delivery, production rollout and signed packages require their own checks. Community media remains direct/STUN-dependent; no claim of universal connectivity or full anonymity.
+
+## Publication gates (complete and record independently)
+
+- [ ] Verify a clean final source commit, version/metadata consistency, current validation workflow for that commit, Rust client/server results, real PostgreSQL/API tests and security/dependency review; ensure no secrets or real user data in the diff.
+- [ ] Confirm exact final Android build, native/device smoke (login with IME, direct/community send, emoji, call UI, notifications), original certificate SHA-256 continuity, versionCode 6000, package identity, target SDK and all four ABIs using APK tooling.
+- [ ] Verify release APK SHA-256 and update manifest signature with the existing public key. Include only approved release assets. Test installation over an older public APK with the matching certificate when a safe test profile is available.
+- [ ] Verify authorized backend rollout, health and presence/FCM behavior; deploy in the documented order without losing existing user data. Confirm rollback plan separately.
+- [ ] Publish approved GitHub version/tag/assets and site; download the public artifacts back onto a clean test path, verify SHA-256 and manifest signature, and confirm the latest version/URL and refreshed website. Record final CI, deployment, device and publication evidence with dates and exact digests.
+
+See the [release runbook](RELEASING.md), [changelog](../CHANGELOG.md) and [installation instructions](INSTALL.md). Historical snapshots below are retained for context, not current validation.
+
+---
+
 # OpenCord Android 0.5.3 Android layout hotfix checklist
 
 > **Historical snapshot:** this checklist records older release work and does not attest to the 0.6.0 candidate. For each new release verify the exact commit, CI results, real-device and backend integration checks, original signing continuity, SHA-256, signed update manifest and approved published assets independently. See [release engineering](RELEASING.md) and [release history](../CHANGELOG.md).

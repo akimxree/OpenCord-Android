@@ -6,7 +6,7 @@
   <a href="https://github.com/akimxree/OpenCord-Android/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/akimxree/OpenCord-Android?style=for-the-badge&amp;label=release&amp;color=82a7ff"></a>
   <a href="https://github.com/akimxree/OpenCord-Android/actions/workflows/validate.yml"><img alt="Validation workflow" src="https://github.com/akimxree/OpenCord-Android/actions/workflows/validate.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/akimxree/OpenCord-Android?style=for-the-badge&amp;color=293447"></a>
-  <img alt="Android 8.0 (API 24) or newer. The APK is distributed outside Google Play." src="https://img.shields.io/badge/platform-Android%208%2B-171d29?style=for-the-badge">
+  <img alt="Android 8.0 (API 26) or newer. The APK is distributed outside Google Play." src="https://img.shields.io/badge/platform-Android%208%2B-171d29?style=for-the-badge">
   <img alt="Tauri 2 · Rust · React" src="https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React-293447?style=for-the-badge">
 </p>
 <p align="center"><a href="https://github.com/akimxree/OpenCord-Android/releases/latest"><strong>Download latest</strong></a> · <a href="https://akimxree.github.io/OpenCord-Android/">Website</a> · <a href="docs/INSTALL.md">Install</a> · <a href="#english">English</a> · <a href="#русский">Русский</a> · <a href="https://github.com/akimxree/OpenCord-Windows">Windows client</a></p>
@@ -32,7 +32,7 @@ OpenCord is an open-source messenger with device-encrypted direct-message text a
 - Front/rear camera switching in calls and video messages; swipe replies, compact recorder and attachments on mobile.
 - Can request consent-based control of a Windows host. Android cannot be controlled remotely by OpenCord.
 
-**0.6.0 highlights:** the Midnight visual system unifies both clients and repository sites with a cold graphite and silver-blue palette, a refreshed brand mark, and consistent messaging, call, profile and community controls. Invisible automatically hides account last-seen without changing the saved privacy preference or Do not disturb behavior. Earlier 0.5.4 changes introduced persistent community admission/retry and improved media ownership, device routing and session boundaries. See [release history](CHANGELOG.md); the download link always points to the latest published build.
+**0.6.0 highlights:** the Midnight visual system unifies both clients and repository sites with a cold graphite and silver-blue palette, a refreshed brand mark, and consistent messaging, call, profile and community controls. Live messages, calls and section/profile transitions now animate; tap a contact avatar or name to view their profile. Android keeps the message composer focused during sends and emoji selection, and Jump to latest stays above the composer. Invisible automatically hides account last-seen without changing the saved privacy preference; Do not disturb remains visible and now correctly suppresses new-message push. Earlier 0.5.4 changes introduced persistent community admission/retry and improved media ownership, device routing and session boundaries. See [release history](CHANGELOG.md); the download link always points to the latest published build.
 
 ### Screenshots
 
@@ -53,7 +53,7 @@ Product screenshots are captured from the application with synthetic UI fixtures
 
 ### Download and install
 
-Android 8.0 (API 24) or newer. The APK is distributed outside Google Play.
+Android 8.0 (API 26) or newer. The APK is distributed outside Google Play.
 
 From [official GitHub Releases](https://github.com/akimxree/OpenCord-Android/releases/latest):
 
@@ -182,7 +182,7 @@ Bug reports and feature requests are welcome via [GitHub Issues](https://github.
 
 OpenCord — мессенджер с открытым исходным кодом, шифрованием текста личных сообщений и содержимого вложений на устройстве, статусами пользователей, голосовыми и видеозвонками, демонстрацией экрана и постоянными P2P-сообществами. Клиенты для Windows и Android подключаются к одному серверу; сервер можно развернуть самостоятельно.
 
-**Новое в 0.6.0:** общая дизайн-система Midnight (холодный графит, серебристо-синие акценты и обновлённый знак), единые элементы переписки, звонков, профиля и сообществ, а также оформление обоих сайтов. «Невидимка» автоматически скрывает последнее посещение, не меняя сохранённую настройку приватности и режим «Не беспокоить». Ссылка на скачивание всегда ведёт к последней опубликованной сборке.
+**Новое в 0.6.0:** общая дизайн-система Midnight (холодный графит, серебристо-синие акценты и обновлённый знак), единые элементы переписки, звонков, профиля и сообществ, а также оформление обоих сайтов. Плавные анимации новых сообщений, звонков, разделов и профиля; профиль собеседника открывается по аватару или имени. При отправке и выборе эмодзи сохраняется фокус поля ввода, кнопка перехода к последним сообщениям не перекрывает его. «Невидимка» скрывает последнее посещение независимо от сохранённой настройки, а видимый режим «Не беспокоить» корректно подавляет push новых сообщений. Ссылка на скачивание всегда ведёт к последней опубликованной сборке.
 
 ### Возможности
 
@@ -200,7 +200,7 @@ OpenCord — мессенджер с открытым исходным кодо�
 
 ### Установка
 
-Android 8.0 (API 24) или новее. APK распространяется вне Google Play. Скачайте актуальную сборку из [GitHub Releases](https://github.com/akimxree/OpenCord-Android/releases/latest), а инструкции по установке и проверке смотрите в [руководстве](docs/INSTALL.md).
+Android 8.0 (API 26) или новее. APK распространяется вне Google Play. Скачайте актуальную сборку из [GitHub Releases](https://github.com/akimxree/OpenCord-Android/releases/latest), а инструкции по установке и проверке смотрите в [руководстве](docs/INSTALL.md).
 
 APK подписан оригинальным сертификатом релизов. Для обновления поверх установленного приложения требуется тот же сертификат. Сверяйте SHA-256 и скачивайте из официального репозитория.
 

@@ -4,7 +4,7 @@ This guide covers the universal APK, signature continuity, first launch, updates
 
 ## Requirements
 
-- Android 8.0 (API 24) or newer.
+- Android 8.0 (API 26) or newer.
 - ARM64, ARMv7 or x86_64 device/emulator supported by the universal APK.
 - An OpenCord account on `https://akimx.duckdns.org` or a compatible self-hosted server.
 - Network access to the server. Calls also require microphone, camera and, where used, screen-capture consent.

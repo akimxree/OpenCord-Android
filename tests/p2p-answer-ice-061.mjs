@@ -3,7 +3,7 @@
 // inspected but never contacts external STUN during this regression.
 import {chromium} from 'playwright-core';
 import assert from 'node:assert/strict';
-const base=process.env.OPENCORD_URL||'http://127.0.0.1:15644/';
+const base=process.env.OPENCORD_URL||'http://127.0.0.1:1420/';
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true,args:['--disable-features=WebRtcHideLocalIpsWithMdns']});
 try{
  const page=await browser.newPage();await page.route('**/p2p-ice-fixture.html',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Local P2P fixture</title>'}));await page.goto(new URL('/p2p-ice-fixture.html',base).href);

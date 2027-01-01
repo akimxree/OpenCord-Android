@@ -1779,6 +1779,24 @@ async fn save_device_identity_at(dir:&std::path::Path,identity:&DeviceIdentity)-
 mod device_identity_preservation_tests{
     use super::*;
     #[tokio::test]
+    async fn fresh_identity_actual_path_completes_and_preserves_uuid(){
+        let dir=std::env::temp_dir().join(format!("opencord-fresh-device-fixture-{}",uuid::Uuid::new_v4()));
+        let serial=tokio::sync::Mutex::new(());let cache=Mutex::new(None);
+        let first=tokio::time::timeout(Duration::from_secs(3),device_identity_at(&dir,&serial,&cache)).await.expect("fresh identity must not lock itself").unwrap();
+        let second=tokio::time::timeout(Duration::from_secs(3),device_identity_at(&dir,&serial,&cache)).await.unwrap().unwrap();
+        assert_eq!(first.id,second.id);assert_eq!(read_device_identity_at(&dir).await.unwrap().unwrap().id,first.id);
+        tokio::fs::remove_file(dir.join("device.json")).await.unwrap();tokio::fs::remove_file(dir.join("device.json.lock")).await.unwrap();tokio::fs::remove_dir(&dir).await.unwrap();
+    }
+    #[tokio::test]
+    async fn surviving_new_encrypted_store_blocks_fresh_device_identity(){
+        for folder in ["protected","p2p-media","forward","schedule","p2p-scheduled"]{
+            let dir=std::env::temp_dir().join(format!("opencord-preserve-new-vault-{}",uuid::Uuid::new_v4()));let sub=dir.join(folder);tokio::fs::create_dir_all(&sub).await.unwrap();let marker=sub.join("synthetic-encrypted-state");tokio::fs::write(&marker,b"OCP2fixture").await.unwrap();
+            assert!(storage::protected_state_exists(&dir).unwrap());let serial=tokio::sync::Mutex::new(());let cache=Mutex::new(None);
+            assert!(device_identity_at(&dir,&serial,&cache).await.is_err());assert!(!dir.join("device.json").exists());assert_eq!(tokio::fs::read(&marker).await.unwrap(),b"OCP2fixture");
+            tokio::fs::remove_file(marker).await.unwrap();tokio::fs::remove_dir(sub).await.unwrap();tokio::fs::remove_file(dir.join("device.json.lock")).await.unwrap();tokio::fs::remove_dir(dir).await.unwrap();
+        }
+    }
+    #[tokio::test]
     async fn concurrent_device_identity_initialization_and_corruption_never_rekey(){
         let dir=std::env::temp_dir().join(format!("opencord-device-fixture-{}",uuid::Uuid::new_v4()));
         let lock=lock_device_identity_at(&dir).unwrap();
@@ -6102,4 +6120,3 @@ mod forwarded_message_tests {
 }
 
 mod attachment_forward;
-

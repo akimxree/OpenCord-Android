@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::FsExt;
-#[cfg(not(target_os = "android"))]
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 mod storage;

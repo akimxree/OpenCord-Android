@@ -20,6 +20,8 @@ mod remote_control;
 mod p2p;
 mod schedule;
 mod protected_capture;
+mod protected_lifecycle;
+mod protected_ipc;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::header::{AUTHORIZATION, HeaderValue},
@@ -168,13 +170,21 @@ fn auth_retry_after(response: &reqwest::Response) -> String {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct ScopedCacheAccount {
     origin: String,
     user_id: String,
     token_sha256: String,
 }
 
+fn protected_account_scope(origin:&str, user_id:&str)->Result<String,String>{
+    let normalized=reqwest::Url::parse(origin).map_err(|_|"Invalid protected account origin.")?.origin().ascii_serialization();
+    Ok(transfer_sha256_hex(format!("{normalized}\n{user_id}").as_bytes()))
+}
+fn verify_protected_scope(scope:&ScopedCacheAccount)->Result<(),String>{
+    let token=read_session_token()?;let origin=api_base()?;
+    if !scope.matches_session(&token,&origin){return Err("Current account changed.".into());}Ok(())
+}
 fn ensure_session_current(token: &str, origin: &str) -> Result<(), String> {
     if read_session_token().ok().as_deref() != Some(token) || api_base().ok().as_deref() != Some(origin) {
         return Err("Current account changed.".into());
@@ -687,6 +697,7 @@ async fn password_change(current_password: String, new_password: String) -> Resu
 
 #[tauri::command]
 async fn auth_logout(app:tauri::AppHandle) -> Result<(), String> {
+    let protected_scope=current_cache_account(&app).await.ok().flatten();
     let api_base = api_base()?;
     let entry = token_entry()?;
     let token = match entry.get_password() {
@@ -720,6 +731,8 @@ async fn auth_logout(app:tauri::AppHandle) -> Result<(), String> {
     roster_cache_clear();
     history_cache_clear();
     sessions_cache_clear(); decrypted_plaintext_clear();
+    drop(_auth_guard);
+    if let Some(scope)=protected_scope.as_ref(){let _=protected_ipc::purge_cached_reads(&app,scope).await;}
     Ok(())
 }
 
@@ -751,6 +764,10 @@ struct MessageDto {
     community_control: Option<p2p::P2PControl>,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     forwarded: Option<ForwardedMetadata>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    message_lifecycle: Option<protected_ipc::LifecycleDto>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    client_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -913,6 +930,7 @@ async fn conversation_preferences_clear(app: tauri::AppHandle, conversation_id: 
     if !response.status().is_success() { return Err(api_error(response.status())); }
     let prefs: ConversationPreferencesDto = response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())?;
     purge_cleared_history(&app, &conversation_id, &prefs, &token, &origin).await?;
+    if let (Ok(Some(scope)),Some(cutoff))=(current_cache_account(&app).await,prefs.cleared_at.as_deref()){if scope.matches_session(&token,&origin){let _=protected_ipc::purge_conversation_reads(&app,&scope,&conversation_id,cutoff).await;}}
     ensure_session_current(&token,&origin)?;
     Ok(prefs)
 }
@@ -928,6 +946,7 @@ async fn conversation_preferences_clear_both(app: tauri::AppHandle, conversation
     if !response.status().is_success() { return Err(api_error(response.status())); }
     let prefs: ConversationPreferencesDto = response.json().await.map_err(|_| "Некорректные настройки переписки.".to_string())?;
     purge_cleared_history(&app, &conversation_id, &prefs, &token, &origin).await?;
+    if let (Ok(Some(scope)),Some(cutoff))=(current_cache_account(&app).await,prefs.cleared_at.as_deref()){if scope.matches_session(&token,&origin){let _=protected_ipc::purge_conversation_reads(&app,&scope,&conversation_id,cutoff).await;}}
     ensure_session_current(&token,&origin)?;
     Ok(prefs)
 }
@@ -1014,6 +1033,7 @@ async fn local_cache_flush(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>, account_id: Option<String>) -> Result<(), String> {
+    if entries.iter().any(|entry|entry.content.contains(protected_lifecycle::PREFIX)){return Err("Protected content cannot enter the ordinary outbox.".into());}
     let token=read_session_token()?; let origin=api_base()?;
     let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     ensure_session_current(&token,&origin)?;
@@ -2092,7 +2112,7 @@ async fn history_transfer_start(app: tauri::AppHandle, target_device_id: String)
         .map_err(|_| "Сервер вернул некорректные данные переноса.".to_string())?;
 
     let mut history = history_cache_get(&app).await?;
-    if let Some(cache) = history.as_mut() { sanitize_conversation_for_ui(cache); }
+    if let Some(cache) = history.as_mut() { sanitize_conversation_for_ui(cache);cache.messages.retain(|m|m.message_lifecycle.is_none()); }
     let payload = HistoryTransferPayload {
         schema_version: 1,
         exported_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_secs().to_string()).unwrap_or_default(),
@@ -2199,7 +2219,7 @@ async fn history_transfer_import(app: tauri::AppHandle, transfer_id: String, cod
     let local_history = history_cache_get(&app).await?;
     let mut imported_messages = 0usize;
     if let Some(mut incoming) = payload.history.take() {
-        sanitize_conversation_for_ui(&mut incoming);
+        sanitize_conversation_for_ui(&mut incoming);incoming.messages.retain(|m|m.message_lifecycle.is_none());
         let (merged, count) = merge_imported_history(local_history, incoming);
         let scope=current_cache_account(&app).await?.ok_or("Authenticated cache account unavailable.")?;
         history_cache_save_scoped(&app,&scope,&merged).await?;
@@ -2562,12 +2582,13 @@ const E2EE_REPLY_PLACEHOLDER: &str = "🔒 Зашифрованный ответ
 fn has_e2ee_prefix(value: &str) -> bool {
     value.starts_with(e2ee::ENVELOPE_PREFIX)
         || value.starts_with(e2ee::MULTI_ENVELOPE_PREFIX)
-        || value.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX)
+        || value.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX) || value.starts_with(protected_lifecycle::PREFIX)
 }
 
 /// Last line of defence at the Rust/UI boundary. A ciphertext must never be
 /// rendered as user-facing text even if a new wire format reaches an old path.
 fn sanitize_message_for_ui(message: &mut MessageDto) {
+    if message.message_lifecycle.is_some(){message.content=protected_ipc::PLACEHOLDER.to_owned();message.reply_to_message_id=None;message.reply_to_author=None;message.reply_to_content=None;message.community_control=None;message.forwarded=None;return;}
     if has_e2ee_prefix(&message.content) || contains_forward_marker(&message.content) {message.content=E2EE_DECRYPT_PLACEHOLDER.to_string();message.forwarded=None;}
     if message.reply_to_content.as_deref().is_some_and(|text|has_e2ee_prefix(text)||contains_forward_marker(text)) {
         message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
@@ -2617,8 +2638,8 @@ async fn history_cache_get(app: &tauri::AppHandle) -> Result<Option<DirectConver
 async fn history_cache_save_scoped(app: &tauri::AppHandle, scope: &ScopedCacheAccount, conversation: &DirectConversationDto) -> Result<(), String> {
     if current_cache_account(app).await?.is_none_or(|current|current.token_sha256!=scope.token_sha256 || current.origin!=scope.origin || current.user_id!=scope.user_id) { return Err("Current account changed.".into()); }
     let file = scoped_cache_name(&scope.origin, &scope.user_id, "history-cache");
-    storage::save_json(app, &file, conversation).await?;
-    if let Ok(mut cache) = HISTORY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cache = Some((file, Some(conversation.clone()))); }
+    let mut safe=conversation.clone();sanitize_conversation_for_ui(&mut safe);storage::save_json(app, &file, &safe).await?;
+    if let Ok(mut cache) = HISTORY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cache = Some((file, Some(safe))); }
     Ok(())
 }
 fn migrate_history_record(message: &mut MessageDto) -> bool {
@@ -3409,7 +3430,7 @@ async fn cached_plaintext_by_id(app: &tauri::AppHandle, message_id: &str) -> Opt
 }
 
 async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &str, message: &MessageDto) {
-    if message.deleted_at.is_some() || !is_usable_plaintext(&message.content) { return; }
+    if message.message_lifecycle.is_some() || message.deleted_at.is_some() || !is_usable_plaintext(&message.content) { return; }
     if let Some(cutoff) = history_clear_cutoff(app, conversation_id).await { if !message_after_boundary(&message.created_at, &cutoff) { return; } }
     if load_decrypted_plaintext(app).await.is_err() { return; }
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
@@ -3548,7 +3569,7 @@ async fn project_cached_p2p_control(
 async fn admit_fresh_p2p_control(
     app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto, wire_sha256: &str
 ) {
-    if message.deleted_at.is_some() || !is_usable_plaintext(&message.content) { return; }
+    if message.message_lifecycle.is_some() || message.deleted_at.is_some() || !is_usable_plaintext(&message.content) { return; }
     if !message.content.starts_with("OCP2P-CTRL1:") { return; }
     let parsed = p2p::parse_control(&message.content);
     message.content = "[Community control unavailable]".into();
@@ -3571,6 +3592,7 @@ async fn decrypt_message_content_for_session(app: &tauri::AppHandle, conversatio
     // step so the next caller always finds the cached plaintext.
     let _decrypt_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     ensure_session_current(expected_token,expected_origin)?;
+    if message.message_lifecycle.is_some()||message.content.starts_with(protected_lifecycle::PREFIX){sanitize_message_for_ui(message);return Ok(());}
     message.community_control = None; message.forwarded=None;
     if message.deleted_at.is_some() || message.edited_at.is_some() {
         if let Ok(Some(scope)) = current_cache_account(app).await {
@@ -4160,7 +4182,7 @@ struct EditMessageBody<'a> { content: &'a str }
 
 #[tauri::command]
 async fn messages_edit(app: tauri::AppHandle, message_id: String, content: String, conversation_id: Option<String>) -> Result<MessageDto, String> {
-    if contains_forward_marker(&content){return Err("Reserved forwarded message marker.".into());}
+    if contains_forward_marker(&content)||content.contains(protected_lifecycle::PREFIX){return Err("Reserved protected or forwarded message marker.".into());}
     let api_base = api_base()?;
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 10_000 { return Err("Сообщение должно содержать от 1 до 10 000 символов.".into()); }
@@ -4179,6 +4201,13 @@ async fn messages_edit(app: tauri::AppHandle, message_id: String, content: Strin
     if !conversation_response.status().is_success() { return Err(api_error(conversation_response.status())); }
     let conversation: DirectConversationDto = conversation_response.json().await
         .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())?;
+    let target=if let Some(message)=conversation.messages.iter().find(|m|m.id==message_id){message.clone()}else{
+        let response=http_client().get(format!("{api_base}/messages/conversations/{}/messages/{message_id}",conversation.conversation_id)).bearer_auth(&token).send().await.map_err(|_|"Unable to verify message for edit.")?;
+        if !response.status().is_success(){return Err(api_error(response.status()));}
+        response.json::<MessageDto>().await.map_err(|_|"Invalid edit target.")?
+    };
+    ensure_session_current(&token,&api_base)?;
+    if target.message_lifecycle.is_some(){return Err("Protected messages cannot be edited.".into());}
     let identity = device_identity(&app).await?;
     let encrypted = encrypt_outgoing_text(&app, &conversation.conversation_id, &api_base, &token, &identity, content).await?;
     ensure_session_current(&token,&api_base)?;
@@ -4193,14 +4222,17 @@ async fn messages_edit(app: tauri::AppHandle, message_id: String, content: Strin
 }
 
 #[tauri::command]
-async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
+async fn messages_delete(app:tauri::AppHandle,message_id: String) -> Result<MessageDto, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
     let response = http_client().delete(format!("{api_base}/messages/{message_id}"))
         .bearer_auth(&token).header("x-opencord-fanout", "self").send().await
         .map_err(|_| "Не удалось удалить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
-    response.json().await.map_err(|_| "Сервер вернул некорректный ответ после удаления.".into())
+    let mut message:MessageDto=response.json().await.map_err(|_|"Invalid delete response.")?;
+    ensure_session_current(&token,&api_base)?;
+    if message.message_lifecycle.is_some(){if let Ok(Some(scope))=current_cache_account(&app).await{if scope.matches_session(&token,&api_base){let _=protected_ipc::purge_message_read(&app,&scope,&message_id).await;}}}
+    sanitize_message_for_ui(&mut message);Ok(message)
 }
 
 #[tauri::command]
@@ -4242,7 +4274,7 @@ async fn p2p_control_send(app: tauri::AppHandle, account_id: String, control: p2
 }
 #[tauri::command]
 async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>, owner_id: Option<String>) -> Result<MessageDto, String> {
-    if contains_forward_marker(&content){return Err("Reserved forwarded message marker.".into());}
+    if contains_forward_marker(&content)||content.contains(protected_lifecycle::PREFIX){return Err("Reserved protected or forwarded message marker.".into());}
     messages_send_inner(app,conversation_id,content,reply_to_message_id,client_id,owner_id,None,false).await
 }
 #[tauri::command]
@@ -4285,6 +4317,17 @@ async fn messages_send_inner(app: tauri::AppHandle, conversation_id: String, con
     if expected.as_ref().is_some_and(|(t,o)|t!=&token||o!=&api_base){return Err("Current account changed.".into());}
     if let Some(owner)=owner_id.as_deref() { require_cache_account(&app, Some(owner)).await?; }
     ensure_session_current(&token,&api_base)?;
+    if let Some(reply_id)=reply_to_message_id.as_deref(){
+        uuid::Uuid::parse_str(reply_id).map_err(|_|"Invalid reply target.")?;uuid::Uuid::parse_str(&conversation_id).map_err(|_|"Invalid conversation.")?;
+        let cached=history_cache_get(&app).await?.filter(|h|h.conversation_id==conversation_id).and_then(|h|h.messages.into_iter().find(|m|m.id==reply_id));
+        let target=if let Some(message)=cached{message}else{
+            let response=http_client().get(format!("{api_base}/messages/conversations/{conversation_id}/messages/{reply_id}")).bearer_auth(&token).send().await.map_err(|_|"Unable to verify reply target.")?;
+            if !response.status().is_success(){return Err(api_error(response.status()));}
+            response.json::<MessageDto>().await.map_err(|_|"Invalid reply target.")?
+        };
+        ensure_session_current(&token,&api_base)?;
+        if target.message_lifecycle.is_some(){return Err("Protected messages cannot be replied to.".into());}
+    }
     let identity = device_identity(&app).await?;
     let encrypted = encrypt_outgoing_text(&app, &conversation_id, &api_base, &token, &identity, content).await?;
     ensure_session_current(&token,&api_base)?;
@@ -5492,7 +5535,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![p2p_control_send,p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load, p2p::disappearing::p2p_ttl_accept, p2p::disappearing::p2p_ttl_load, p2p::recorded::p2p_media_begin, p2p::recorded::p2p_media_append, p2p::recorded::p2p_media_finish, p2p::recorded::p2p_media_abort, p2p::recorded::p2p_media_list, p2p::recorded::p2p_media_claim, p2p::recorded::p2p_media_read, p2p::recorded::p2p_media_cancel_stream, official_role_origin, push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_preferences_clear_both, conversation_preferences_unhide, conversation_message_pin, messages_conversation, messages_history, messages_send, messages_forward, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, conversation_attachments_list, message_get, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_recovery_candidates, device_recovery_prepare, device_recovery_cancel, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
+        .invoke_handler(tauri::generate_handler![p2p_control_send,p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load, p2p::disappearing::p2p_ttl_accept, p2p::disappearing::p2p_ttl_load, p2p::recorded::p2p_media_begin, p2p::recorded::p2p_media_append, p2p::recorded::p2p_media_finish, p2p::recorded::p2p_media_abort, p2p::recorded::p2p_media_list, p2p::recorded::p2p_media_claim, p2p::recorded::p2p_media_read, p2p::recorded::p2p_media_cancel_stream, official_role_origin, push_register_current_device, push_unregister_current_device, push_set_notify_messages, auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_upload_bytes, profile_avatar_get, profile_banner_upload, profile_banner_upload_bytes, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences_get, conversation_preferences_pin, conversation_preferences_clear, conversation_preferences_clear_both, conversation_preferences_unhide, conversation_message_pin, messages_conversation, messages_history, protected_ipc::protected_capabilities, protected_ipc::protected_text_send, protected_ipc::protected_media_send_bytes, protected_ipc::protected_text_open, protected_ipc::protected_message_metadata, protected_ipc::protected_media_claim, protected_ipc::protected_message_state, messages_send, messages_forward, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, conversation_attachments_list, message_get, attachments_upload, android_attachment_upload_begin, android_attachment_upload_chunk, android_attachment_upload_finish, android_attachment_upload_cancel, attachments_upload_clipboard, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_recovery_candidates, device_recovery_prepare, device_recovery_cancel, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

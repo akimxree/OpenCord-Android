@@ -1,5 +1,6 @@
+import {disposePreparedRecordedForward,type PreparedRecordedForward} from './recordedMediaTransport';
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
-import { Radio, ShieldCheck, Copy, CalendarClock, Timer, Mic, Video, Paperclip, Send, Image } from 'lucide-react';
+import { Radio, ShieldCheck, Copy, CalendarClock, Timer, Mic, Video, Paperclip, Send, Image, Forward } from 'lucide-react';
 import { Modal } from '../../components/ui';
 import { MediaMessageRecorder, type RecordingKind, type RecordingDelivery } from '../../components/views/MediaMessageRecorder';
 import { OneViewCard, OneViewOpenDialog, OneViewViewer } from '../protected-message/OneViewMedia';
@@ -78,13 +79,13 @@ function RemoteAudio({ stream, muted }: { stream: MediaStream; muted: boolean })
 
 type CommunityFriend = { id: string; username: string; displayName: string };
 export type CommunityScheduleEndpoint={roomId:string;label:string;send:(text:string,clientId:string,dueAt:number)=>Promise<void>};
-type CommunityProps = {playbackPreferences?:PlaybackPreferences;onForwardEndpoint?:(endpoint:{roomId:string;label:string;send:(text:string,clientId:string)=>Promise<void>}|null)=>void;onForwardRequest?:(items:ForwardItem[],source:string,valid:()=>boolean)=>void; onScheduleEndpoint?:(endpoint:CommunityScheduleEndpoint|null)=>void;onScheduleRequest?:(roomId:string,label:string,text:string,onSaved:()=>void)=>void;visible?:boolean; account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
+type CommunityProps = {directMediaActive?:boolean;playbackPreferences?:PlaybackPreferences;onForwardEndpoint?:(endpoint:{roomId:string;label:string;send:(text:string,clientId:string)=>Promise<void>}|null)=>void;onForwardRequest?:(items:ForwardItem[],source:string,valid:()=>boolean)=>void; onScheduleEndpoint?:(endpoint:CommunityScheduleEndpoint|null)=>void;onScheduleRequest?:(roomId:string,label:string,text:string,onSaved:()=>void)=>void;visible?:boolean; account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
   selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
 const NO_AUTO_PLAY:PlaybackPreferences={audio:false,video:false};
-export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onScheduleEndpoint, onScheduleRequest,onForwardEndpoint,onForwardRequest }: CommunityProps) {
+export function P2PView({ visible=true, directMediaActive=false, playbackPreferences=NO_AUTO_PLAY, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onScheduleEndpoint, onScheduleRequest,onForwardEndpoint,onForwardRequest }: CommunityProps) {
   useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
@@ -147,6 +148,9 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
   useEffect(()=>()=>{if(onePhoto)URL.revokeObjectURL(onePhoto.url);},[onePhoto]);
   const [oneViewer,setOneViewer]=useState<{entry:CommunityRecordedEntry;blob:Blob}|null>(null);
   useEffect(()=>{if(!oneOpen&&!oneViewer&&!oneBusy){const release=oneLease.current;oneLease.current=null;release?.();}},[oneOpen,oneViewer,oneBusy]);
+  type RecordedForwardJob={owner:string;scope:number;sourceRoom:string;targetRoom:string;targetTitle:string;deadline:number;items:{cap:PreparedRecordedForward;clientId:string;requestedAt:number}[];sending:boolean};
+  const [recordedForwardDraft,setRecordedForwardDraft]=useState<{ids:string[];targetRoom:string;includeSender:boolean}|null>(null),[recordedForwardStatus,setRecordedForwardStatus]=useState<'preparing'|'ready'|'sending'|null>(null),[recordedForwardError,setRecordedForwardError]=useState('');
+  const recordedForwardRef=useRef<RecordedForwardJob|null>(null),recordedForwardGeneration=useRef(0);
   const [recordedNotice,setRecordedNotice]=useState('');
   const [recordedClock,setRecordedClock]=useState(Date.now);
   const mediaUiEpoch=useRef(0),oneAttempt=useRef<{id:string;epoch:number}|null>(null);
@@ -236,6 +240,7 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
     window.addEventListener('opencord-native-back',cancel);
     return()=>window.removeEventListener('opencord-native-back',cancel);
   },[]);
+  function cancelRecordedForward():void{++recordedForwardGeneration.current;const job=recordedForwardRef.current;recordedForwardRef.current=null;if(job&&sessionRef.current?.invite.roomId===job.sourceRoom)sessionRef.current.cancelRecordedMediaOpen();if(job)for(const item of job.items)disposePreparedRecordedForward(item.cap);setRecordedForwardDraft(null);setRecordedForwardStatus(null);setRecordedForwardError('');}
   function closeMediaUi():void {
     setOnePhoto(null);const lease=oneLease.current;oneLease.current=null;lease?.();
     ++mediaUiEpoch.current;
@@ -245,8 +250,8 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
     oneAttempt.current=null;recordingSending.current=false;setOneBusy(false);setOneOpen(null);setOneViewer(null);setRecordMenu(false);setRecordingTarget(null);setRecordedNotice('');
   }
   useEffect(()=>{
-    if(!visible){closeMediaUi();return;}
-    const hide=()=>{if(document.visibilityState==='hidden')closeMediaUi();};
+    if(!visible){closeMediaUi();cancelRecordedForward();return;}
+    const hide=()=>{if(document.visibilityState==='hidden'){closeMediaUi();cancelRecordedForward();}};
     document.addEventListener('visibilitychange',hide);
     return()=>document.removeEventListener('visibilitychange',hide);
   },[visible,accountId]);
@@ -259,7 +264,8 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
   useEffect(()=>{
     if((oneOpen&&oneOpen.expiresAt<=recordedClock)||(oneViewer&&oneViewer.entry.expiresAt<=recordedClock))closeMediaUi();
   },[recordedClock,oneOpen,oneViewer]);
-  function stopRoom(): void {
+  function stopRoom(preserveRecordedForward=false): void {
+    if(!preserveRecordedForward){sessionRef.current?.invalidatePreparedRecordedForwards?.();cancelRecordedForward();}
     closeMediaUi();setRecordedEntries([]);setConsumedRecordings(new Set());
     sessionEpoch.current += 1;
     mediaRef.current?.dispose(); mediaRef.current = null;
@@ -270,8 +276,8 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
     fileUrls.current.clear();
   }
 
-  function resetRoom(): void {
-    settleRoomSwitch(false);stopRoom();
+  function resetRoom(preserveRecordedForward=false): void {
+    settleRoomSwitch(false);stopRoom(preserveRecordedForward);
     setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
     stopCopyPress();setSelectedIds(null);setCopyEntryId(null);setCopyNotice('');setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setMedia(null);
     setDraft(''); resetTtl(); setTab('members'); setExpandedMember(null); setVoiceSeconds(0); setAdvanced(false);
@@ -404,9 +410,9 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
     if(pendingGuest.current===pending){pending.sent=true;setStatus(tr("Запрос отправлен. Ожидается владелец сообщества.","Request sent. Waiting for the community owner."));}
   }
 
-  async function activateSaved(record:SavedCommunity,scope:number,sendReconnect:boolean,stillSelected:()=>boolean=()=>true):Promise<P2PSession|null>{
+  async function activateSaved(record:SavedCommunity,scope:number,sendReconnect:boolean,stillSelected:()=>boolean=()=>true,preserveRecordedForward=false):Promise<P2PSession|null>{
     if(!identity||!stillSelected())return null;
-    resetRoom();const epoch=sessionEpoch.current;
+    resetRoom(preserveRecordedForward);const epoch=sessionEpoch.current;
     const result=await P2PSession.restore(identity,account,record,events(scope,epoch));
     if(!stillSelected()){result.session.close();return null;}
     if(!install(result.session,identity,scope,epoch))return null;
@@ -792,7 +798,7 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
   };
   const roomRecordings=useMemo(()=>recordedEntries.filter(entry=>entry.roomId===activeRoomId&&entry.expiresAt>recordedClock).sort((a,b)=>a.ts-b.ts||a.id.localeCompare(b.id)),[recordedEntries,activeRoomId,recordedClock]);
   const playbackTracks=useMemo(()=>roomRecordings.filter(entry=>!entry.viewOnce&&entry.kind!=="photo").map(entry=>({id:entry.id,kind:entry.kind==="audio"?"audio" as const:"video" as const})),[roomRecordings]);
-  const mediaPlaybackScope=visible&&connected&&activeRoomId&&recordingSupported&&!oneOpen&&!oneViewer&&!recordingTarget?JSON.stringify([accountId,activeRoomId,sessionEpoch.current]):null;
+  const mediaPlaybackScope=visible&&connected&&activeRoomId&&recordingSupported&&!oneOpen&&!oneViewer&&!recordingTarget&&!onePhoto&&!recordedForwardDraft&&!recordedForwardStatus?JSON.stringify([accountId,activeRoomId,sessionEpoch.current]):null;
   const bindRecording=useSequentialPlayback(mediaPlaybackScope,playbackTracks,playbackPreferences);
   const voiceMembers = roster.filter((member) => member.inVoice);
   const voiceCount = voiceMembers.length;
@@ -812,11 +818,14 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
   useEffect(()=>{const session=sessionRef.current;if(!onForwardEndpoint||!session||!connected||!canChat||activeRoomId!==session.invite.roomId){onForwardEndpoint?.(null);return;}const epoch=sessionEpoch.current,owner=activeAccount.current;onForwardEndpoint({roomId:session.invite.roomId,label:session.invite.title,send:async(text,clientId)=>{if(sessionRef.current!==session||sessionEpoch.current!==epoch||activeAccount.current!==owner||!session.isConnected())throw Error('Community unavailable');let due=forwardAttempts.current.get(clientId);if(due===undefined){due=Date.now();forwardAttempts.current.set(clientId,due);if(forwardAttempts.current.size>128)forwardAttempts.current.delete(forwardAttempts.current.keys().next().value!);}await session.sendScheduledText(text,clientId,due);}});return()=>onForwardEndpoint(null);},[activeRoomId,connected,canChat,accountId,onForwardEndpoint]);
   /* ------------------------------------------------------------ chat */
 
-  const renderRecordedEntry=(entry:CommunityRecordedEntry)=><div key={'recorded:'+entry.id} className="p2p-msg p2p-recorded-msg" data-testid="p2p-recorded-message">
-    <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span><div className="p2p-msg-body"><div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span></div>
-      {entry.viewOnce?<OneViewCard kind={protectedKind(entry)} mine={entry.senderAccountId===accountId} consumed={consumedRecordings.has(entry.id)||entry.consumedForMe===true} expired={entry.expiresAt<=recordedClock} available={visible&&connected&&recordingSupported} onOpen={()=>{setRecordedNotice('');setOneOpen(entry);}}/>:
-      <CommunityRecordedMedia entry={entry} playback={bindRecording({id:entry.id,messageId:entry.id,originalFilename:entry.kind==='audio'?'voice':'video',mimeType:entry.mime,sizeBytes:entry.size,createdAt:new Date(entry.ts).toISOString()})} open={openNormalRecording} cancel={id=>roomTransport?.cancelRecordedMediaOpen?.(id)}/>}
-    </div></div>;
+  const forwardableRecordings=roomRecordings.filter(entry=>!entry.viewOnce&&entry.kind!=='photo'&&entry.expiresAt===253_402_300_799_999);
+  const recordedTargets=rooms.filter(room=>room.roomId!==activeRoomId&&(room.role==='host'||room.hostAccountVerified===true&&!!room.hostAccountId));
+  const canForwardRecording=visible&&connected&&recordingSupported&&canChat&&!directMediaActive&&!inVoice&&!sharing&&!media?.voicePending&&!media?.screenPending&&!recordingTarget&&!oneOpen&&!oneViewer&&!onePhoto&&!recordedForwardStatus&&recordedTargets.length>0;
+  const beginRecordedForward=(id:string)=>{if(!canForwardRecording||!forwardableRecordings.some(entry=>entry.id===id))return;setRecordedForwardError('');setRecordedForwardDraft({ids:[id],targetRoom:'',includeSender:false});};
+  const prepareRecordedForward=()=>void operation(async scope=>{const draft=recordedForwardDraft,source=sessionRef.current;if(!draft||!source||!canForwardRecording||draft.ids.length<1||draft.ids.length>8||!draft.ids.every(id=>forwardableRecordings.some(entry=>entry.id===id)))return;const target=roomsRef.current.find(room=>room.roomId===draft.targetRoom&&room.roomId!==source.invite.roomId&&(room.role==='host'||room.hostAccountVerified===true&&!!room.hostAccountId));if(!target)return;const generation=++recordedForwardGeneration.current;const job:RecordedForwardJob={owner:accountId,scope,sourceRoom:source.invite.roomId,targetRoom:target.roomId,targetTitle:target.title,deadline:Date.now()+120000,items:[],sending:false};recordedForwardRef.current=job;setRecordedForwardStatus('preparing');setRecordedForwardError('');const valid=()=>recordedForwardRef.current===job&&recordedForwardGeneration.current===generation&&scopeRef.current===scope&&activeAccount.current===accountId&&visibleRef.current&&Date.now()<job.deadline;try{for(const id of draft.ids){if(!valid()||sessionRef.current!==source)throw Error('Source changed');const cap=await source.prepareForwardedRecordedMedia(id,draft.includeSender);if(!valid()||sessionRef.current!==source){disposePreparedRecordedForward(cap);throw Error('Source changed');}job.items.push({cap,clientId:crypto.randomUUID(),requestedAt:Date.now()});}if(!valid())throw Error('Source changed');setRecordedForwardDraft(null);const destination=await activateSaved(target,scope,true,valid,true);if(!destination||!valid()||sessionRef.current!==destination||destination.invite.roomId!==job.targetRoom)throw Error('Destination unavailable');setRecordedForwardStatus('ready');}catch(e){if(recordedForwardRef.current===job){cancelRecordedForward();setRecordedNotice(tr('Не удалось подготовить пересылку.','Could not prepare forwarding.'));}else for(const item of job.items)disposePreparedRecordedForward(item.cap);}});
+  const sendPreparedRecordedForward=async()=>{const job=recordedForwardRef.current,dest=sessionRef.current;if(!job||job.sending||job.owner!==accountId||job.scope!==scopeRef.current||job.targetRoom!==dest?.invite.roomId||!dest.supportsRecordedMedia()||!canChat||!visible||Date.now()>=job.deadline)return;job.sending=true;setRecordedForwardStatus('sending');setRecordedForwardError('');const valid=()=>recordedForwardRef.current===job&&job.owner===activeAccount.current&&job.scope===scopeRef.current&&sessionRef.current===dest&&visibleRef.current&&Date.now()<job.deadline;try{while(job.items.length){if(!valid())throw Error('Destination changed');const item=job.items[0];await dest.sendForwardedRecordedMedia(item.cap,item.clientId,item.requestedAt);if(!valid())return;job.items.shift();}if(valid()){cancelRecordedForward();setRecordedNotice(tr('Записи пересланы.','Recordings forwarded.'));}}catch{if(valid()){job.sending=false;setRecordedForwardStatus('ready');setRecordedForwardError(tr('Не подтверждено. Можно повторить до истечения срока.','Delivery not confirmed. Retry before expiry.'));}}};
+  useEffect(()=>{if(!recordedForwardStatus)return;const timer=window.setInterval(()=>{const job=recordedForwardRef.current;if(job&&Date.now()>=job.deadline){cancelRecordedForward();setRecordedNotice(tr('Срок пересылки истёк.','Forwarding expired.'));}},250);return()=>window.clearInterval(timer);},[recordedForwardStatus]);
+  const renderRecordedEntry=(entry:CommunityRecordedEntry)=><div key={'recorded:'+entry.id} className="p2p-msg p2p-recorded-msg" data-testid="p2p-recorded-message"><span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span><div className="p2p-msg-body"><div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span></div>{entry.viewOnce?<OneViewCard kind={protectedKind(entry)} mine={entry.senderAccountId===accountId} consumed={consumedRecordings.has(entry.id)||entry.consumedForMe===true} expired={entry.expiresAt<=recordedClock} available={visible&&connected&&recordingSupported&&!sharing&&!media?.screenPending&&!directMediaActive} onOpen={()=>{setRecordedNotice('');setOneOpen(entry);}}/>:<><ForwardedLabel metadata={entry.forwarded}/><CommunityRecordedMedia entry={entry} playback={bindRecording({id:entry.id,messageId:entry.id,originalFilename:entry.kind==='audio'?'voice':'video',mimeType:entry.mime,sizeBytes:entry.size,createdAt:new Date(entry.ts).toISOString()})} open={openNormalRecording} cancel={id=>roomTransport?.cancelRecordedMediaOpen?.(id)}/>{canForwardRecording&&forwardableRecordings.some(row=>row.id===entry.id)&&<button type="button" className="oc-btn p2p-recorded-forward" data-testid="p2p-recorded-forward" onClick={()=>beginRecordedForward(entry.id)}><Forward size={15}/>{tr("Переслать","Forward")}</button>}</>}</div></div>;
   const timeline=[...messages.filter(entry=>!isTtlEntry(entry)||(validTtlEntry(entry)&&entry.expiresAt>Math.max(ttlClock,Date.now()))).map(entry=>({kind:'text' as const,entry})),...roomRecordings.map(entry=>({kind:'recorded' as const,entry}))].sort((a,b)=>a.entry.ts-b.entry.ts||a.entry.id.localeCompare(b.entry.id));
   const chat = (
     <section className="p2p-chat">
@@ -1093,7 +1102,7 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
             </div>
           </div>
           <div className="p2p-header-actions">
-            {mode !== 'home' && <button type="button" className="p2p-ghost p2p-ghost--accent" disabled={busy} onClick={resetRoom} data-testid="p2p-room-list">{tr("Сообщества","Communities")}</button>}
+            {mode !== 'home' && <button type="button" className="p2p-ghost p2p-ghost--accent" disabled={busy} onClick={()=>resetRoom()} data-testid="p2p-room-list">{tr("Сообщества","Communities")}</button>}
             <button type="button" className="p2p-ghost" onClick={()=>{settleRoomSwitch(false);onClose();}} data-testid="p2p-back-chat">{tr("К переписке","Back to chat")}</button>
           </div>
         </header>
@@ -1174,6 +1183,8 @@ export function P2PView({ visible=true, playbackPreferences=NO_AUTO_PLAY, accoun
           </Modal>}
         {visible&&recordingTarget&&recordingTarget.epoch===sessionEpoch.current&&recordingTarget.roomId===activeRoomId&&<MediaMessageRecorder kind={recordingTarget.kind} oneViewAvailable onClose={()=>{roomTransport?.cancelRecordedMediaOpen?.();setRecordingTarget(null);}} onSend={sendCommunityRecording}/>}
         {visible&&oneOpen&&<OneViewOpenDialog allowed={oneOpenSecure} error={oneOpenSecure?undefined:tr("Защита экрана недоступна","Screen protection unavailable")} kind={protectedKind(oneOpen)} busy={oneBusy} onClose={()=>setOneOpen(null)} onConfirm={()=>void confirmOneView()}/>}
+        {visible&&recordedForwardDraft&&!recordedForwardStatus&&<Modal title={tr('Пересылка записей','Forward recordings')} size="sm" closeLabel={t('common.close')} onClose={cancelRecordedForward} footer={<><button className="oc-btn" onClick={cancelRecordedForward}>{t('common.cancel')}</button><button className="oc-btn oc-btn--primary" data-testid="p2p-forward-switch" disabled={!recordedForwardDraft.targetRoom||!recordedForwardDraft.ids.length||busy} onClick={prepareRecordedForward}>{tr('Подготовить и перейти','Prepare and switch')}</button></>}><div className="p2p-recorded-forward-form"><p>{tr('Обычные записи будут временно подготовлены в памяти (до 2 минут). Текущее сообщество закроется.','Ordinary recordings will be prepared in memory for up to two minutes. The current community will close.')}</p><label>{tr('Сообщество назначения','Destination community')}<select data-testid="p2p-forward-room" className="oc-select" value={recordedForwardDraft.targetRoom} onChange={event=>setRecordedForwardDraft(d=>d&&({...d,targetRoom:event.target.value}))}><option value="">{tr('Выберите сообщество','Choose community')}</option>{recordedTargets.map(room=><option key={room.roomId} value={room.roomId}>{room.title}</option>)}</select></label><div className="p2p-recorded-forward-list">{forwardableRecordings.map(entry=><label key={entry.id}><input type="checkbox" checked={recordedForwardDraft.ids.includes(entry.id)} onChange={()=>setRecordedForwardDraft(d=>d&&({...d,ids:d.ids.includes(entry.id)?d.ids.filter(id=>id!==entry.id):[...d.ids,entry.id].slice(0,8)}))}/>{entry.kind==='audio'?t('chat.voiceMessage'):t('chat.videoMessage')} · {entry.name} · {formatTime(entry.ts)}</label>)}</div><label><input type="checkbox" checked={recordedForwardDraft.includeSender} onChange={event=>setRecordedForwardDraft(d=>d&&({...d,includeSender:event.target.checked}))}/>{tr('Показать исходного отправителя','Include original sender')}</label></div></Modal>}
+        {visible&&recordedForwardStatus&&recordedForwardRef.current&&<Modal title={tr('Пересылка записей','Forward recordings')} size="sm" closeLabel={t('common.close')} onClose={()=>{if(recordedForwardStatus!=='sending')cancelRecordedForward();}} footer={<><button className="oc-btn" disabled={recordedForwardStatus==='sending'} onClick={cancelRecordedForward}>{t('common.cancel')}</button><button className="oc-btn oc-btn--primary" data-testid="p2p-forward-send" disabled={recordedForwardStatus!=='ready'||!connected||activeRoomId!==recordedForwardRef.current.targetRoom||!recordingSupported||!canChat} onClick={()=>void sendPreparedRecordedForward()}>{t('common.send')}</button></>}><div className="p2p-recorded-forward-form"><strong>{recordedForwardRef.current.targetTitle}</strong><p role="status">{recordedForwardStatus==='preparing'?tr('Подготовка и переход…','Preparing and switching…'):recordedForwardStatus==='sending'?tr('Отправка…','Sending…'):connected?tr('Сообщество подключено. Подтвердите отправку.','Community connected. Confirm sending.'):tr('Ожидание владельца сообщества…','Waiting for community owner…')}</p>{recordedForwardError&&<p role="alert">{recordedForwardError}</p>}</div></Modal>}
         {visible&&onePhoto&&<Modal title={tr("Одноразовое фото","View-once photo")} closeLabel={t('common.close')} onClose={()=>setOnePhoto(null)} size="sm" footer={<button className="oc-btn oc-btn--primary" disabled={!photoSecure} onClick={()=>void sendCommunityPhoto()}>{t('common.send')}</button>}>{photoSecure?<img src={onePhoto.url} alt="" style={{width:'100%',maxHeight:320,objectFit:'contain'}}/>:<p>{tr("Защита экрана недоступна","Screen protection unavailable")}</p>}</Modal>}
         {visible&&oneViewer&&<OneViewViewer kind={protectedKind(oneViewer.entry)} blob={oneViewer.blob} onClose={()=>{setOneViewer(null);const release=oneLease.current;oneLease.current=null;release?.();}}/>}
         {switchConfirmation&&<div className="p2p-confirm" role="dialog" aria-modal="true" data-testid="p2p-switch-confirm" aria-label={tr("Переключить сообщество","Switch community")}><div>

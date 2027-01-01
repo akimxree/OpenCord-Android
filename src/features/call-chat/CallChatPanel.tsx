@@ -104,7 +104,7 @@ export function CallChatPanel({
               <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>
                 {!message.messageLifecycle&&message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
-                {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {
+                {attachments.length > 0 && <div className="attachment-list"><ForwardedLabel metadata={message.forwarded}/>{attachments.map((attachment) => {
                   const isImage = attachment.mimeType.startsWith('image/');
                   const isVideo = attachment.mimeType.startsWith('video/');
                   const isAudio = attachment.mimeType.startsWith('audio/');

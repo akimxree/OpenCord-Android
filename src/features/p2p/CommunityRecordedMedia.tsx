@@ -10,7 +10,7 @@ import type { PlaybackBinding } from '../chat/sequentialPlayback';
 export type CommunityRecordedEntry = {
   id:string;roomId:string;from:string;senderAccountId:string;name:string;
   kind:'audio'|'video'|'photo';mime:string;size:number;durationMs:number;viewOnce:boolean;
-  ts:number;expiresAt:number;hostProof:string;sha256:string;
+  ts:number;expiresAt:number;hostProof:string;sha256:string;forwarded?:{senderDisplayName:string|null};
   consumedForMe?:boolean;
 };
 export type CommunityRecordingTransport = {

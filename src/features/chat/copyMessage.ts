@@ -2,14 +2,14 @@ import { isE2eeReplyPlaceholderText, isE2eeUndecryptableText } from '../../local
 
 const CONTROL_CAPTIONS = new Set([
   '[Community invitation]', '[Community connection request]', '[Community connection response]',
-  '[Protected message]', 'Message 0.6.1', 'Сообщение 0.6.1', '[Community deletion notice]', '[Community control message]', '[Community control unavailable]',
+  '[Protected message]', '[OpenCord 0.6.1 protected message]', 'Message 0.6.1', 'Сообщение 0.6.1', '[Community deletion notice]', '[Community control message]', '[Community control unavailable]',
 ]);
 
 /** Return the exact displayed plaintext, never a transport/control/attachment marker. */
 export function copyableUserText(text: string): string | null {
   const clean = text.trim();
   if (!clean || isE2eeUndecryptableText(text) || isE2eeReplyPlaceholderText(text)
-      || /(?:OCE2E1:|OCMDE[12]:|OCATT1:|OCP2P-CTRL1:|ocp2p1:|OCFWD1:)/i.test(clean)
+      || /(?:OCE2E1:|OCMDE[12]:|OCATT1:|OCP2P-CTRL1:|ocp2p1:|OCFWD(?:ATT)?1:|OCPL1:)/i.test(clean)
       || clean.startsWith('📎 ') || CONTROL_CAPTIONS.has(clean)) return null;
   return text;
 }

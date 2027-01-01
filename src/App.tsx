@@ -1,3 +1,4 @@
+import { mapMessageRevision,mergeMessageSnapshot,olderMessageRevision,safeMessageEvent } from './features/chat/messageRevision';
 import {createProtectedExpiryClock} from './features/protected-message/expiryClock';
 import { ComposerReplyTransition } from './components/ui/ComposerReplyTransition';
 import { RemoteSessionGate } from './components/call/remoteSessionGate';
@@ -128,7 +129,7 @@ import { FriendsView } from './components/views/FriendsView';
 import { MediaMessageRecorder, type RecordingKind } from './components/views/MediaMessageRecorder';
 import { NotificationsView } from './components/views/NotificationsView';
 import { LanguageSwitch } from './localization/LanguageSwitch';
-import { t, useLocale, getLocale, localizeError, localizeCallError, e2eeDisplayText, isE2eeUndecryptableText, type MessageKey } from './localization';
+import { t, useLocale, getLocale, localizeError, localizeCallError, e2eeDisplayText, type MessageKey } from './localization';
 import {
   disposeUiSounds, loadUiSoundPreferences, playUiSound, saveUiSoundPreferences, unlockUiSounds,
   type UiSoundCategory, type UiSoundEvent, type UiSoundPreferences,
@@ -152,9 +153,6 @@ function withPresence<T extends { id:string; status:string; lastSeenAt?:string|n
 }
 function presenceTone(status: string | undefined): PresenceTone { return status === 'dnd' ? 'do-not-disturb' : status === 'playing' ? 'playing' : status === 'online' ? 'online' : 'offline'; }
 function presenceLabel(tone: PresenceTone): string { return tone === 'do-not-disturb' ? t('peer.dnd') : tone === 'playing' ? t('peer.playing') : tone === 'online' ? t('peer.online') : t('peer.offline'); }
-function isUndecryptablePlaceholder(text: string): boolean {
-  return isE2eeUndecryptableText(text);
-}
 function conversationPreviewText(message: ApiMessage | null | undefined): string {
   if (!message) return '';
   if(message.messageLifecycle&&!message.deletedAt)return t('chat.protectedMessage');
@@ -1387,6 +1385,9 @@ export default function App() {
     }
 
     let active = true;
+    const socketOwnerEpoch=authSessionEpochRef.current;
+    const socketCurrent=()=>active&&sessionIsCurrent(socketOwnerEpoch,authUser.id);
+    const visibleAfterClear=(id:string,date:string)=>!prefsRef.current[id]?.clearedAt||Date.parse(date)>Date.parse(prefsRef.current[id].clearedAt!);
     let unlistenMessage: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
     let unlistenPresence: (() => void) | undefined;
@@ -1400,50 +1401,15 @@ export default function App() {
       const historyConversationId = conversationIdRef.current;
       if (!historyConversationId) return;
       try {
-        const history = await invoke<ApiMessage[]>('messages_history', { before: null, conversationId: historyConversationId });
-        if (!active || conversationIdRef.current !== historyConversationId) return;
+        const history = (await invoke<ApiMessage[]>('messages_history', { before: null, conversationId: historyConversationId })).filter(item=>visibleAfterClear(historyConversationId,item.createdAt));
+        if (!socketCurrent() || conversationIdRef.current !== historyConversationId) return;
         discoverCommunityControls(history);
         const incoming = history.filter((item) => !messageIdsRef.current.has(item.id));
         history.forEach((item) => messageIdsRef.current.add(item.id));
-        setMessages((current) => {
-          const byId = new Map<string, Message>(current.map((item) => [item.id, item]));
-          for (const item of history) {
-            const previous = byId.get(item.id);
-            const incomingIsUndecryptable =
-              isUndecryptablePlaceholder(item.content) ||
-              item.content.startsWith('OCE2E1:') ||
-              item.content.startsWith('OCMDE1:') || item.content.startsWith('OCMDE2:');
-            const previousHasPlaintext = !!previous &&
-              previous.text.length > 0 &&
-              !isUndecryptablePlaceholder(previous.text) &&
-              !previous.text.startsWith('OCE2E1:') &&
-              !previous.text.startsWith('OCMDE1:') && !previous.text.startsWith('OCMDE2:');
-            // Never downgrade plaintext that is already on screen to the decrypt
-            // placeholder. A placeholder only means THIS revision could not be
-            // opened here — the old text is still the best correct content.
-            const preservePlaintext = previousHasPlaintext && incomingIsUndecryptable &&
-              !item.deletedAt;
-
-            byId.set(item.id, {
-              id: item.id,
-              messageLifecycle:item.messageLifecycle??previous?.messageLifecycle,forwarded:item.forwarded??previous?.forwarded,text:item.messageLifecycle||previous?.messageLifecycle?"[Protected message]":preservePlaintext ? previous!.text : item.content, isCommunityControl: Boolean(item.communityControl) || (preservePlaintext && previous?.isCommunityControl),
-              time: formatMessageTime(item.createdAt),
-              mine: item.senderId === authUser.id,
-              createdAt: item.createdAt,
-              editedAt: item.editedAt,
-              deletedAt: item.deletedAt,
-              replyToMessageId: item.replyToMessageId,
-              replyToAuthor: item.replyToAuthor,
-              replyToContent: item.replyToContent,
-              reactions: item.reactions ?? previous?.reactions ?? [],
-              receipts: item.receipts ?? previous?.receipts ?? [],
-            });
-          }
-          return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-        });
+        setMessages(current=>socketCurrent()&&conversationIdRef.current===historyConversationId?mergeMessageSnapshot(current,history.map(item=>mapMessageRevision(item,authUser.id,current.find(m=>m.id===item.id)))):current);
         await Promise.all(incoming.filter((item) => item.content.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       } catch (error) {
-        if (active && conversationIdRef.current === historyConversationId) setMessagesError(String(error));
+        if (socketCurrent() && conversationIdRef.current === historyConversationId) setMessagesError(String(error));
       }
     };
 
@@ -1493,33 +1459,23 @@ export default function App() {
     const setup = async () => {
       unlistenMessage = await listen<MessageCreatedEvent>('message-created', (event) => {
         const payload = event.payload;
-        if (!active) return;
+        if (!socketCurrent()||!payload.message?.id||!payload.conversationId||!visibleAfterClear(payload.conversationId,payload.message.createdAt)) return;
         if(payload.message?.communityControl||payload.event==="message.updated"||payload.event==="message.deleted")void reloadCommunityControls();
         const belongsToCurrent = Boolean(payload.conversationId && payload.conversationId === conversationIdRef.current);
         // Keep the inbox preview and ordering in sync for every conversation,
         // including the ones that are not open right now.
         if (payload.message?.id && payload.conversationId) {
           const known = !!conversationsRef.current?.some((item) => item.conversationId === payload.conversationId);
-          if (known) setConversations((current) => current ? current.map((item) => item.conversationId === payload.conversationId ? { ...item, lastMessage: payload.message, updatedAt: payload.message.createdAt } : item) : current);
+          if (known) setConversations((current) => socketCurrent()&&current ? current.map((item) => {if(item.conversationId!==payload.conversationId)return item;const old=item.lastMessage;if(old&&(old.id===payload.message.id?olderMessageRevision(old,payload.message):Date.parse(old.createdAt)>Date.parse(payload.message.createdAt)))return item;return {...item,lastMessage:safeMessageEvent(payload.message),updatedAt:payload.message.createdAt};}) : current);
           else if (payload.event === 'message.created') void loadConversationsRef.current();
         }
         if (payload.event === 'message.updated' || payload.event === 'message.deleted') {
           if (!belongsToCurrent) return;
-          setMessages((current) => current.map((item) => {
-            if (item.id !== payload.message.id) return item;
-            const incomingText = payload.message.content;
-            // An edit/update that arrives as a placeholder (it could not be decrypted
-            // on this device for this revision) must not replace plaintext already shown.
-            const keepPlaintext = isUndecryptablePlaceholder(incomingText)
-              && !isUndecryptablePlaceholder(item.text)
-              && !payload.message.deletedAt;
-            return { ...item, messageLifecycle:payload.message.messageLifecycle??item.messageLifecycle,forwarded:payload.message.forwarded??item.forwarded,text:payload.message.messageLifecycle||item.messageLifecycle?"[Protected message]":keepPlaintext ? item.text : incomingText, isCommunityControl: Boolean(payload.message.communityControl) || (keepPlaintext && item.isCommunityControl), editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId ?? item.replyToMessageId, replyToAuthor: payload.message.replyToAuthor ?? item.replyToAuthor, replyToContent: payload.message.replyToContent ?? item.replyToContent };
-          }));
-          if (payload.event === 'message.deleted') setAttachmentsByMessage((current) => { const next = { ...current }; delete next[payload.message.id]; return next; });
-          // Attachment messages start as the plain "📎 name" row and are finalized by an
-          // E2EE metadata edit (OCATT1 marker with the file key). That edit arrives as
-          // message.updated, so refresh the attachment list and previews here.
-          if (payload.event === 'message.updated' && payload.message.content.startsWith('📎 ') && !payload.message.deletedAt) void loadAttachmentsForMessage(payload.message.id);
+          const incoming=payload.message,conversation=payload.conversationId;
+          messageIdsRef.current.add(incoming.id);
+          setMessages(current=>socketCurrent()&&conversationIdRef.current===conversation&&visibleAfterClear(conversation,incoming.createdAt)?mergeMessageSnapshot(current,[mapMessageRevision(incoming,authUser.id,current.find(item=>item.id===incoming.id))]):current);
+          if(payload.event==='message.deleted'||incoming.deletedAt){setGalleryTarget(null);setAttachmentsByMessage(current=>{const next={...current};delete next[incoming.id];return next;});}
+          if(!incoming.messageLifecycle&&payload.event==='message.updated'&&incoming.content.startsWith('📎 ')&&!incoming.deletedAt)void loadAttachmentsForMessage(incoming.id);
           return;
         }
         if (payload.event !== 'message.created' || (belongsToCurrent && messageIdsRef.current.has(payload.message.id))) return;
@@ -1557,13 +1513,7 @@ export default function App() {
         }
         if (!belongsToCurrent) return;
         const arrivalMotionUntil = liveMessageMotion();
-        setMessages((current) => [...current, {
-          id: payload.message.id, arrivalMotionUntil,
-          messageLifecycle:payload.message.messageLifecycle,forwarded:payload.message.forwarded,text:payload.message.messageLifecycle?"[Protected message]":payload.message.content, isCommunityControl: Boolean(payload.message.communityControl),
-          time: formatMessageTime(payload.message.createdAt),
-          mine: payload.message.senderId === authUser.id,
-          createdAt: payload.message.createdAt, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId, replyToAuthor: payload.message.replyToAuthor, replyToContent: payload.message.replyToContent, reactions: payload.message.reactions ?? [], receipts: payload.message.receipts ?? [],
-        }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+        setMessages(current=>socketCurrent()&&conversationIdRef.current===payload.conversationId?mergeMessageSnapshot(current,[{...mapMessageRevision(payload.message,authUser.id),arrivalMotionUntil}]):current);
         if (payload.message.senderId !== authUser.id) {
           if (!serverSuppressed && !activeDialog && !callChatClosed) playSound(focusedNow ? 'messageIncoming' : 'notification');
           void invoke('messages_mark_delivered_batch', { messageIds: [payload.message.id] }).then(() => {
@@ -2271,19 +2221,17 @@ export default function App() {
           setPrefsFor(id, reopened);
         } else if (observed) setPrefsFor(id, observed);
       }
+      const sameLiveConversation=conversationIdRef.current===conversation.conversationId;
+      const cutoff=prefsRef.current[conversation.conversationId]?.clearedAt;
+      conversation.messages=conversation.messages.filter(item=>!cutoff||Date.parse(item.createdAt)>Date.parse(cutoff));
       discoverCommunityControls(conversation.messages);
-        const mapped = conversation.messages.map((item) => ({
-        id: item.id, messageLifecycle:item.messageLifecycle,forwarded:item.forwarded,text:item.messageLifecycle?"[Protected message]":item.content, isCommunityControl: Boolean(item.communityControl), time: formatMessageTime(item.createdAt), mine: item.senderId === authUser!.id,
-        createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt,
-        replyToMessageId: item.replyToMessageId, replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent,
-        reactions: item.reactions ?? [], receipts: item.receipts ?? [],
-      }));
+      const mapped=conversation.messages.map(item=>mapMessageRevision(item,owner));
       if(isAndroidRuntime&&chatOpeningRef.current?.epoch===epoch)updateChatOpening(null);
       setPeer(reconcilePeerPresence(conversation.peer,presenceBefore));
       conversationIdRef.current = conversation.conversationId; setConversationId(conversation.conversationId);
-      messageIdsRef.current = new Set(mapped.map((item) => item.id));
+      messageIdsRef.current = new Set([...(sameLiveConversation?messageIdsRef.current:[]),...mapped.map(item=>item.id)]);
       readReportedRef.current.clear();
-      setMessages(mapped);
+      setMessages(current=>sameLiveConversation?mergeMessageSnapshot(current.filter(item=>!cutoff||Date.parse(item.createdAt)>Date.parse(cutoff)),mapped):mapped);
       setMessages((current) => mergeOutboxMessages(current, outboxRef.current, conversation.conversationId));
       setHasMoreHistory(conversation.messages.length >= 50);
       setMessagesError('');
@@ -2291,9 +2239,8 @@ export default function App() {
       setActiveView('chat');
       setAndroidScreen('chat');
       setInboxOpen(false);
-      setAttachmentsByMessage({});
-      setAttachmentPreviews({});
-      void invoke('local_history_save', { cache: { ...conversation,messages:conversation.messages.map(m=>m.messageLifecycle?{...m,content:"[Protected message]",replyToContent:null}:m),peer:{ ...conversation.peer,lastSeenAt:null } }, accountId:authUser!.id }).catch(() => {});
+      if(!sameLiveConversation){setAttachmentsByMessage({});setAttachmentPreviews({});}
+      if(!sameLiveConversation)void invoke('local_history_save',{cache:{...conversation,messages:conversation.messages.map(safeMessageEvent),peer:{...conversation.peer,lastSeenAt:null}},accountId:owner}).catch(()=>{});
       const focusedNow = document.visibilityState === 'visible' && document.hasFocus();
       const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
       if (incomingIds.length) {
@@ -3082,7 +3029,7 @@ export default function App() {
                 <span className="attachment-info"><strong title={attachment.originalFilename}>{isAudio && attachment.originalFilename.startsWith('voice-') ? t('chat.voiceMessage') : isVideo && attachment.originalFilename.startsWith('video-message-') ? t('chat.videoMessage') : attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && !isDeferredRecordedVideo(attachment) && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;
-            })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{renderProtected(message)??renderCommunityMessage(message)??<><ForwardedLabel metadata={message.forwarded}/>{e2eeDisplayText(message.text)}</>}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
+            })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{renderProtected(message)??renderCommunityMessage(message)??<><ForwardedLabel metadata={message.forwarded}/>{message.deletedAt?t('chat.deleted'):e2eeDisplayText(message.text)}</>}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
               <div hidden={Boolean(message.messageLifecycle)} className={`message-hover-actions${dismissedHoverActionsFor === message.id ? ' message-hover-actions--dismissed' : ''}`}><button title={t('chat.reply')} aria-label={t('chat.reply')} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); beginReply(message); }}><Reply size={13}/></button>{['👍','❤️','😂'].map((emoji) => <button key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); void toggleReaction(message, emoji); }}>{emoji}</button>)}</div>
               <div className="stream-meta">{conversationId && conversationPreferences[conversationId]?.pinnedMessageIds.includes(message.id) && <Pin size={13} aria-label={t('chat.pinned')}/>}<time>{message.time}</time>{message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}{message.mine && !message.deletedAt && (message.pending ? <span className="message-receipt-state">{t('chat.pending')}</span> : <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>)}</div></div>
           </article>)}</div>

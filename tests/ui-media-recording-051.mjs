@@ -92,8 +92,15 @@ try {
     await page.locator('.composer-media-toggle').tap();
     await page.getByRole('button',{name:kind,exact:true}).tap();
     const modal=page.getByRole('dialog',{name:kind});
+    const body=modal.locator('.media-message-recorder');
+    await body.waitFor();
+    check(kind+' ready hint has no decorative microphone/camera icon',await body.locator('.media-recorder-voice,.media-recorder-camera>svg').count()===0);
+    check(kind+' idle preview is not an empty camera box',await body.locator('.media-recorder-camera:visible').count()===0);
+    check(kind+' hint typography stays centered',await body.locator('.media-recorder-limit').evaluate(el=>getComputedStyle(el).textAlign==='center'&&el.querySelector('svg')===null));
     await modal.getByRole('button',{name:'Start recording'}).tap();
     await modal.getByRole('button',{name:'Stop recording'}).waitFor();
+    check(kind+' recording hint has no decorative microphone/camera icon',await body.locator('.media-recorder-voice,.media-recorder-camera>svg').count()===0);
+    if(kind==='Video message')check('live video preview remains visible without decorative icon',await body.locator('.media-recorder-camera[data-live="true"] video').isVisible());
     return modal;
   }
   async function stopAndSend(modal) {

@@ -279,13 +279,13 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
     </div>}>
     <section className="media-message-recorder" data-kind={kind} data-state={state}>
       {kind==='video'&&state!=='preview'&&state!=='sending'&&<>
-        <div className="media-recorder-camera" data-facing={cameraFacing} data-live={cameraPreview}><video ref={preview} autoPlay muted playsInline/>{!cameraPreview&&<Video size={24} aria-hidden="true"/>}</div>
+        <div className="media-recorder-camera" data-facing={cameraFacing} data-live={cameraPreview}><video ref={preview} autoPlay muted playsInline/></div>
         <div className="media-recorder-camera-options">
           <span className="media-recorder-camera-facing" aria-live="polite">{t(cameraFacing==='user'?'chat.frontCamera':'chat.rearCamera')}</span>
           <button type="button" className="oc-btn media-recorder-switch-camera" disabled={state!=='ready'} onClick={()=>void switchCamera()} aria-label={t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}><SwitchCamera size={18}/>{t(cameraFacing==='user'?'chat.switchRearCamera':'chat.switchFrontCamera')}</button>
         </div>
       </>}
-      {kind==='voice'&&state!=='preview'&&state!=='sending'&&<div className="media-recorder-voice"><Mic size={30}/></div>}
+
       {(state==='preview'||state==='sending')&&<MediaPlayer src={url} kind={kind==='video'?'video':'audio'} durationHint={recordedDuration}/>}
       <p className="media-recorder-duration">{t('chat.recordingDuration',{seconds:elapsed,limit})}</p>
       <p className="media-recorder-limit">{t('chat.recordingLimitHint',{seconds:limit,mib:maxBytes/(1024*1024)})}</p>

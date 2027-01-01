@@ -168,6 +168,7 @@ try {
   check('capture tracks released at stop',await page.evaluate(()=>window.mediaLog.streams.at(-1).getTracks().every(t=>t.readyState==='ended')));
   await video.getByRole('button',{name:'Send',exact:true}).tap();await video.waitFor({state:'detached'});
   const uploaded=await page.evaluate(()=>window.calls.filter(x=>x.cmd==='android_attachment_upload_begin').at(-1).args);
+  check('ordinary recorded upload staging is bound to the exact account and conversation',uploaded.accountId==='self'&&uploaded.conversationId==='c-sam');
   check('real recording uploaded with matching extension/MIME and bounded size',((uploaded.mimeType==='video/mp4'&&uploaded.filename.endsWith('.mp4'))||(uploaded.mimeType==='video/webm'&&uploaded.filename.endsWith('.webm')))&&uploaded.size>0&&uploaded.size<=50*1024*1024);
   const voice=await open('Voice message');await page.waitForTimeout(650);
   const voiceUpload=await stopAndSend(voice);

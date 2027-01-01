@@ -215,13 +215,13 @@ function pickAndroidImage(maxBytes: number): Promise<{ bytes: number[]; mimeType
   });
 }
 
-async function uploadAndroidAttachment(file: File, conversationId: string, onProgress: (value: number) => void, recorded = false, isCurrent = () => true): Promise<AttachmentUploadResult> {
+async function uploadAndroidAttachment(file: File, conversationId: string, accountId:string, onProgress: (value: number) => void, recorded = false, isCurrent = () => true): Promise<AttachmentUploadResult> {
   const maxBytes = 100 * 1024 * 1024 - 64;
   if (!file.size) throw new Error('Пустые файлы нельзя отправлять.');
   if (file.size > maxBytes) throw new Error('Файл превышает ограничение OpenCord в 100 MiB.');
   if (!isCurrent()) throw new Error(t('chat.recordingUnavailable'));
   const uploadId = await invoke<string>('android_attachment_upload_begin', {
-    filename: file.name,
+    filename: file.name,accountId,conversationId,
     mimeType: file.type || 'application/octet-stream',
     size: file.size,
   });
@@ -2644,6 +2644,8 @@ export default function App() {
 
   const uploadAttachment = async () => {
     if (!conversationId || uploading) return;
+    const owner=authUserIdRef.current, epoch=authSessionEpochRef.current;if(!owner)return;
+    const valid=()=>sessionIsCurrent(epoch,owner)&&conversationIdRef.current===conversationId;
     const chooserComposer=inputRef.current;
     setUploading(true);
     setUploadProgress(0);
@@ -2657,12 +2659,12 @@ export default function App() {
         if (conversationIdRef.current !== conversationId) return;
         dismissFocusedAndroidComposer(chooserComposer);
         const file = await pickAndroidAttachment();
-        if (!file) return;
-        result = await uploadAndroidAttachment(file, conversationId, setUploadProgress);
+        if (!file||!valid()) return;
+        result = await uploadAndroidAttachment(file, conversationId, owner, setUploadProgress,false,valid);
       } else {
         result = await invoke<AttachmentUploadResult | null>('attachments_upload', { conversationId });
       }
-      if (!result) return;
+      if (!result||!valid()) return;
       await applyUploadedAttachment(result, conversationId);
     } catch (error) {
       playSound('sendError');
@@ -2680,9 +2682,9 @@ export default function App() {
     if(!kind||!file.size||file.size>RECORDING_LIMITS[kind].maxBytes)throw new Error(t('chat.recordingTooLarge'));
     setUploading(true); setUploadProgress(0);
     try {
-      const owner=authUserIdRef.current, epoch=authSessionEpochRef.current;
+      const owner=authUserIdRef.current, epoch=authSessionEpochRef.current;if(!owner)throw new Error(t('chat.recordingUnavailable'));
       const valid=()=>sessionIsCurrent(epoch,owner)&&conversationIdRef.current===targetId;
-      const result = await uploadAndroidAttachment(file, targetId, setUploadProgress, true, valid);
+      const result = await uploadAndroidAttachment(file, targetId, owner, setUploadProgress, true, valid);
       if (valid()) await applyUploadedAttachment(result, targetId);
       else void loadConversationsRef.current();
     } finally { setUploading(false); setUploadProgress(0); }

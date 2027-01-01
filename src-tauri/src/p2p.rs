@@ -10,6 +10,8 @@ use super::{api_base, ensure_session_current, read_session_token, require_cache_
 pub(crate) mod scheduling;
 #[path = "p2p_ttl.rs"]
 pub(crate) mod disappearing;
+#[path = "p2p_media.rs"]
+pub(crate) mod recorded;
 
 const KEY_BYTES_LIMIT: usize = 1024;
 const MAX_PAYLOAD: usize = 512 * 1024;
@@ -239,6 +241,7 @@ pub(crate) async fn p2p_rooms_load(app:AppHandle,account_id:String)->Result<Vec<
     ensure_session_current(&token,&origin)?;
     if pruned{storage::save_scoped_json(&app,&slot,MAX_ROOM_BYTES,&rooms).await?;}
     for room in &rooms{disappearing::purge_host_ledger(&app,&scope,room).await?;}
+    recorded::purge_registry(&app,&scope,&rooms).await?;
     ensure_session_current(&token,&origin)?;
     Ok(rooms)
 }
@@ -259,6 +262,7 @@ pub(crate) async fn p2p_rooms_save(app:AppHandle,account_id:String,mut rooms:Vec
     ensure_session_current(&token,&origin)?;
     storage::save_scoped_json(&app,&slot,MAX_ROOM_BYTES,&rooms).await?;
     for room in &rooms{disappearing::purge_host_ledger(&app,&scope,room).await?;}
+    recorded::purge_registry(&app,&scope,&rooms).await?;
     ensure_session_current(&token,&origin)
 }
 

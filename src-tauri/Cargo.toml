@@ -38,6 +38,7 @@ chrono = "0.4"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 ring = "0.17"
+zeroize = "1"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 
 

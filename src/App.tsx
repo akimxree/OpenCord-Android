@@ -315,6 +315,9 @@ export default function App() {
   const [officialRoleScope,setOfficialRoleScope]=useState<{owner:string;epoch:number}|null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
+  const authBusyRef=useRef(false);
+  const authOperationRef=useRef(0);
+  const initialAuthRestoreRef=useRef<Promise<AuthUser|null>|null>(null);
   const [authError, setAuthError] = useState('');
   const [authRetryAt, setAuthRetryAt] = useState(0);
   const [authRetrySeconds, setAuthRetrySeconds] = useState(0);
@@ -726,6 +729,20 @@ export default function App() {
     authSessionEpochRef.current += 1;
   }
   const sessionIsCurrent = (epoch: number, owner: string | null | undefined) => Boolean(owner && authUserIdRef.current === owner && authSessionEpochRef.current === epoch);
+  const authRecheckRef=useRef<{owner:string;epoch:number;operation:number;promise:Promise<void>}|null>(null);
+  const revalidateAuthSession=(error:string)=>{
+    // An endpoint-specific HTTP 401 may instead mean that action/device is
+    // unauthorized. Only the native, authoritative /auth/me result can end
+    // the session; a network failure must not discard a valid local account.
+    if(!/HTTP 401|Сессия истекла|Session expired/i.test(error))return;
+    const owner=authUserIdRef.current,epoch=authSessionEpochRef.current,operation=authOperationRef.current;
+    if(!owner||authBusyRef.current)return;
+    const old=authRecheckRef.current;
+    if(old?.owner===owner&&old.epoch===epoch&&old.operation===operation)return;
+    const valid=()=>sessionIsCurrent(epoch,owner)&&authOperationRef.current===operation&&!authBusyRef.current;
+    const promise=invoke<AuthUser|null>('auth_restore').then(user=>{if(valid()&&user===null)setAuthUser(null);}).catch(()=>{/* Network/temporary errors preserve session. */}).finally(()=>{if(authRecheckRef.current?.promise===promise)authRecheckRef.current=null;});
+    authRecheckRef.current={owner,epoch,operation,promise};
+  };
   const communityReceipts=communityInbox&&sessionIsCurrent(communityInbox.epoch,communityInbox.owner)?communityInbox.receipts:[];
   const reloadCommunityControls=async()=>{
     const owner=authUserIdRef.current,epoch=authSessionEpochRef.current,sequence=++communityReloadSequence.current;
@@ -1134,8 +1151,9 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    invoke<AuthUser | null>('auth_restore')
-      .then((user) => { if (active) { setAuthUser(user); if (user) { setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); if (isAndroidRuntime) void registerAndroidPush(user.id).catch((error) => console.warn('Push registration failed:', error)); } } })
+    // StrictMode replays effects. Keep the one native restore operation; its side effects are not cancellable.
+    const restore=initialAuthRestoreRef.current??=invoke<AuthUser|null>('auth_restore');
+    restore.then((user) => { if (active) { setAuthUser(user); if (user) { setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); if (isAndroidRuntime) void registerAndroidPush(user.id).catch((error) => console.warn('Push registration failed:', error)); } } })
       .catch((error) => { if (active) setAuthError(String(error)); })
       .finally(() => { if (active) setAuthLoading(false); });
     return () => { active = false; };
@@ -1606,7 +1624,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (messagesError.includes('Сессия истекла')) setAuthUser(null);
+    revalidateAuthSession(messagesError);
   }, [messagesError]);
 
   // A message is "read" only while the window is visible and focused. Pending
@@ -1630,32 +1648,41 @@ export default function App() {
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (authBusy || Date.now() < authRetryAt) return;
+    if (authBusyRef.current || Date.now() < authRetryAt) return;
     if (authMode === 'register' && (!/^[a-z][a-z0-9._-]{2,31}$/.test(username) || !/^[\x20-\x7e]{12,128}$/.test(password))) { setAuthError(t('auth.registerRequirements')); return; }
     if (authMode === 'register' && !displayNameDraft.trim()) { setAuthError(t('auth.displayNameRequired')); return; }
     if (authMode === 'recover' && (!recoveryCode.trim() || password.length < 12)) { setAuthError(t('auth.recoverRequirements')); return; }
+    authBusyRef.current=true;const operation=++authOperationRef.current;
     setAuthBusy(true);
+    // The form submit has now been accepted. It is safe to dismiss the IME;
+    // moving the button before the synthesized click was the first-tap bug.
+    const focused=document.activeElement;
+    if(focused instanceof HTMLInputElement&&event.currentTarget.contains(focused))dismissFocusedAndroidComposer(focused);
     setAuthError('');
     try {
       if (authMode === 'recover') {
         await invoke('auth_recover', { username, code: recoveryCode, newPassword: password });
+        if(authOperationRef.current!==operation)return;
         setAuthMode('login'); setRecoveryCode(''); setPassword(''); setAuthError(t('auth.recoverDone'));
         return;
       }
       const user = authMode === 'register'
         ? await invoke<AuthUser>('auth_register', { username, password, displayName: displayNameDraft.trim() })
         : await invoke<AuthUser>('auth_login', { username, password });
+      if(authOperationRef.current!==operation)return;
       setAuthUser(user); setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); if (isAndroidRuntime) void registerAndroidPush(user.id).catch((error) => console.warn('Push registration failed:', error));
       setPassword(''); setDisplayNameDraft('');
-    } catch (error) { const retry = /^OPENCORD_RETRY_AFTER:(\d+)$/.exec(String(error)); if (retry) { const seconds = Number(retry[1]); setAuthRetryAt(Date.now() + seconds * 1000); setAuthRetrySeconds(seconds); setAuthError(''); } else setAuthError(String(error)); } finally { setAuthBusy(false); }
+    } catch (error) { if(authOperationRef.current!==operation)return; const retry = /^OPENCORD_RETRY_AFTER:(\d+)$/.exec(String(error)); if (retry) { const seconds = Number(retry[1]); setAuthRetryAt(Date.now() + seconds * 1000); setAuthRetrySeconds(seconds); setAuthError(''); } else setAuthError(String(error)); } finally { if(authOperationRef.current===operation){authBusyRef.current=false;setAuthBusy(false);} }
   };
   const signOut = async () => {
+    if(authBusyRef.current)return;authBusyRef.current=true;const operation=++authOperationRef.current;
     setAuthBusy(true);
     setAuthError('');
     try {
       if (voiceCall.call.status !== 'idle') await voiceCall.end();
       if (isAndroidRuntime) { try { await unregisterAndroidPush(); } catch (error) { console.warn('Push unregister failed:', error); } }
       await invoke('auth_logout');
+      if(authOperationRef.current!==operation)return;
       setAuthUser(null);
       setPassword('');
       setClipboardImage(null);
@@ -1663,12 +1690,12 @@ export default function App() {
     } catch (error) {
       setAuthError(String(error));
     } finally {
-      setAuthBusy(false);
+      if(authOperationRef.current===operation){authBusyRef.current=false;setAuthBusy(false);}
     }
   };
 
   if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrowLoading')}</span><h1>OpenCord<span>.</span></h1><p>{t('auth.checking')}</p><div className="auth-loader" /></div></main>;
-  if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><form className="auth-card" onSubmit={submitLogin}>
+  if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><form className="auth-card" aria-busy={authBusy} onSubmit={submitLogin}>
     <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrow')}</span>
     <h1>{t(('auth.heading.' + authMode + '.lead') as MessageKey)} <em>{t(('auth.heading.' + authMode + '.em') as MessageKey)}</em></h1><p>{t(authMode === 'recover' ? 'auth.recoverSubtitle' : authMode === 'register' ? 'auth.registerSubtitle' : 'auth.subtitle')}</p>
     {authMode === 'register' && <label className="auth-field"><span>{t('auth.label.displayName')}</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>{t('auth.label.username')}</span><input autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onChange={(event) => setUsername(event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={authMode === 'register' ? 32 : 64} /></label>
@@ -1676,11 +1703,11 @@ export default function App() {
     {authMode === 'register' && <aside className="auth-requirements" role="note">{t('auth.registerRequirements')}</aside>}
     {authRetrySeconds > 0 && <div className="auth-error" role="status">{t('auth.retryAfter', { seconds: authRetrySeconds })}</div>}
     {authError && <div className="auth-error" role="alert">{localizeError(authError)}</div>}
-    <button className="auth-submit" type="submit" disabled={authBusy || authRetrySeconds > 0 || !username.trim() || !password}>{authBusy ? t(authMode === 'recover' ? 'auth.recovering' : authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'recover' ? 'auth.recover' : authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
-    {authMode === 'login' && <button type="button" className="auth-switch" onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t(isAndroidRuntime ? 'auth.footerAndroid' : 'auth.footer')}</div>
+    <button className="auth-submit" type="submit" onPointerDown={event=>{const input=document.activeElement;if(input instanceof HTMLInputElement&&event.currentTarget.form?.contains(input))preserveAndroidComposerFocus(event,input);}} onMouseDown={event=>{const input=document.activeElement;if(input instanceof HTMLInputElement&&event.currentTarget.form?.contains(input))preserveAndroidComposerFocus(event,input);}} disabled={authBusy || authRetrySeconds > 0 || !username.trim() || !password}>{authBusy ? t(authMode === 'recover' ? 'auth.recovering' : authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'recover' ? 'auth.recover' : authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
+    {authMode === 'login' && <button type="button" className="auth-switch" disabled={authBusy} onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" disabled={authBusy} onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t(isAndroidRuntime ? 'auth.footerAndroid' : 'auth.footer')}</div>
   </form></main>;
 
-  const announce = (text: string) => { const localized = localizeCallError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); if (text.includes('Сессия истекла') || localized.includes('Session expired')) setAuthUser(null); };
+  const announce = (text: string) => { const localized = localizeCallError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); revalidateAuthSession(text); };
   const changePresence = async (value: string) => {
     const serverStatus = value === 'busy' ? 'dnd' : value === 'offline' ? 'offline' : 'online';
     try { await invoke('presence_set', { status: serverStatus });
@@ -2130,7 +2157,7 @@ export default function App() {
       }
       await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       void loadConversationsRef.current();
-    } catch (error) { if (valid()) setFriendsError(localizeError(String(error))); }
+    } catch (error) { if (valid()) {setFriendsError(localizeError(String(error)));announce(String(error));} }
     finally { if (valid()) setMessagesLoading(false); }
   };
   openFriendChatRef.current = openFriendChat;

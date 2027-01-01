@@ -15,8 +15,8 @@ function fixture({self,peer}){
    async setRemoteDescription(description){
      // Initial failure before any roster/data-channel admission is possible.
      if(description.type==="answer"&&window.__testFailInitialAnswer){
-       window.__testFailInitialAnswer=false;this.close();
-       this.dispatchEvent(new Event("connectionstatechange"));return;
+       window.__testFailInitialAnswer=false;Object.defineProperty(this,"iceConnectionState",{get:()=> "failed",configurable:true});
+       this.dispatchEvent(new Event("iceconnectionstatechange"));this.close();return;
      }
      const result=await super.setRemoteDescription(description);
      if(description.type==='answer'&&window.__testFailNextAnswer){
@@ -72,6 +72,7 @@ try{
  await guest.locator('.stream-bubble').filter({hasText:'OCP2P-CTRL1: arbitrary unverified text'}).waitFor();assert.equal(await guest.locator('.community-message-card').count(),0);
  console.log('PASS arbitrary text never becomes an actionable invitation');
  await openCommunity(host);
+ assert.match(await host.getByTestId('p2p-network-warning').innerText(),/VPNs, filtered UDP and NAT/);await host.evaluate(async()=>{(await import('/src/localization/index.ts')).setLocale('ru');});await host.getByTestId('p2p-network-warning').filter({hasText:'фильтрация UDP'}).waitFor();await host.evaluate(async()=>{(await import('/src/localization/index.ts')).setLocale('en');});console.log('PASS English and Russian P2P network warning');
  await host.locator('.p2p-home input').first().fill('Private persistent room');
  await host.getByTestId('p2p-create').click();await host.getByTestId('p2p-tab-members').waitFor();
  await host.getByTestId('p2p-tab-connect').click();
@@ -84,6 +85,7 @@ try{
  await guest.evaluate(()=>{window.__testFailInitialAnswer=true;});
  await guest.getByRole('button',{name:'Accept invitation',exact:true}).click();
  await guest.getByTestId('p2p-retry-connection').waitFor({timeout:30000});
+ await guest.getByTestId('p2p-ice-diagnostics').waitFor();{const text=await guest.getByTestId('p2p-ice-diagnostics').innerText();assert.match(text,/host \d+.*srflx \d+.*prflx \d+.*relay \d+/);assert.doesNotMatch(text,/\b(?:\d{1,3}\.){3}\d{1,3}\b|candidate:|a=ice-/);}assert.ok(await guest.getByTestId('p2p-network-warning').isVisible());console.log('PASS disconnected community shows network warning and sanitized candidate counts');
  const firstInitial=wire.filter(c=>c.kind==='offer').at(-1);
  assert.ok(wire.some(c=>c.kind==='answer'&&c.exchangeId===firstInitial.exchangeId));
  assert.equal(await guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:guest-community')||'[]').some(room=>room.hostAccountVerified===true)),false);

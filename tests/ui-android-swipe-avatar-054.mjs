@@ -76,8 +76,9 @@ async function drag(page,cdp,row,tag,kind){
    if(screenshots)await row.screenshot({path:screenshots+'/'+tag+'.png',animations:'disabled'});
   }else if(dx<52)check(!m.ready,tag+' below threshold '+dx,m);
  }
- await send(kind==='cancel'?'touchCancel':'touchEnd');await page.waitForTimeout(300);
- const after=await measure(row);
+ await send(kind==='cancel'?'touchCancel':'touchEnd');
+ let after=await measure(row);const settleDeadline=Date.now()+1000;
+ while((after.drag||after.ready||after.opacity>=.01||Math.abs(after.body.x-before.body.x)>=2)&&Date.now()<settleDeadline){await page.waitForTimeout(32);after=await measure(row);}
  check(!after.drag&&!after.ready&&after.opacity<.01&&Math.abs(after.body.x-before.body.x)<2,tag+' release/cancel restores exact geometry',after);
  const banner=page.locator('.composer-reply-banner');
  if(kind==='cancel')check(await banner.count()===0,tag+' cancelled gesture does not reply');

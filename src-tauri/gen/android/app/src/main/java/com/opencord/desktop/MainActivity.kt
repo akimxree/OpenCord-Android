@@ -24,6 +24,43 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
 
+  // Each protected surface owns a short opaque lease. All window flag changes
+  // happen on the UI thread, and the JS caller must receive a confirmed result
+  // before revealing any protected content. Old WebViews cannot clear leases.
+  private val protectedLeases = mutableSetOf<String>()
+  @Volatile private var protectedGeneration = 0L
+  private class ProtectedWindowBridge(private val activity: MainActivity, private val generation: Long) {
+    @JavascriptInterface fun acquire(lease: String): Boolean = activity.setProtectedLease(generation, lease, true)
+    @JavascriptInterface fun release(lease: String): Boolean = activity.setProtectedLease(generation, lease, false)
+  }
+  private fun setProtectedLease(generation: Long, lease: String, acquire: Boolean): Boolean {
+    if (!lease.matches(Regex("[a-zA-Z0-9-]{1,80}")) || generation != protectedGeneration) return false
+    val done = java.util.concurrent.CountDownLatch(1)
+    val result = java.util.concurrent.atomic.AtomicBoolean(false)
+    val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+    val work = Runnable {
+      try {
+        if (cancelled.get() || generation != protectedGeneration || isDestroyed) return@Runnable
+        if (acquire) {
+          window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+          if ((window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+            protectedLeases.add(lease)
+            result.set(true)
+          }
+        } else {
+          protectedLeases.remove(lease)
+          if (protectedLeases.isEmpty()) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+          result.set(true)
+        }
+      } finally { done.countDown() }
+    }
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) work.run() else runOnUiThread(work)
+    return try {
+      if (!done.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) { cancelled.set(true); false }
+      else result.get()
+    } catch (_: InterruptedException) { cancelled.set(true); Thread.currentThread().interrupt(); false }
+  }
+
   // Some Android WebViews report zero CSS safe-area values even when their
   // content overlaps the system bars. Read only the actual overlapping
   // drawing insets, in dp (CSS px at the app's initial scale), never IME
@@ -309,6 +346,9 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    protectedGeneration += 1
+    protectedLeases.clear()
+    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     val bridgeGeneration = synchronized(mediaBridgeLock) {
       mediaBridgeGeneration += 1
       if (this.webView != null) {
@@ -320,7 +360,7 @@ class MainActivity : TauriActivity() {
     }
     this.webView?.let { previous ->
       if (previous.viewTreeObserver.isAlive) previous.viewTreeObserver.removeOnPreDrawListener(nativeInsetsObserver)
-      for (bridge in listOf("OpenCordInsets", "OpenCordNavigation", "OpenCordPush", "OpenCordAudio", "OpenCordScreen")) previous.removeJavascriptInterface(bridge)
+      for (bridge in listOf("OpenCordInsets", "OpenCordNavigation", "OpenCordPush", "OpenCordAudio", "OpenCordScreen", "OpenCordProtectedWindow")) previous.removeJavascriptInterface(bridge)
     }
     this.webView = webView
     webView.addJavascriptInterface(InsetsBridge(this), "OpenCordInsets")
@@ -330,10 +370,15 @@ class MainActivity : TauriActivity() {
     webView.addJavascriptInterface(PushTokenBridge(this), "OpenCordPush")
     webView.addJavascriptInterface(AudioRouteBridge(this, bridgeGeneration), "OpenCordAudio")
     webView.addJavascriptInterface(ScreenCaptureBridge(this, bridgeGeneration), "OpenCordScreen")
+    webView.addJavascriptInterface(ProtectedWindowBridge(this, protectedGeneration), "OpenCordProtectedWindow")
     ScreenCaptureService.setWakeListener(screenWakeListener)
   }
 
   override fun onDestroy() {
+    protectedGeneration += 1
+    protectedLeases.clear()
+    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    webView?.removeJavascriptInterface("OpenCordProtectedWindow")
     ScreenCaptureService.clearWakeListener(screenWakeListener)
     synchronized(mediaBridgeLock) {
       captureBridgeClosed = true

@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { Radio, ShieldCheck, Copy, CalendarClock, Timer } from 'lucide-react';
+import { Radio, ShieldCheck, Copy, CalendarClock, Timer, Paperclip, Send } from 'lucide-react';
 import { Modal } from '../../components/ui';
 import { copyableUserText, copyUserMessage } from '../chat/copyMessage';
 import { loadIdentity, type P2PIdentity } from './crypto';
-import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, isTtlEntry,validTtlEntry,validTtlSeconds,TTL_MIN_SECONDS,TTL_MAX_SECONDS, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
+import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, isTtlEntry,validTtlEntry, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
 import { ANDROID_AUDIO_OWNER_EVENT, isAndroidDirectAudioActive, readAndroidAudioRouteState, type AndroidAudioRoute } from '../call-chat/androidAudio';
@@ -11,6 +11,8 @@ import { getLocale, useLocale, t } from '../../localization';
 import { preserveAndroidComposerFocus } from '../../lib/composerFocus';
 import { loadRooms, saveRooms } from './communityStore';
 import { validReceipt, makeControl, makeDeletionControl, verifyDeletionControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
+import { useAndroidProtectedWindow } from '../protected-message/androidProtectedWindow';
+import { TtlMessageDialog } from '../protected-message/TtlMessageDialog';
 import './p2p.css';
 
 const tr=(ru:string,en:string):string=>getLocale()==='ru'?ru:en;
@@ -131,7 +133,6 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
 
   const [ttlSeconds,setTtlSeconds]=useState<number|null>(null);
   const [ttlPanel,setTtlPanel]=useState(false);
-  const [ttlValue,setTtlValue]=useState('60');
   const [ttlClock,setTtlClock]=useState(Date.now());
   const [ttlSending,setTtlSending]=useState(false);
   const ttlSendingRef=useRef(false);
@@ -267,6 +268,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
 
 
   const hasTtl=messages.some(isTtlEntry)||rooms.some(room=>room.history.some(isTtlEntry));
+  const ttlSecure=useAndroidProtectedWindow(visible&&messages.some(e=>validTtlEntry(e)&&e.expiresAt>Date.now()));
   useEffect(()=>{
     if(!hasTtl)return;
     const tick=()=>{
@@ -718,7 +720,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
               <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span>
               <div className="p2p-msg-body">
                 <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span>{validTtlEntry(entry)&&<span className="p2p-ttl-badge" title={tr("Исчезающее сообщение","Disappearing message")}><Timer size={12}/>{Math.max(1,Math.ceil((entry.expiresAt-Math.max(ttlClock,Date.now()))/1000))}{tr(" с","s")}</span>}</div>
-                <div className="p2p-msg-text">{entry.text}</div>
+                <div className="p2p-msg-text">{!isTtlEntry(entry)||ttlSecure?entry.text:tr("Защищённое сообщение недоступно","Protected message unavailable")}</div>
               </div>
             </div>
           ))}
@@ -735,18 +737,14 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
       </div>
       {copyNotice&&<div className="p2p-copy-notice" role="status">{copyNotice}</div>}
 
-      {ttlPanel&&<div className="p2p-ttl-panel" role="group" aria-label={tr("Исчезающее сообщение","Disappearing message")}>
-        <strong><Timer size={15}/>{tr("Исчезающее сообщение","Disappearing message")}</strong>
-        <div className="p2p-ttl-presets">{[5,30,60,3600,86400,604800,2592000].map(seconds=><button type="button" key={seconds} className={Number(ttlValue)===seconds?'is-selected':''} onClick={()=>setTtlValue(String(seconds))}>{seconds<60?seconds+tr(" с","s"):seconds<3600?seconds/60+tr(" мин","m"):seconds<86400?seconds/3600+tr(" ч","h"):seconds/86400+tr(" д","d")}</button>)}</div>
-        <label>{tr("Время, секунд","Time, seconds")}<input type="number" min={TTL_MIN_SECONDS} max={TTL_MAX_SECONDS} step={1} value={ttlValue} onChange={event=>setTtlValue(event.target.value)} aria-label={tr("Время исчезновения, секунд","Disappearance time, seconds")}/></label>
-        <small>{tr("Сообщение исчезнет из истории совместимых клиентов. Получатель может сохранить копию.","The message disappears from compatible clients’ history. Recipients can still save a copy.")}</small>
-        <div className="p2p-ttl-actions"><button type="button" onClick={()=>{setTtlSeconds(null);setTtlPanel(false);ttlAttempt.current=null;}}>{tr("Без таймера","No timer")}</button><button type="button" className="is-selected" disabled={!validTtlSeconds(Number(ttlValue))} onClick={()=>{setTtlSeconds(Number(ttlValue));setTtlPanel(false);ttlAttempt.current=null;}}>{tr("Установить","Apply")}</button></div>
-      </div>}
+      {ttlPanel&&<TtlMessageDialog initial={ttlSeconds} onChoose={duration=>{setTtlSeconds(duration);ttlAttempt.current=null;}} onClose={()=>setTtlPanel(false)}/>}
       <form className="p2p-compose" onPointerDownCapture={event=>{if((event.target as Element).closest("button[type=submit]"))preserveAndroidComposerFocus(event,composeInputRef.current);}} onMouseDownCapture={event=>{if((event.target as Element).closest("button[type=submit]"))preserveAndroidComposerFocus(event,composeInputRef.current);}} onSubmit={(event) => { event.preventDefault(); void send(); }}>
-        <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected || ttlSeconds!==null || ttlSending} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
+
+        <label className="p2p-file-label p2p-composer-icon" aria-label={t("composer.attach")}><Paperclip size={19} aria-hidden="true"/><span className="p2p-file-text">{tr("+ Файл","+ File")}</span><input type="file" aria-label={t("composer.attach")} disabled={!canChat || !connected || ttlSeconds!==null || ttlSending} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
         <input ref={composeInputRef} value={draft} onChange={(event) => {setDraft(event.target.value);if(!ttlSendingRef.current)ttlAttempt.current=null;}} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} readOnly={ttlSending} />
-        <button type="button" className={"p2p-ttl-tool"+(ttlSeconds!==null?" is-active":"")} aria-label={tr("Таймер исчезновения","Disappearing message timer")} title={tr("Таймер исчезновения","Disappearing message timer")} aria-expanded={ttlPanel} aria-pressed={ttlSeconds!==null} disabled={!canChat||!connected||ttlSending} onClick={()=>{setTtlPanel(value=>!value);if(ttlSeconds!==null)setTtlValue(String(ttlSeconds));}}><Timer size={17}/></button>{onScheduleRequest&&<button type="button" className="p2p-schedule-tool" aria-label={tr("Запланировать сообщение","Schedule a message")} title={tr("Запланировать сообщение","Schedule a message")} disabled={!canChat||!connected||ttlSeconds!==null||ttlSending} onClick={openCommunitySchedule}><CalendarClock size={17}/></button>}
-        <button type="submit" disabled={!draft.trim() || !canChat || !connected || ttlSending}>{tr("Отправить","Send")}</button>
+        <button type="button" className={"p2p-ttl-tool"+(ttlSeconds!==null?" is-active":"")} aria-label={tr("Таймер исчезновения","Disappearing message timer")} title={tr("Таймер исчезновения","Disappearing message timer")} aria-expanded={ttlPanel} aria-pressed={ttlSeconds!==null} disabled={!canChat||!connected||ttlSending} onClick={()=>{composeInputRef.current?.blur();setTtlPanel(true);}}><Timer size={17}/></button>{onScheduleRequest&&<button type="button" className="p2p-schedule-tool" aria-label={tr("Запланировать сообщение","Schedule a message")} title={tr("Запланировать сообщение","Schedule a message")} disabled={!canChat||!connected||ttlSeconds!==null||ttlSending} onClick={openCommunitySchedule}><CalendarClock size={17}/></button>}
+
+        <button type="submit" className="p2p-composer-icon p2p-composer-send" aria-label={t("common.send")} disabled={!draft.trim() || !canChat || !connected || ttlSending}><Send size={19} aria-hidden="true"/><span>{tr("Отправить","Send")}</span></button>
       </form>
     </section>
   );

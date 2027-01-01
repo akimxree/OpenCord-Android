@@ -1,6 +1,6 @@
 import {chromium} from 'playwright-core';
 import assert from 'node:assert/strict';
-const url=process.env.OPENCORD_URL??'http://127.0.0.1:1462/';
+const url=process.env.OPENCORD_URL??'http://127.0.0.1:1420/';
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH??'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true});let passes=0;const check=(label,ok)=>{assert.ok(ok,label);console.log('PASS '+label);passes++;};
 try{for(const cfg of [{width:1284,height:755,locale:'en'},{width:320,height:640,locale:'ru'}]){
  const page=await browser.newPage({viewport:{width:cfg.width,height:cfg.height}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(locale=>localStorage.setItem('opencord.locale',locale),cfg.locale);await page.goto(new URL('/tests/fixtures/protected-ui-061.html',url).href);await page.getByTestId('timer').waitFor();

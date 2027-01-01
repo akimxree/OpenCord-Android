@@ -321,13 +321,15 @@ html[data-oc-platform="android"] .p2p-compose .p2p-schedule-tool{width:44px;heig
 .p2p-compose .p2p-ttl-tool{display:grid;place-items:center;flex:none;width:38px;height:38px;padding:0;border:1px solid var(--oc-border);border-radius:10px;background:var(--oc-surface);color:var(--oc-text-muted);cursor:pointer}
 .p2p-compose .p2p-ttl-tool.is-active,.p2p-compose .p2p-ttl-tool:focus-visible{color:var(--oc-accent);border-color:rgba(var(--oc-accent-rgb),.55);background:var(--oc-bubble-own)}
 .p2p-compose .p2p-ttl-tool:disabled{opacity:.42;cursor:not-allowed}
-.p2p-ttl-panel{display:grid;gap:8px;flex:none;padding:10px;border:1px solid var(--oc-border);border-radius:12px;background:var(--oc-surface);color:var(--oc-text-strong);font-size:12px;min-width:0}
-.p2p-ttl-panel strong{display:flex;align-items:center;gap:6px;color:var(--oc-text-strong)}
-.p2p-ttl-presets,.p2p-ttl-actions{display:flex;flex-wrap:wrap;gap:6px}
-.p2p-ttl-panel button,.p2p-ttl-panel input{min-height:34px;padding:4px 9px;border:1px solid var(--oc-border);border-radius:9px;background:var(--oc-raised);color:var(--oc-text-strong);font:inherit}
-.p2p-ttl-panel button{cursor:pointer}.p2p-ttl-panel button.is-selected{color:var(--oc-accent);border-color:rgba(var(--oc-accent-rgb),.55);background:var(--oc-bubble-own)}
-.p2p-ttl-panel button:disabled{opacity:.4;cursor:not-allowed}.p2p-ttl-panel label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.p2p-ttl-panel input{width:120px;max-width:100%}.p2p-ttl-panel small{color:var(--oc-text-muted);line-height:1.35}
 .p2p-ttl-badge{display:inline-flex;align-items:center;gap:3px;color:var(--oc-accent);font-size:11px;white-space:nowrap}.p2p-msg.is-ttl .p2p-msg-text{user-select:none}
-@media(max-width:620px){.p2p-compose .p2p-ttl-tool{width:44px;height:44px}.p2p-ttl-panel button,.p2p-ttl-panel input{min-height:40px}.p2p-compose{flex-wrap:wrap}.p2p-compose input:not([type=file]){min-width:88px}}
+@media(max-width:620px){.p2p-compose .p2p-ttl-tool{width:44px;height:44px}.p2p-compose{flex-wrap:wrap}.p2p-compose input:not([type=file]){min-width:88px}}
 
 html[data-oc-platform="android"] .p2p-compose .p2p-ttl-tool{width:44px;height:44px}
+
+html[data-oc-platform="android"] .p2p-compose{gap:4px}
+html[data-oc-platform="android"] .p2p-compose :is(.p2p-composer-icon,.p2p-record-tool,.p2p-schedule-tool,.p2p-ttl-tool){box-sizing:border-box;display:grid;place-items:center;flex:0 0 44px!important;width:44px!important;height:44px!important;min-width:44px!important;max-width:44px!important;padding:0!important}
+html[data-oc-platform="android"] .p2p-compose :is(.p2p-composer-icon,.p2p-record-tool,.p2p-schedule-tool,.p2p-ttl-tool)>svg{display:block;width:20px;height:20px;flex:none}
+html[data-oc-platform="android"] .p2p-compose :is(.p2p-file-text,.p2p-composer-send>span){display:none}
+html[data-oc-platform="android"] .p2p-compose{display:flex;flex-wrap:nowrap;gap:4px}
+.p2p-file-label>svg,.p2p-composer-send>svg{display:none}
+html[data-oc-platform="android"] .p2p-compose :is(.p2p-file-label,.p2p-composer-send)>svg{display:block}

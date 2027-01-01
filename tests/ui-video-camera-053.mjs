@@ -113,7 +113,8 @@ try{
     await page.getByRole('button',{name:'Video message',exact:true}).tap();
     const modal=page.getByRole('dialog',{name:'Video message'});
     await modal.getByRole('button',{name:labels.user,exact:true}).waitFor();
-    await modal.locator('.media-recorder-camera[data-facing="user"]').waitFor();
+    await modal.locator('.media-recorder-camera[data-facing="user"][data-live="false"]').waitFor({state:'attached'});
+    assert.ok(!await modal.locator('.media-recorder-camera[data-live="false"]').isVisible(),'Idle video placeholder stays hidden until camera is actually live');
     return modal;
   }
   async function liveFacing(modal,facing){
@@ -226,7 +227,7 @@ try{
   await page.evaluate(()=>{window.cameraAudit.unsupportedFacing=true;window.unsupportedOffset=window.cameraAudit.requests.length;});
   await modal.getByRole('button',{name:labels.user,exact:true}).tap();
   await modal.getByRole('alert').waitFor();
-  check('unsupported facing constraints fail closed without acquiring or mislabeling a camera',await page.evaluate(()=>window.cameraAudit.requests.length===window.unsupportedOffset)&&await modal.locator('.media-recorder-camera[data-facing="user"]').isVisible());
+  check('unsupported facing constraints fail closed without acquiring or mislabeling a camera',await page.evaluate(()=>window.cameraAudit.requests.length===window.unsupportedOffset)&&await modal.locator('.media-recorder-camera[data-facing="user"][data-live="false"]').count()===1&&!await modal.locator('.media-recorder-camera[data-live="false"]').isVisible()&&await modal.getByRole('button',{name:labels.user,exact:true}).isVisible());
   await page.evaluate(()=>{window.cameraAudit.unsupportedFacing=false;});
   await modal.getByRole('button',{name:'Close',exact:true}).tap();await modal.waitFor({state:'detached'});
   check('no page errors',errors.length===0);

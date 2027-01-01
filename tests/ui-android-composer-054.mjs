@@ -132,7 +132,7 @@ try{
  }
  const normal=a.locator('.conversation-stage > .composer-zone textarea');
  for(const v of sizes){
-  await resize(a,v);await normal.fill('');await geometry(a,'chat',v.width+'x'+v.height+'-empty',5);
+  await resize(a,v);await normal.fill('');await geometry(a,'chat',v.width+'x'+v.height+'-empty',v.width<=404?4:5);
   await normal.fill('A short message');await geometry(a,'chat',v.width+'x'+v.height+'-draft',4);
   await normal.fill('');await normal.blur();
  }
@@ -142,6 +142,9 @@ try{
  // Media picker stays anchored and opens via an actual touch.
  await a.locator('.composer-media-toggle').tap();await a.locator('.composer-media-choice').first().waitFor();
  check(await a.locator('.composer-media-choice').count()===2,'phone media choices remain available');
+  const delivery=a.locator('.composer-media-picker .composer-delivery-choice');
+  const deliveryRect=await delivery.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return{height:r.height,hit:!!hit&&el.contains(hit),label:el.getAttribute('aria-label')};});
+  check(await delivery.count()===1&&deliveryRect.height>=44&&deliveryRect.hit&&Boolean(deliveryRect.label),'compact menu adds a separately labeled 44px delivery action',deliveryRect);
  await a.locator('.composer-media-toggle').tap();
  await a.locator('.stage-actions button').first().tap();await b.locator('.call-control--incoming-accept').waitFor();
  await b.locator('.call-control--incoming-accept').click();

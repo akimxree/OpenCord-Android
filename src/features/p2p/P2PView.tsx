@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { Radio, ShieldCheck, Copy } from 'lucide-react';
+import { Radio, ShieldCheck, Copy, CalendarClock } from 'lucide-react';
 import { Modal } from '../../components/ui';
 import { copyableUserText, copyUserMessage } from '../chat/copyMessage';
 import { loadIdentity, type P2PIdentity } from './crypto';
@@ -70,12 +70,13 @@ function RemoteAudio({ stream, muted }: { stream: MediaStream; muted: boolean })
 }
 
 type CommunityFriend = { id: string; username: string; displayName: string };
-type CommunityProps = { visible?:boolean; account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
+export type CommunityScheduleEndpoint={roomId:string;label:string;send:(text:string,clientId:string,dueAt:number)=>Promise<void>};
+type CommunityProps = { onScheduleEndpoint?:(endpoint:CommunityScheduleEndpoint|null)=>void;onScheduleRequest?:(roomId:string,label:string,text:string,onSaved:()=>void)=>void;visible?:boolean; account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
   selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
-export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged }: CommunityProps) {
+export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onScheduleEndpoint, onScheduleRequest }: CommunityProps) {
   useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
@@ -613,6 +614,22 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     return roleDefs.some((role) => roles.includes(role.id) && role.permissions.includes(permission));
   };
   const canChat=!myMuted&&myPerm('chat');
+  useEffect(()=>{
+    const session=sessionRef.current;
+    if(!onScheduleEndpoint||!session||!connected||!canChat||activeRoomId!==session.invite.roomId){onScheduleEndpoint?.(null);return;}
+    const epoch=sessionEpoch.current,owner=activeAccount.current;
+    onScheduleEndpoint({roomId:session.invite.roomId,label:session.invite.title,send:async(text,clientId,dueAt)=>{
+      if(sessionRef.current!==session||sessionEpoch.current!==epoch||activeAccount.current!==owner||!session.isConnected())throw Error('Community unavailable');
+      await session.sendScheduledText(text,clientId,dueAt);
+    }});
+    return()=>onScheduleEndpoint(null);
+  },[activeRoomId,connected,canChat,accountId,onScheduleEndpoint]);
+  const openCommunitySchedule=()=>{
+    const session=sessionRef.current;if(!onScheduleRequest||!session||!connected||!canChat)return;
+    const saved=draft,epoch=sessionEpoch.current,owner=activeAccount.current;
+    composeInputRef.current?.blur();
+    onScheduleRequest(session.invite.roomId,session.invite.title,saved,()=>{if(sessionEpoch.current===epoch&&activeAccount.current===owner)setDraft(value=>value===saved?'':value);});
+  };
   const canSpeak=!myMuted&&myPerm('speak');
   const canScreen=!myMuted&&myPerm('screen');
   const roleName = (id: string): string => getLocale()==='en'&&['owner','admin','moderator','member'].includes(id)?({owner:'Owner',admin:'Administrator',moderator:'Moderator',member:'Member'} as Record<string,string>)[id]:roleDefs.find((role)=>role.id===id)?.name??id;
@@ -676,6 +693,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
       <form className="p2p-compose" onPointerDownCapture={event=>{if((event.target as Element).closest('button[type=submit]'))preserveAndroidComposerFocus(event,composeInputRef.current);}} onMouseDownCapture={event=>{if((event.target as Element).closest('button[type=submit]'))preserveAndroidComposerFocus(event,composeInputRef.current);}} onSubmit={(event) => { event.preventDefault(); void send(); }}>
         <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
         <input ref={composeInputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} />
+        {onScheduleRequest&&<button type="button" className="p2p-schedule-tool" aria-label={tr("Запланировать сообщение","Schedule a message")} title={tr("Запланировать сообщение","Schedule a message")} disabled={!canChat||!connected} onClick={openCommunitySchedule}><CalendarClock size={17}/></button>}
         <button type="submit" disabled={!draft.trim() || !canChat || !connected}>{tr("Отправить","Send")}</button>
       </form>
     </section>

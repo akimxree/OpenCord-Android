@@ -81,10 +81,14 @@ import {
   Image as ImageIcon, Info, MessageCircle,
   Paperclip, PanelLeft, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
   X, LogOut, LockKeyhole, Pencil, Trash2, Minus, Reply, Pin, PinOff, Copy,
-  Users, Smartphone, Radio, Mic, Video,
+  Users, Smartphone, Radio, Mic, Video, CalendarClock,
 } from 'lucide-react';
 import { Avatar, Modal, StatusIndicator } from './components/ui';
-import { P2PView } from './features/p2p/P2PView';
+import { P2PView, type CommunityScheduleEndpoint } from './features/p2p/P2PView';
+import { ScheduleMessageDialog } from './features/scheduling/ScheduleMessageDialog';
+import { ScheduledMessagesView } from './features/scheduling/ScheduledMessagesView';
+import { useScheduledMessages } from './features/scheduling/useScheduledMessages';
+import { type ScheduledTarget, type ScheduledMessage, type ScheduledDraft, nextInitialDue } from './features/scheduling/types';
 import { CommunityMessageCard } from './features/p2p/CommunityMessageCard';
 import { loadCommunityControls, isCurrentControl, communityControlLabel, validControl, type CommunityReceipt } from './features/p2p/communityTransport';
 import './App.css';
@@ -422,7 +426,7 @@ export default function App() {
   const [updateCheck, setUpdateCheck] = useState<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string } | null>(null);
   const [updateError, setUpdateError] = useState('');
   const [updateLoading, setUpdateLoading] = useState(false);
-  const [activeView, setActiveView] = useState<'chat' | 'friends' | 'notifications' | 'community'>('chat');
+  const [activeView, setActiveView] = useState<'chat' | 'friends' | 'notifications' | 'community' | 'scheduled'>('chat');
   // Keep the P2P community mounted after the first visit so switching to
   // another rail tab does not tear down the room, its voice call or its chat.
   const [communityMounted, setCommunityMounted] = useState(false);
@@ -598,7 +602,7 @@ export default function App() {
   useLayoutEffect(() => {
     if (!isAndroidRuntime || !authUser || (displayCall && androidSurface === 'chat')) return;
     const root=workspaceMotionRef.current;
-    const target=androidSurface==='list'?root?.querySelector<HTMLElement>('.inbox-panel'):androidSurface==='chat'?root?.querySelector<HTMLElement>('.conversation-stage'):root?.querySelector<HTMLElement>('.oc-feature-host:not([hidden]) :is(.feature-view,.p2p-panel)');
+    const target=androidSurface==='list'?root?.querySelector<HTMLElement>('.inbox-panel'):androidSurface==='chat'?root?.querySelector<HTMLElement>('.conversation-stage'):root?.querySelector<HTMLElement>('.oc-feature-host:not([hidden]) :is(.feature-view,.p2p-panel,.oc-scheduled-page)');
     return playSurfaceEntrance(target??null, androidSurface==='list'||androidSurface==='chat'?'fade':'surface');
   }, [authUser?.id, isAndroidRuntime, androidSurface]);
   const dialogIsActive = Boolean(conversationId && windowFocused && activeView === 'chat' && (!isAndroidRuntime || androidScreen === 'chat') && (!displayCall || callChatOpen));
@@ -1734,6 +1738,28 @@ export default function App() {
     }
   };
 
+  const scheduleScope = `${authUser?.id??''}:${authSessionEpochRef.current}`;
+  const [scheduleEditor,setScheduleEditor]=useState<{target:ScheduledTarget;label:string;initialText:string;editing?:ScheduledMessage;scope:string;onSaved?:()=>void}|null>(null);
+  const [communityScheduleEndpoint,setCommunityScheduleEndpoint]=useState<CommunityScheduleEndpoint|null>(null);
+  useEffect(()=>{setScheduleEditor(null);setCommunityScheduleEndpoint(null);},[scheduleScope]);
+  const scheduled=useScheduledMessages({accountId:authUser?.id??null,scopeKey:scheduleScope,directOnline:wsConnected,
+    communityRoomId:communityScheduleEndpoint?.roomId??null,
+    dispatchDirect:async row=>{
+      if(row.target.kind!=='direct'||!row.occurrence||!authUser||!wsConnectedRef.current)throw Error('Schedule unavailable');
+      const owner=authUser.id,epoch=authSessionEpochRef.current,targetId=row.target.conversationId;
+      if(!sessionIsCurrent(epoch,owner))throw Error('Account changed');
+      const sent=await invoke<ApiMessage>('messages_send',{conversationId:targetId,content:row.text,replyToMessageId:null,clientId:row.occurrence.clientId,ownerId:owner});
+      if(!sessionIsCurrent(epoch,owner))throw Error('Account changed');
+      if(conversationIdRef.current===targetId){
+        const alreadyArrived=messageIdsRef.current.has(sent.id);messageIdsRef.current.add(sent.id);
+        const arrivalMotionUntil=alreadyArrived?undefined:liveMessageMotion();
+        setMessages(items=>items.some(item=>item.id===sent.id)?items:[...items,{id:sent.id,text:sent.content,isCommunityControl:Boolean(sent.communityControl),time:formatMessageTime(sent.createdAt),mine:true,createdAt:sent.createdAt,editedAt:sent.editedAt,deletedAt:sent.deletedAt,replyToMessageId:sent.replyToMessageId,replyToAuthor:sent.replyToAuthor,replyToContent:sent.replyToContent,reactions:sent.reactions??[],receipts:sent.receipts??[],arrivalMotionUntil}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));
+      }
+      void loadConversationsRef.current();
+    },dispatchCommunity:async row=>{
+      if(row.target.kind!=='community'||!row.occurrence||!communityScheduleEndpoint||row.target.roomId!==communityScheduleEndpoint.roomId)throw Error('Community unavailable');
+      await communityScheduleEndpoint.send(row.text,row.occurrence.clientId,row.occurrence.dueAt);
+    }});
   if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrowLoading')}</span><h1>OpenCord<span>.</span></h1><p>{t('auth.checking')}</p><div className="auth-loader" /></div></main>;
   if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome hidden={isAndroidRuntime} /><form className="auth-card" aria-busy={authBusy} onSubmit={submitLogin}>
     <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrow')}</span>
@@ -2673,6 +2699,17 @@ export default function App() {
     dismissFocusedAndroidComposer(inputRef.current); setMediaPickerOpen(false); setEmojiPickerOpen(false);
     setRecordingTarget({kind,id:conversationId});
   };
+  const scheduleLabel=(target:ScheduledTarget)=>target.kind==='direct'?(conversations?.find(item=>item.conversationId===target.conversationId)?.peer.displayName??(conversationId===target.conversationId?peerName:t('nav.messages'))):(communityScheduleEndpoint?.roomId===target.roomId?communityScheduleEndpoint.label:(locale==='ru'?'Сообщество':'Community'));
+  const openScheduleEditor=()=>{if(!conversationId||!authUser||replyTarget||clipboardImage)return;dismissFocusedAndroidComposer(inputRef.current);setMediaPickerOpen(false);setEmojiPickerOpen(false);setScheduleEditor({target:{kind:'direct',conversationId},label:peerName,initialText:draft,scope:scheduleScope});};
+  const openScheduleView=()=>{setActiveView('scheduled');setPreferencesOpen(false);setAndroidDrawerOpen(false);setInboxOpen(false);void scheduled.refresh();};
+  const saveSchedule=async(value:ScheduledDraft)=>{
+    const editor=scheduleEditor;if(!editor||editor.scope!==scheduleScope)throw Error('Account changed');
+    const epoch=authSessionEpochRef.current,owner=authUser?.id;
+    if(!sessionIsCurrent(epoch,owner))throw Error('Account changed');
+    if(editor.editing){await scheduled.edit(editor.editing,value);}
+    else{await scheduled.create(value);if(!sessionIsCurrent(epoch,owner))throw Error('Account changed');if(value.target.kind==='direct'&&conversationIdRef.current===value.target.conversationId)setDraft(current=>current===editor.initialText?'':current);editor.onSaved?.();}
+    if(sessionIsCurrent(epoch,owner))announce(locale==='ru'?'Расписание сохранено':'Schedule saved');
+  };
   const renderChatComposer = () => <div className="composer-zone" {...keepComposerFocus}>
     {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
     {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
@@ -2687,6 +2724,7 @@ export default function App() {
       <div className="composer-tools">
         {conversationId && !draft.trim() && !clipboardImage && !activeCall && (isAndroidRuntime ? <span className="composer-media-wrap"><button type="button" className="composer-tool composer-media-toggle" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')} aria-expanded={mediaPickerOpen} disabled={uploading} onClick={() => {setEmojiPickerOpen(false);setMediaPickerOpen(open=>!open);}}><Mic size={19}/></button>{mediaPickerOpen && <div className="composer-media-picker" role="dialog" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')}><button type="button" className="composer-media-choice" onClick={() => startRecording('voice')}><Mic size={18}/>{t('chat.voiceMessage')}</button><button type="button" className="composer-media-choice" onClick={() => startRecording('video')}><Video size={18}/>{t('chat.videoMessage')}</button></div>}</span> : <><button type="button" className="composer-tool" aria-label={t('chat.voiceMessage')} title={t('chat.voiceMessage')} disabled={uploading} onClick={() => startRecording('voice')}><Mic size={17}/></button><button type="button" className="composer-tool" aria-label={t('chat.videoMessage')} title={t('chat.videoMessage')} disabled={uploading} onClick={() => startRecording('video')}><Video size={17}/></button></>)}
         <button type="button" className="composer-tool" aria-label={t('composer.attach')} title={t('composer.attach')} onClick={() => void uploadAttachment()} disabled={!conversationId || uploading || sendingClipboardImage}>{uploading ? <LoaderCircle size={17} className="attachment-spinner" /> : <Paperclip size={17} />}</button>
+        <button type="button" className="composer-tool composer-tool--schedule" aria-label={locale==='ru'?'Запланировать сообщение':'Schedule a message'} title={locale==='ru'?'Запланировать сообщение':'Schedule a message'} disabled={!conversationId||Boolean(replyTarget)||Boolean(clipboardImage)||uploading||sending||sendingClipboardImage||Boolean(editingMessageId)} onClick={openScheduleEditor}><CalendarClock size={17}/></button>
         <span className="composer-emoji-wrap">
           <button type="button" className="composer-tool" aria-label={t('composer.chooseEmoji')} title={t('composer.emojiTitle')} aria-expanded={emojiPickerOpen} onClick={() => {setMediaPickerOpen(false);setEmojiPickerOpen((open) => !open);}}><Smile size={17} /></button>
           {emojiPickerOpen && <div className="composer-emoji-picker" role="dialog" aria-label={t('composer.emojiPicker')}>{EMOJI_CHOICES.map((emoji) => <button type="button" key={emoji} aria-label={t('composer.emojiLabel', { emoji })} onClick={() => insertEmoji(emoji)}>{emoji}</button>)}</div>}
@@ -2827,6 +2865,7 @@ export default function App() {
       <div className="rail-bottom">
         <button type="button" className={`rail-item${activeView === 'friends' ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
         <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label={t('nav.community')} title={t('nav.community')} onClick={openCommunity}><Radio size={18} /></button>
+        <button type="button" className={`rail-item${activeView==="scheduled"?" rail-item--active":""}`} aria-label={locale==="ru"?"Запланированные сообщения":"Scheduled messages"} title={locale==="ru"?"Запланированные сообщения":"Scheduled messages"} aria-current={activeView==="scheduled"?"page":undefined} onClick={openScheduleView}><CalendarClock size={18}/></button>
         <button type="button" className={`rail-item${updatesOpen ? ' rail-item--active' : ''}`} aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button>
         <button type="button" className={`rail-item${safetyOpen ? ' rail-item--active' : ''}`} aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button>
         <button type="button" className={`rail-item${audioVideoSettingsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
@@ -2891,7 +2930,8 @@ export default function App() {
     </aside>
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
-      {communityMounted && <div className="oc-feature-host" hidden={!featureViewOpen || activeView !== 'community'}>{isAndroidRuntime && featureViewOpen && activeView==="community" && renderActiveCallBanner()}<P2PView visible={featureViewOpen && activeView==="community"} key={authUser.id} account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} friends={friendsOverview?.friends??[]} controls={communityReceipts} selectedInviteId={selectedCommunityInvite} onSelectedInviteHandled={messageId=>setSelectedCommunityInvite(current=>current===messageId?null:current)} onControlsChanged={()=>{void reloadCommunityControls(); void loadConversationsRef.current();}} onClose={() => setActiveView('chat')} /></div>}
+      {communityMounted && <div className="oc-feature-host" hidden={!featureViewOpen || activeView !== 'community'}>{isAndroidRuntime && featureViewOpen && activeView==="community" && renderActiveCallBanner()}<P2PView visible={featureViewOpen && activeView==="community"} key={scheduleScope} account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} friends={friendsOverview?.friends??[]} controls={communityReceipts} selectedInviteId={selectedCommunityInvite} onSelectedInviteHandled={messageId=>setSelectedCommunityInvite(current=>current===messageId?null:current)} onControlsChanged={()=>{void reloadCommunityControls(); void loadConversationsRef.current();}} onScheduleEndpoint={setCommunityScheduleEndpoint} onScheduleRequest={(roomId,label,text,onSaved)=>setScheduleEditor({target:{kind:"community",roomId,channelId:null},label,initialText:text,scope:scheduleScope,onSaved})} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView==='scheduled' && <div className="oc-feature-host">{isAndroidRuntime&&renderActiveCallBanner()}<ScheduledMessagesView items={scheduled.items} loading={scheduled.loading} loadError={scheduled.loadError} onRefresh={()=>void scheduled.refresh()} targetLabel={scheduleLabel} onBack={()=>{setActiveView('chat');if(isAndroidRuntime)setAndroidScreen('list');}} onEdit={item=>setScheduleEditor({target:item.target,label:item.targetLabel||scheduleLabel(item.target),initialText:item.text,editing:item,scope:scheduleScope})} onPause={item=>scheduled.setState(item,'paused')} onResume={item=>scheduled.setState(item,'active')} onCancel={item=>scheduled.setState(item,'cancelled')} onDelete={scheduled.remove}/></div>}
       {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host">{isAndroidRuntime && renderActiveCallBanner()}<FriendsView username={authUser.username} onQr={value => void addFriendFromQr(value)} overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
       {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host">{isAndroidRuntime && renderActiveCallBanner()}<NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
       <header className="stage-header">
@@ -2992,6 +3032,7 @@ export default function App() {
         </div>
       </>;
     })()}
+    {scheduleEditor&&scheduleEditor.scope===scheduleScope&&<ScheduleMessageDialog key={scheduleEditor.editing?.id??`${scheduleEditor.label}:${scheduleEditor.initialText}`} target={scheduleEditor.target} targetLabel={scheduleEditor.label} initialText={scheduleEditor.initialText} editing={Boolean(scheduleEditor.editing)} initialDraft={scheduleEditor.editing?{target:scheduleEditor.editing.target,text:scheduleEditor.editing.text,dueAt:Math.max(scheduleEditor.editing.nextDueAt??nextInitialDue(),nextInitialDue(Date.now()-4*60_000)),intervalMinutes:scheduleEditor.editing.intervalMinutes}:undefined} onClose={()=>setScheduleEditor(null)} onSave={saveSchedule}/>}
     {galleryTarget && galleryTarget.id===conversationId && authUser?.id===galleryTarget.owner && <AttachmentGallery key={galleryTarget.owner+'|'+galleryTarget.id+'|'+galleryTarget.epoch} conversationId={galleryTarget.id} accountId={galleryTarget.owner} contactName={peerName} initialTab={galleryTarget.tab} isCurrent={()=>sessionIsCurrent(galleryTarget.epoch,galleryTarget.owner)&&conversationIdRef.current===galleryTarget.id} onClose={()=>setGalleryTarget(null)}/>}
     {pinPreviewId && pinnedIds.includes(pinPreviewId) && <Modal title={t('chat.pinnedPreview')} closeLabel={t('common.close')} onClose={()=>setPinPreviewId(null)} footer={hasMoreHistory&&<button type="button" className="oc-btn oc-btn--primary" disabled={historyLoading} onClick={()=>{setPinPreviewId(null);loadOlderHistoryRef.current();}}>{t('chat.pinLoadEarlier')}</button>}><p className="pinned-preview-text">{pinnedPreviewById[pinPreviewId] ? e2eeDisplayText(pinnedPreviewById[pinPreviewId]!.content) : pinnedPreviewById[pinPreviewId]===null?t('chat.originalUnavailable'):t('chat.pinLoading')}</p></Modal>}
     {recordingTarget && !activeCall && <MediaMessageRecorder kind={recordingTarget.kind} onClose={() => setRecordingTarget(null)} onSend={file => sendRecordedMessage(file, recordingTarget.id)} />}

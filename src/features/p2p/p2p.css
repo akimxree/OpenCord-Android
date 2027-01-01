@@ -312,3 +312,8 @@ html.oc-compact-viewport .oc-runtime--android .p2p-room-footer{display:none}
 html[data-oc-platform="android"] .p2p-msg[tabindex="0"]{touch-action:pan-y;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .p2p-copy-action{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;justify-content:flex-start}
 .p2p-copy-notice{color:var(--color-text-secondary);font-size:12px;text-align:center;padding:5px 8px;flex:none}
+/* Schedule is a compact independent composer action. */
+.p2p-compose .p2p-schedule-tool{display:grid;place-items:center;flex:none;width:38px;height:38px;padding:0;border:1px solid var(--oc-border);border-radius:10px;background:var(--oc-surface);color:var(--oc-text-muted);cursor:pointer}
+.p2p-compose .p2p-schedule-tool:hover:not(:disabled),.p2p-compose .p2p-schedule-tool:focus-visible{color:var(--oc-accent);border-color:rgba(var(--oc-accent-rgb),.45)}
+.p2p-compose .p2p-schedule-tool:disabled{opacity:.42;cursor:not-allowed}
+html[data-oc-platform="android"] .p2p-compose .p2p-schedule-tool{width:44px;height:44px}

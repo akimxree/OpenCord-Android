@@ -132,12 +132,12 @@ try{
  }
  const normal=a.locator('.conversation-stage > .composer-zone textarea');
  for(const v of sizes){
-  await resize(a,v);await normal.fill('');await geometry(a,'chat',v.width+'x'+v.height+'-empty',4);
-  await normal.fill('A short message');await geometry(a,'chat',v.width+'x'+v.height+'-draft',3);
+  await resize(a,v);await normal.fill('');await geometry(a,'chat',v.width+'x'+v.height+'-empty',5);
+  await normal.fill('A short message');await geometry(a,'chat',v.width+'x'+v.height+'-draft',4);
   await normal.fill('');await normal.blur();
  }
  await resize(a,sizes[0]);await normal.focus();await normal.fill('Keyboard draft');
- await resize(a,{width:363,height:430});await geometry(a,'chat','363-keyboard',3);await normal.fill('');await normal.blur();
+ await resize(a,{width:363,height:430});await geometry(a,'chat','363-keyboard',4);await normal.fill('');await normal.blur();
  await resize(a,sizes[0]);
  // Media picker stays anchored and opens via an actual touch.
  await a.locator('.composer-media-toggle').tap();await a.locator('.composer-media-choice').first().waitFor();
@@ -150,12 +150,12 @@ try{
  await a.locator('.call-control--chat').tap();await a.locator('.call-chat-panel').waitFor();
  const inCall=a.locator('.call-chat-panel textarea');
  for(const v of sizes){
-  await resize(a,v);await inCall.fill('');await geometry(a,'call',v.width+'x'+v.height+'-empty',3);
-  await inCall.fill('A short message');await geometry(a,'call',v.width+'x'+v.height+'-draft',3);
+  await resize(a,v);await inCall.fill('');await geometry(a,'call',v.width+'x'+v.height+'-empty',4);
+  await inCall.fill('A short message');await geometry(a,'call',v.width+'x'+v.height+'-draft',4);
   await inCall.fill('');await inCall.blur();
  }
  await resize(a,{width:844,height:390});await inCall.focus();await inCall.fill('Keyboard draft');
- await resize(a,{width:844,height:226});await geometry(a,'call','844-landscape-keyboard',3);
+ await resize(a,{width:844,height:226});await geometry(a,'call','844-landscape-keyboard',4);
  await inCall.blur();await resize(a,sizes[0]);
  await a.locator('.call-chat-close').tap();
  check(await a.locator('.video-call-panel--connected').isVisible(),'closing chat keeps voice call connected');

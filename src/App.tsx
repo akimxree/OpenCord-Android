@@ -1,3 +1,4 @@
+import {createProtectedExpiryClock} from './features/protected-message/expiryClock';
 import { ComposerReplyTransition } from './components/ui/ComposerReplyTransition';
 import { RemoteSessionGate } from './components/call/remoteSessionGate';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
@@ -791,9 +792,10 @@ export default function App() {
   const protectedVisible=Boolean(protectedCapability&&playbackScope&&!voiceCall.screenSharing);
   const protectedUploadContext=useRef<{scope:string|null;photoId:string|null;recording:typeof recordingTarget}>({scope:null,photoId:null,recording:null});
   protectedUploadContext.current={scope:protectedVisible?protectedScope:null,photoId:photo?.clientId??null,recording:recordingTarget};
-  const captureNeeded=Boolean(protectedVisible&&(directViewLease||messages.some(m=>m.messageLifecycle?.kind==="ttl"&&!m.deletedAt&&!protectedMessageExpired(m.messageLifecycle)))||photo);
+  const protectedExpiryClock=useMemo(createProtectedExpiryClock,[]);
+  const captureNeeded=Boolean(protectedVisible&&(directViewLease||messages.some(m=>m.messageLifecycle?.kind==="ttl"&&!m.deletedAt&&!protectedMessageExpired(m.messageLifecycle,protectedExpiryClock())))||photo);
   const captureReady=useAndroidProtectedWindow(captureNeeded);
-  const protectedState=useProtectedMessages({ownerId:authUser?.id??null,conversationId,scopeKey:protectedScope,messages,visible:protectedVisible,exposureReady:captureReady});
+  const protectedState=useProtectedMessages({ownerId:authUser?.id??null,conversationId,scopeKey:protectedScope,messages,visible:protectedVisible,exposureReady:captureReady,clock:protectedExpiryClock});
   const directViewerWasOpen=useRef(false),directLeaseWasReady=useRef(false);
   useEffect(()=>{if(!protectedVisible){setOneViewOpen(null);setDirectViewLease(false);setPhoto(null);return;}if(!directViewLease){directLeaseWasReady.current=false;directViewerWasOpen.current=false;return;}if(captureReady)directLeaseWasReady.current=true;else if(directLeaseWasReady.current){setOneViewOpen(null);setDirectViewLease(false);protectedState.closeViewer();return;}if(protectedState.viewer)directViewerWasOpen.current=true;else if(directViewerWasOpen.current){setDirectViewLease(false);directViewerWasOpen.current=false;}},[protectedVisible,directViewLease,captureReady,protectedState.viewer]);
   const visibleMessages=messages.filter(m=>m.messageLifecycle?.kind!=='ttl'||!protectedMessageExpired(m.messageLifecycle,protectedState.now));

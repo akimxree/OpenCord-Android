@@ -188,7 +188,7 @@ try {
     window.__emit('call-event',{...common,signalType:'invite',payload:{media:'audio'}});
   },{peer});
   await early.locator('.call-control--incoming-accept').waitFor();
-  await early.evaluate(({peer})=>window.__emit('call-event',{event:'call.signal',callId:'early-test',conversationId:'c-call',fromUserId:peer.id,signalType:'offer',payload:{type:'offer',sdp:'v=0\r\n'}}),{peer});
+  await early.evaluate(async({peer})=>{const pc=new RTCPeerConnection({iceServers:[]});pc.createDataChannel('consent-fixture');const offer=await pc.createOffer();pc.close();window.__emit('call-event',{event:'call.signal',callId:'early-test',conversationId:'c-call',fromUserId:peer.id,signalType:'offer',payload:{type:offer.type,sdp:offer.sdp,offerId:crypto.randomUUID(),offerSequence:1}});},{peer});
   await early.waitForTimeout(300);
   check('early offer does not open microphone before explicit local acceptance',await early.evaluate(()=>window.__micGrants.length===0&&!window.__prepared()));
   await early.locator('.call-control--incoming-reject').tap();

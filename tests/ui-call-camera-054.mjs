@@ -180,13 +180,20 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   }
+  let duplicateInitialOffer=true;let duplicateInitialAnswer=true;
   await a.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
-    if (message.targetUserId === boris.id) await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+    if (message.targetUserId === boris.id) {
+      await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+      if(message.signalType==='offer'&&duplicateInitialOffer){duplicateInitialOffer=false;await b.evaluate(payload=>window.__emit('call-event',{event:'call.signal',...payload}),message);}
+    }
   });
   await b.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
-    if (message.targetUserId === anna.id) await a.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+    if (message.targetUserId === anna.id) {
+      await a.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+      if(message.signalType==='answer'&&duplicateInitialAnswer){duplicateInitialAnswer=false;await a.evaluate(payload=>window.__emit('call-event',{event:'call.signal',...payload}),message);}
+    }
   });
   for (const [page, self, peer] of [[a, anna, boris], [b, boris, anna]]) {
     await page.addInitScript(() => { try { localStorage.setItem('opencord.locale', 'ru'); localStorage.setItem('opencord.notifyPromptDismissed', '1'); } catch { /* ignore */ } });
@@ -234,6 +241,7 @@ try {
   await waitConnected(a, 'a');
   await waitConnected(b, 'b');
   check('WebRTC call connects on both peers', true);
+  check('duplicated actual offer and answer still establish exactly one local peer',!duplicateInitialOffer&&!duplicateInitialAnswer&&await a.evaluate(()=>window.__peerConnections.length===1)&&await b.evaluate(()=>window.__peerConnections.length===1));
   await a.locator('.call-control--chat').tap();
   await a.locator('.call-chat-panel').waitFor();
   const composer = await a.locator('.call-chat-panel .composer-zone').boundingBox();

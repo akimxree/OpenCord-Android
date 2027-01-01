@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { prepareDirectAndroidAudio, configureDirectAndroidAudio, isAndroidDirectAudioActive, releaseDirectAndroidAudio, readAndroidAudioRouteState, type AndroidAudioRoute, type AndroidActualAudioRoute } from '../features/call-chat/androidAudio';
 import { captureAndroidScreen, ANDROID_SCREEN_FPS } from '../features/call-chat/androidScreen';
+import { DirectCallNegotiation } from './callNegotiation';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
 type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
@@ -218,7 +219,8 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
   const screenBadSamplesRef = useRef(0);
   const screenGoodSamplesRef = useRef(0);
   const screenAdaptationBusyRef = useRef(false);
-  const remoteCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const negotiationRef = useRef<DirectCallNegotiation | null>(null);
+  const callAcceptedRef = useRef(false);
   // A sender that stops its stream can leave the negotiated receiver track
   // live and unmuted in Chromium. Keep an explicit stop authoritative until
   // the next real frame (or a newer state signal) proves video is active.
@@ -311,7 +313,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     try { releaseDirectAndroidAudio(); } catch { /* native window may be closing */ }
-    remoteCandidatesRef.current = [];
+    negotiationRef.current=null;callAcceptedRef.current=false;
     remoteVideoStopGuardRef.current = null;
     setRemoteStream(null);
     setRemoteScreenAudioStream(null);
@@ -420,11 +422,6 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     finally { if (mediaAcquisitionRef.current === pending) mediaAcquisitionRef.current = null; }
   }, [audioConstraints, refreshDevices, videoConstraints, isCallCurrent]);
 
-  const flushRemoteCandidates = useCallback(async (pc: RTCPeerConnection) => {
-    const queued = remoteCandidatesRef.current.splice(0);
-    for (const candidate of queued) await pc.addIceCandidate(new RTCIceCandidate(candidate));
-  }, []);
-
   const createPeerConnection = useCallback(async (attempt: CallAttempt) => {
     if (!isCallCurrent(attempt)) throw new StaleCallError();
     if (peerConnectionRef.current) return peerConnectionRef.current;
@@ -485,25 +482,20 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
       });
     };
     const attemptIceRestart = async () => {
-      if (!isLiveConnection() || reconnectingRef.current || pc.signalingState !== 'stable' || !peerId) return;
-      if (reconnectAttemptsRef.current >= 2) {
-        failCall(attempt, 'Не удалось восстановить соединение. Проверьте сеть; возможно, потребуется TURN-сервер.');
-        return;
-      }
-      reconnectingRef.current = true;
-      reconnectAttemptsRef.current += 1;
-      setStatus('connecting', `Восстанавливаем соединение… (${reconnectAttemptsRef.current}/2)`);
-      try {
-        const offer = await pc.createOffer({ iceRestart: true });
-        if (!isLiveConnection()) return;
-        await pc.setLocalDescription(offer);
-        if (!isLiveConnection()) return;
-        await sendSignal(peerId, callId, 'offer', { type: offer.type, sdp: offer.sdp }, conversation);
-      } catch (error) {
-        failCall(attempt, `Не удалось перезапустить ICE: ${String(error)}`);
-      } finally {
-        window.setTimeout(() => { if (isLiveConnection()) reconnectingRef.current = false; }, 1500);
-      }
+      const negotiation=negotiationRef.current;
+      if(!negotiation||!callAcceptedRef.current||!isLiveConnection()||reconnectingRef.current||pc.signalingState!=='stable'||!peerId)return;
+      reconnectingRef.current=true;
+      const live=()=>{if(!isLiveConnection()||negotiationRef.current!==negotiation)throw new StaleCallError();};
+      try{
+        await negotiation.enqueue(async()=>{
+          if(!isLiveConnection()||negotiationRef.current!==negotiation||pc.signalingState!=='stable')return;
+          if(reconnectAttemptsRef.current>=2){failCall(attempt,'Не удалось восстановить соединение. Проверьте сеть; возможно, потребуется TURN-сервер.');return;}
+          reconnectAttemptsRef.current+=1;
+          setStatus('connecting', `Восстанавливаем соединение… (${reconnectAttemptsRef.current}/2)`);
+          await negotiation.makeOffer(pc,true,live,offer=>sendSignal(peerId,callId,'offer',offer,conversation));
+        });
+      }catch(error){if(!(error instanceof StaleCallError))failCall(attempt,`Не удалось перезапустить ICE: ${String(error)}`);}
+      finally{window.setTimeout(()=>{if(isLiveConnection())reconnectingRef.current=false;},1500);}
     };
     pc.onconnectionstatechange = () => {
       if (!isLiveConnection()) return;
@@ -552,7 +544,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     if (!owner) return null;
     const attempt = { callId: incoming.callId, accountId: owner };
     activeAttemptRef.current = attempt;
-    remoteCandidatesRef.current = [];
+    negotiationRef.current=new DirectCallNegotiation(incoming.status==="incoming");callAcceptedRef.current=false;
     reconnectAttemptsRef.current = 0;
     callConversationIdRef.current = incoming.conversationId;
     callPeerIdRef.current = incoming.peerId;
@@ -620,7 +612,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     if (current.status !== 'incoming' || !isCallCurrent(attempt) || !targetPeer) return;
     // Mark acceptance synchronously: no other callback may create local media
     // for an incoming offer before the user has accepted it.
-    setStatus('connecting');
+    callAcceptedRef.current=true;setStatus('connecting');
     if (callSoundsEnabled) playCallTone('accepted', callSoundsVolume);
     try {
       await acquireMedia('audio', attempt);
@@ -1502,70 +1494,45 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
         setCall(IDLE_CALL);
         return;
       }
-      // An incoming offer must not cause getUserMedia before the local user
-      // accepts. Current unified clients send their offer only after acceptance.
-      if (current.status === 'incoming' && payload.signalType !== 'ice') return;
-      void (async () => {
-        try {
-          const pc = peerConnectionRef.current;
-          const assertLive = () => { if (!isCallCurrent(attempt)) throw new StaleCallError(); };
-          switch (payload.signalType) {
-            case 'accept': {
-              if (current.status !== 'outgoing') return;
-              setStatus('connecting');
-              if (callSoundsEnabledRef.current) playCallTone('accepted', callSoundsVolumeRef.current);
-              const connection = await createPeerConnection(attempt);
-              assertLive();
-              const offer = await connection.createOffer();
-              assertLive();
-              await connection.setLocalDescription(offer);
-              assertLive();
-              await sendSignal(current.peerId, payload.callId, 'offer', { type: offer.type, sdp: offer.sdp }, current.conversationId);
-              assertLive();
-              if (connection.connectionState !== 'connected') setStatus('connecting');
-              break;
-            }
-            case 'offer': {
-              const connection = pc ?? await createPeerConnection(attempt);
-              assertLive();
-              const sdp = payload.payload as { type?: RTCSdpType; sdp?: string };
-              if (!sdp.sdp || !sdp.type) throw new Error('Получено некорректное SDP-предложение.');
-              await connection.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: sdp.sdp }));
-              assertLive();
-              bindNegotiatedMediaSenders(connection, cameraVideoSenderRef, screenAudioSenderRef, true);
-              await flushRemoteCandidates(connection);
-              assertLive();
-              const answer = await connection.createAnswer();
-              assertLive();
-              await connection.setLocalDescription(answer);
-              assertLive();
-              await sendSignal(current.peerId, payload.callId, 'answer', { type: answer.type, sdp: answer.sdp }, current.conversationId);
-              assertLive();
-              if (connection.connectionState !== 'connected') setStatus('connecting');
-              break;
-            }
-            case 'answer': {
-              if (!pc) return;
-              const sdp = payload.payload as { type?: RTCSdpType; sdp?: string };
-              if (!sdp.sdp || !sdp.type) throw new Error('Получен некорректный SDP-ответ.');
-              await pc.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: sdp.sdp }));
-              assertLive();
-              bindNegotiatedMediaSenders(pc, cameraVideoSenderRef, screenAudioSenderRef, false);
-              await flushRemoteCandidates(pc);
-              break;
-            }
-            case 'ice': {
-              const ice = payload.payload as { candidate?: RTCIceCandidateInit };
-              if (!ice.candidate) return;
-              if (pc?.remoteDescription) await pc.addIceCandidate(new RTCIceCandidate(ice.candidate));
-              else remoteCandidatesRef.current.push(ice.candidate);
-              break;
-            }
+      // An account-wide incoming offer cannot authorize capture on this
+      // device. Only explicit local acceptance or an accepted outgoing call
+      // allows SDP negotiation; the bounded ICE queue does not open media.
+      if(current.status==='incoming'&&payload.signalType!=='ice')return;
+      const negotiation=negotiationRef.current;
+      if(!negotiation)return;
+      const live=()=>{if(!isCallCurrent(attempt)||negotiationRef.current!==negotiation)throw new StaleCallError();};
+      void negotiation.enqueue(async()=>{
+        if(!isCallCurrent(attempt)||negotiationRef.current!==negotiation)return;
+        const pc=peerConnectionRef.current;
+        switch(payload.signalType){
+          case 'accept': {
+            if(callRef.current.status!=='outgoing')return;
+            callAcceptedRef.current=true;setStatus('connecting');
+            if(callSoundsEnabledRef.current)playCallTone('accepted',callSoundsVolumeRef.current);
+            const connection=await createPeerConnection(attempt);live();
+            await negotiation.makeOffer(connection,false,live,offer=>sendSignal(current.peerId,payload.callId,'offer',offer,current.conversationId));
+            if(connection.connectionState!=='connected')setStatus('connecting');
+            break;
           }
-        } catch (error) {
-          if (!(error instanceof StaleCallError)) failCall(attempt, error instanceof Error ? error.message : String(error));
+          case 'offer': {
+            if(!callAcceptedRef.current)return;
+            const connection=pc??await createPeerConnection(attempt);live();
+            const applied=await negotiation.receiveOffer(connection,payload.payload,live,()=>bindNegotiatedMediaSenders(connection,cameraVideoSenderRef,screenAudioSenderRef,true),answer=>sendSignal(current.peerId,payload.callId,'answer',answer,current.conversationId));
+            if(applied&&connection.connectionState!=='connected')setStatus('connecting');
+            break;
+          }
+          case 'answer': {
+            if(!pc||!callAcceptedRef.current)return;
+            await negotiation.receiveAnswer(pc,payload.payload,live,()=>bindNegotiatedMediaSenders(pc,cameraVideoSenderRef,screenAudioSenderRef,false));
+            break;
+          }
+          case 'ice': {
+            const ice=payload.payload as {candidate?:RTCIceCandidateInit};
+            if(ice.candidate)await negotiation.receiveCandidate(pc,ice.candidate,live);
+            break;
+          }
         }
-      })();
+      }).catch(error=>{if(!(error instanceof StaleCallError))failCall(attempt,error instanceof Error?error.message:String(error));});
     }).then((stop) => { if (active) unlisten = stop; else stop(); }).catch(() => {
       // No current call should be left capturing if the event stream fails.
       if (active) failCall(activeAttemptRef.current, 'Не удалось подписаться на события звонков.');
@@ -1588,7 +1555,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     };
     // Stable across navigation, including communities: only the pinned
     // account/attempt owns capture and signalling.
-  }, [closeMedia, createPeerConnection, flushRemoteCandidates, sendSignal, clearWaitingCall, installIncomingCall, isCallCurrent, setStatus, failCall]);
+  }, [closeMedia, createPeerConnection, sendSignal, clearWaitingCall, installIncomingCall, isCallCurrent, setStatus, failCall]);
 
   useEffect(() => {
     if (remoteAudioRef.current) {

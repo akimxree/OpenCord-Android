@@ -164,8 +164,8 @@ export function UpdatesModal({ loading, error, check, downloading, downloadPath,
 /* ------------------------------------------------------------------ */
 /* Safety number                                                       */
 /* ------------------------------------------------------------------ */
-export function SafetyModal({ loading, error, code, protocol, onReset, onClose }: {
-  loading: boolean; error: string; code: string; protocol: string; onReset: () => void; onClose: () => void;
+export function SafetyModal({ loading, error, code, protocol, onReset, onRecoverDevice, onClose }: {
+  loading: boolean; error: string; code: string; protocol: string; onReset: () => void; onRecoverDevice?: () => void; onClose: () => void;
 }) {
   useLocale();
   return <Modal title={t('safety.title')} eyebrow="OPENCORD / SAFETY NUMBER" description={t('safety.hint')} closeLabel={t('settings.close')} onClose={onClose} size="md">
@@ -173,6 +173,7 @@ export function SafetyModal({ loading, error, code, protocol, onReset, onClose }
     <p className="oc-hint">{t('safety.protocol')} {t(('safety.protocol.' + (protocol || 'none')) as MessageKey)}</p>
     <p className="oc-hint">{t('safety.note')}</p>
     <div className="oc-btn-row">
+      {onRecoverDevice&&<button type="button" className="oc-btn oc-btn--primary" onClick={onRecoverDevice}>{t('deviceRecovery.action')}</button>}
       <button type="button" className="oc-btn" onClick={onReset}>{t('safety.reset')}</button>
     </div>
   </Modal>;

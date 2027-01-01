@@ -3320,10 +3320,7 @@ async fn cached_plaintext_record(app: &tauri::AppHandle, conversation_id: &str, 
     find_plaintext_in_items(items, conversation_id, message_id, edited_at)
 }
 
-async fn cached_plaintext_by_id(app: &tauri::AppHandle, message_id: &    // A single-use message key must not be consumed if its plaintext or attachment key vault is unreadable.
-    load_decrypted_plaintext(app).await?;
-    load_attachment_keys(app).await?;
-str) -> Option<String> {
+async fn cached_plaintext_by_id(app: &tauri::AppHandle, message_id: &str) -> Option<String> {
     if load_decrypted_plaintext(app).await.is_err() { return None; }
     let cache = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock().ok()?;
     let items = cache.as_ref()?;

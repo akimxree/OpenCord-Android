@@ -10,6 +10,10 @@ permissions:
 jobs:
   frontend:
     runs-on: windows-latest
+    env:
+      OPENCORD_URL: http://127.0.0.1:1420/
+      OPENCORD_SOUND_ANDROID: "1"
+      OPENCORD_MUTATION_ANDROID: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

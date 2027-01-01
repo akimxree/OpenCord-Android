@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { prepareDirectAndroidAudio, configureDirectAndroidAudio, isAndroidDirectAudioActive, releaseDirectAndroidAudio, readAndroidAudioRouteState, type AndroidAudioRoute, type AndroidActualAudioRoute } from '../features/call-chat/androidAudio';
 import { captureAndroidScreen, ANDROID_SCREEN_FPS } from '../features/call-chat/androidScreen';
 import { DirectCallNegotiation } from './callNegotiation';
+import { directCallIceConfiguration } from './callIceConfig';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
 type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
@@ -436,7 +437,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     if (!isCallCurrent(attempt)) throw new StaleCallError();
     const iceServers = await loadIceServers();
     if (!isCallCurrent(attempt)) throw new StaleCallError();
-    const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
+    const pc = new RTCPeerConnection(directCallIceConfiguration(iceServers));
     peerConnectionRef.current = pc;
     const isLiveConnection = () => isCallCurrent(attempt) && peerConnectionRef.current === pc;
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));

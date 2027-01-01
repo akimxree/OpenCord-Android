@@ -105,7 +105,7 @@ jobs:
           "$sha  $(Split-Path -Leaf $output)" | Set-Content -Encoding ascii 'unsigned-ci/SHA256SUMS.txt'
           'COMPILE ONLY. Unsigned and contains synthetic Firebase client settings. Do not install, sign for publication, or publish. Rebuild with the genuine production client config and original release key.' | Set-Content -Encoding ascii 'unsigned-ci/UNSIGNED_NOT_FOR_INSTALL.txt'
       - name: Save short-lived non-release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenCord-0.6.1-universal-UNSIGNED_NOT_FOR_INSTALL
           path: unsigned-ci/

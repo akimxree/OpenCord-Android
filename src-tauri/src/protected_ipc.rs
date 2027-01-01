@@ -647,6 +647,7 @@ fn media_upload_slot()->&'static std::sync::Mutex<Option<MediaUpload>>{MEDIA_UPL
 pub(crate) fn abort_all_media_uploads(){if let Ok(mut slot)=media_upload_slot().lock(){*slot=None;}}
 fn purge_expired_upload(slot:&mut Option<MediaUpload>,now:std::time::Instant){if slot.as_ref().is_some_and(|upload|upload.expired(now)){*slot=None;}}
 fn matching_upload(upload:&MediaUpload,id:Uuid,scope:&ScopedCacheAccount)->bool{upload.id==id&&&upload.scope==scope}
+fn clear_matching_upload(slot:&mut Option<MediaUpload>,id:Uuid,scope:&ScopedCacheAccount)->bool{if slot.as_ref().is_some_and(|upload|matching_upload(upload,id,scope)){*slot=None;true}else{false}}
 fn upload_kind(kind:&str)->Result<MediaKind,String>{match kind{"photo"=>Ok(MediaKind::Photo),"voice"=>Ok(MediaKind::Voice),"video"=>Ok(MediaKind::Video),_=>Err(invalid())}}
 fn valid_upload_digest(value:&str)->bool{value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
 #[derive(Serialize)]
@@ -669,7 +670,7 @@ pub(crate) async fn protected_media_upload_begin(app:tauri::AppHandle,owner_id:S
         let mut bytes=Zeroizing::new(Vec::new());bytes.try_reserve_exact(size_bytes).map_err(|_|"Protected media memory unavailable.")?;
         *slot=Some(MediaUpload{id,scope:scope.clone(),conversation,client,header,size:size_bytes,sha256,bytes,started:now,touched:now});
     }
-    if let Err(error)=super::verify_protected_scope(&scope){if let Ok(mut slot)=media_upload_slot().lock(){if slot.as_ref().is_some_and(|upload|matching_upload(upload,id,&scope)){*slot=None;}}return Err(error);}
+    if let Err(error)=super::verify_protected_scope(&scope){if let Ok(mut slot)=media_upload_slot().lock(){clear_matching_upload(&mut slot,id,&scope);}return Err(error);}
     tauri::async_runtime::spawn(async move{
         loop{
             tokio::time::sleep(PROTECTED_UPLOAD_IDLE).await;
@@ -694,7 +695,7 @@ pub(crate) async fn protected_media_upload_append(app:tauri::AppHandle,owner_id:
 pub(crate) async fn protected_media_upload_abort(app:tauri::AppHandle,owner_id:String,upload_id:String)->Result<(),String>{
     let id=uuid(&upload_id)?;let scope=super::require_cache_account(&app,Some(&owner_id)).await?;super::verify_protected_scope(&scope)?;
     let mut slot=media_upload_slot().lock().map_err(|_|storage_error())?;purge_expired_upload(&mut slot,std::time::Instant::now());
-    if slot.as_ref().is_some_and(|upload|matching_upload(upload,id,&scope)){*slot=None;}Ok(())
+    clear_matching_upload(&mut slot,id,&scope);Ok(())
 }
 #[tauri::command]
 pub(crate) async fn protected_media_upload_finish(app:tauri::AppHandle,owner_id:String,upload_id:String)->Result<MessageDto,String>{
@@ -714,7 +715,8 @@ mod media_upload_bridge_tests{
     fn fake_scope(user:&str)->ScopedCacheAccount{ScopedCacheAccount{origin:"https://fixture.invalid".into(),user_id:user.into(),token_sha256:"synthetic".into()}}
     fn fixture()->Vec<u8>{STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=").unwrap()}
     fn upload(data:&[u8])->MediaUpload{let now=std::time::Instant::now();MediaUpload{id:Uuid::new_v4(),scope:fake_scope("a"),conversation:Uuid::new_v4(),client:Uuid::new_v4(),header:MediaHeader{kind:MediaKind::Photo,mime:"image/png".into(),duration_ms:Some(0)},size:data.len(),sha256:super::super::transfer_sha256_hex(data),bytes:Zeroizing::new(Vec::new()),started:now,touched:now}}
-    #[test]fn processing_permit_refuses_parallel_begin_or_finish(){let guard=media_processing().try_lock().unwrap();assert!(media_processing().try_lock().is_err());drop(guard);assert!(media_processing().try_lock().is_ok());}
+    #[tokio::test]async fn processing_permit_refuses_parallel_begin_or_finish(){let guard=media_processing().try_lock().unwrap();let competing=tokio::spawn(async{media_processing().try_lock().is_err()});assert!(competing.await.unwrap());drop(guard);assert!(media_processing().try_lock().is_ok());}
+    #[test]fn stale_scope_cannot_abort_new_upload_and_logout_drops_volatile_slot(){let data=fixture();let prior=upload(&data);let mut next=upload(&data);next.scope=fake_scope("new-account");let now=next.started;next.append(0,&STANDARD.encode(&data),now).unwrap();let next_id=next.id;let next_scope=next.scope.clone();let mut slot=Some(next);assert!(!clear_matching_upload(&mut slot,prior.id,&prior.scope));assert_eq!(slot.as_ref().unwrap().bytes.as_slice(),data.as_slice());assert!(!clear_matching_upload(&mut slot,next_id,&prior.scope));assert!(clear_matching_upload(&mut slot,next_id,&next_scope));assert!(slot.is_none());let mut staged=upload(&data);staged.append(0,&STANDARD.encode(&data),staged.started).unwrap();*media_upload_slot().lock().unwrap()=Some(staged);abort_all_media_uploads();assert!(media_upload_slot().lock().unwrap().is_none());}
     #[test]fn exact_bounded_media_chunk_and_context(){let data=fixture();let mut item=upload(&data);let now=item.started;assert!(matching_upload(&item,item.id,&fake_scope("a")));assert!(!matching_upload(&item,item.id,&fake_scope("b")));assert!(item.complete(now).is_err());assert!(item.append(1,&STANDARD.encode(&data),now).is_err());assert!(item.append(0,&STANDARD.encode(&data[..data.len()-1]),now).is_err());item.append(0,&STANDARD.encode(&data),now).unwrap();assert!(item.append(0,&STANDARD.encode(&data),now).is_err());let frame=item.complete(now).unwrap();assert!(validate_media_frame(&frame,MediaKind::Photo).is_ok());item.sha256="0".repeat(64);assert!(item.complete(now).is_err());}
     #[test]fn cleanup_expired_and_limits(){let data=fixture();let item=upload(&data);let now=item.started;assert!(!item.expired(now));let mut slot=Some(item);purge_expired_upload(&mut slot,now+PROTECTED_UPLOAD_IDLE);assert!(slot.is_none());assert!(!media_metadata_valid(&MediaHeader{kind:MediaKind::Voice,mime:"audio/webm".into(),duration_ms:Some(1000)},8*1024*1024+1));assert!(!valid_upload_digest(&"G".repeat(64)));}
     #[test]fn large_sequential_chunk_bound(){let mut data=vec![7u8;PROTECTED_UPLOAD_CHUNK+3];data[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");let mut item=upload(&data);let now=item.started;item.append(0,&STANDARD.encode(&data[..PROTECTED_UPLOAD_CHUNK]),now).unwrap();assert!(item.complete(now).is_err());item.append(PROTECTED_UPLOAD_CHUNK,&STANDARD.encode(&data[PROTECTED_UPLOAD_CHUNK..]),now).unwrap();assert!(item.complete(now).is_ok());}

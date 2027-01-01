@@ -699,14 +699,37 @@ async fn password_change(current_password: String, new_password: String) -> Resu
     Ok(())
 }
 
+fn session_token_snapshot()->Result<Option<String>,String>{SESSION_TOKEN_CACHE.get_or_init(||Mutex::new(None)).lock().map(|cache|cache.clone()).map_err(|_|"Current account unavailable.".into())}
+fn missing_credential_logout_current(same_origin:bool,before:Option<&str>,now:Option<&str>,still_missing:bool)->bool{same_origin&&before==now&&still_missing}
+#[cfg(test)]
+#[test]
+fn missing_credential_logout_never_forgets_new_session(){
+    assert!(missing_credential_logout_current(true,Some("synthetic-old"),Some("synthetic-old"),true));
+    assert!(missing_credential_logout_current(true,None,None,true));
+    assert!(!missing_credential_logout_current(true,Some("synthetic-old"),Some("synthetic-new"),true));
+    assert!(!missing_credential_logout_current(true,None,Some("synthetic-new"),true));
+    assert!(!missing_credential_logout_current(false,Some("synthetic-old"),Some("synthetic-old"),true));
+    assert!(!missing_credential_logout_current(true,Some("synthetic-old"),Some("synthetic-old"),false));
+}
 #[tauri::command]
 async fn auth_logout(app:tauri::AppHandle) -> Result<(), String> {
     let protected_scope=current_cache_account(&app).await.ok().flatten();
     let api_base = api_base()?;
     let entry = token_entry()?;
+    let memory_before=session_token_snapshot()?;
     let token = match entry.get_password() {
         Ok(token) => token,
-        Err(KeyringError::NoEntry) => return Ok(()),
+        Err(KeyringError::NoEntry) => {
+            // No persisted credential does not mean the in-process session is
+            // already gone. Under the same auth/ratchet guard, verify the exact
+            // snapshot again before forgetting it. Never touch a newer login.
+            let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+            let current=session_token_snapshot()?;
+            if !missing_credential_logout_current(crate::api_base().ok().as_deref()==Some(api_base.as_str()),memory_before.as_deref(),current.as_deref(),matches!(entry.get_password(),Err(KeyringError::NoEntry))){return Err("Current account changed.".into());}
+            flush_e2ee_sessions(&app).await?;flush_decrypted_plaintext(&app).await?;
+            forget_session_token();roster_cache_clear();history_cache_clear();sessions_cache_clear();decrypted_plaintext_clear();
+            return Ok(());
+        },
         Err(error) if is_malformed_credential(&error) => {
             let _ = entry.delete_credential();
             forget_session_token();

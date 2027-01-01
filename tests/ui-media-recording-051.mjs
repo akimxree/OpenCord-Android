@@ -48,6 +48,7 @@ function mockTauri() {
         case 'check_updates':return {available:false};
         case 'android_attachment_upload_begin': return 'media-upload';
         case 'android_attachment_upload_finish':{
+          if(args.recorded!==true)throw Error('Missing explicit recorded upload cap path');
           return {message:{id:'m'+next,senderId:'self',content:'media',createdAt},attachment:{id:'a'+next++,messageId:'m'+(next-1),originalFilename:args.filename,mimeType:args.mimeType,sizeBytes:args.expectedSize,createdAt}};
         }
         case 'plugin:event|listen':events.set(args.event,[...(events.get(args.event)||[]),args.handler]);return args.handler;

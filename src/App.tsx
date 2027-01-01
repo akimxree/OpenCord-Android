@@ -104,6 +104,7 @@ import { AttachmentGallery, type GalleryTab } from './features/chat/AttachmentGa
 import { MediaPlayer } from './components/ui/MediaPlayer';
 import { DeferredRecordedVideo } from './features/chat/DeferredRecordedVideo';
 import { isDeferredRecordedVideo } from './features/chat/recordedVideo';
+import { RECORDING_LIMITS } from './features/chat/recordingLimits';
 import { sequenceTracks, usePlaybackPreferences, useSequentialPlayback } from './features/chat/sequentialPlayback';
 import './styles/hotfix-052.css';
 import './styles/hotfix-054-identity.css';
@@ -2492,6 +2493,8 @@ export default function App() {
 
   const sendRecordedMessage = async (file: File, targetId: string) => {
     if (!targetId || conversationIdRef.current !== targetId || uploading) throw new Error(t('chat.recordingUnavailable'));
+    const kind=file.type.startsWith('video/')?'video':file.type.startsWith('audio/')?'voice':null;
+    if(!kind||!file.size||file.size>RECORDING_LIMITS[kind].maxBytes)throw new Error(t('chat.recordingTooLarge'));
     setUploading(true); setUploadProgress(0);
     try {
       const owner=authUserIdRef.current, epoch=authSessionEpochRef.current;

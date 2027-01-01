@@ -558,14 +558,18 @@ pub(crate) async fn protected_text_send(app:tauri::AppHandle,conversation_id:Str
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct MediaHeader{kind:MediaKind,mime:String,#[serde(skip_serializing_if="Option::is_none")]duration_ms:Option<u64>}
-fn media_valid(header:&MediaHeader,bytes:&[u8])->bool{
+fn media_metadata_valid(header:&MediaHeader,size:usize)->bool{
     let mime=header.mime.as_str();
     let (limit,allowed,duration)=match header.kind{
         MediaKind::Photo=>(25*1024*1024,matches!(mime,"image/jpeg"|"image/png"|"image/webp"|"image/gif"|"image/bmp"),header.duration_ms.is_none_or(|n|n==0)),
         MediaKind::Voice=>(8*1024*1024,matches!(mime,"audio/webm"|"audio/mp4"|"audio/m4a"|"audio/ogg"),header.duration_ms.is_some_and(|n|(1..=602_000).contains(&n))),
         MediaKind::Video=>(50*1024*1024,matches!(mime,"video/webm"|"video/mp4"),header.duration_ms.is_some_and(|n|(1..=92_000).contains(&n))),
     };
-    if bytes.is_empty()||bytes.len()>limit||!allowed||!duration||mime.len()>80{return false;}
+    size>0&&size<=limit&&allowed&&duration&&mime.len()<=80
+}
+fn media_valid(header:&MediaHeader,bytes:&[u8])->bool{
+    if !media_metadata_valid(header,bytes.len()){return false;}
+    let mime=header.mime.as_str();
     match mime{
         "image/jpeg"=>bytes.starts_with(&[0xff,0xd8,0xff]),
         "image/png"=>bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
@@ -607,6 +611,107 @@ pub(crate) async fn protected_media_send_bytes(app:tauri::AppHandle,request:taur
     send_protected(&app,&ctx,conversation,client,Kind::ViewOnce{media_kind:kind},2_592_000,&plaintext).await
 }
 
+
+// Android's postMessage IPC cannot deliver a nested ArrayBuffer as InvokeBody::Raw.
+// This dedicated one-slot bridge accepts bounded base64 chunks, never plaintext files.
+// No server reservation is made until the authenticated complete frame is verified.
+const PROTECTED_UPLOAD_CHUNK:usize=256*1024;
+const PROTECTED_UPLOAD_IDLE:Duration=Duration::from_secs(30);
+const PROTECTED_UPLOAD_LIFE:Duration=Duration::from_secs(180);
+struct MediaUpload{
+    id:Uuid,scope:ScopedCacheAccount,conversation:Uuid,client:Uuid,header:MediaHeader,
+    size:usize,sha256:String,bytes:Zeroizing<Vec<u8>>,
+    started:std::time::Instant,touched:std::time::Instant,
+}
+impl MediaUpload{
+    fn expired(&self,now:std::time::Instant)->bool{now.duration_since(self.started)>=PROTECTED_UPLOAD_LIFE||now.duration_since(self.touched)>=PROTECTED_UPLOAD_IDLE}
+    fn append(&mut self,offset:usize,chunk:&str,now:std::time::Instant)->Result<(),String>{
+        if self.expired(now)||offset!=self.bytes.len()||offset>=self.size{return Err(invalid());}
+        let expected=(self.size-offset).min(PROTECTED_UPLOAD_CHUNK);
+        if chunk.len()!=expected.div_ceil(3)*4{return Err(invalid());}
+        let raw=Zeroizing::new(STANDARD.decode(chunk).map_err(|_|invalid())?);
+        if raw.len()!=expected{return Err(invalid());}
+        self.bytes.extend_from_slice(&raw);self.touched=now;Ok(())
+    }
+    fn complete(&self,now:std::time::Instant)->Result<Zeroizing<Vec<u8>>,String>{
+        if self.expired(now)||self.bytes.len()!=self.size||super::transfer_sha256_hex(&self.bytes)!=self.sha256{return Err(invalid());}
+        media_frame(&self.header,&self.bytes)
+    }
+}
+static MEDIA_UPLOAD:OnceLock<std::sync::Mutex<Option<MediaUpload>>>=OnceLock::new();
+fn media_upload_slot()->&'static std::sync::Mutex<Option<MediaUpload>>{MEDIA_UPLOAD.get_or_init(||std::sync::Mutex::new(None))}
+pub(crate) fn abort_all_media_uploads(){if let Ok(mut slot)=media_upload_slot().lock(){*slot=None;}}
+fn purge_expired_upload(slot:&mut Option<MediaUpload>,now:std::time::Instant){if slot.as_ref().is_some_and(|upload|upload.expired(now)){*slot=None;}}
+fn matching_upload(upload:&MediaUpload,id:Uuid,scope:&ScopedCacheAccount)->bool{upload.id==id&&&upload.scope==scope}
+fn upload_kind(kind:&str)->Result<MediaKind,String>{match kind{"photo"=>Ok(MediaKind::Photo),"voice"=>Ok(MediaKind::Voice),"video"=>Ok(MediaKind::Video),_=>Err(invalid())}}
+fn valid_upload_digest(value:&str)->bool{value.len()==64&&value.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct MediaUploadGrant{upload_id:String,chunk_bytes:usize}
+#[tauri::command]
+pub(crate) async fn protected_media_upload_begin(app:tauri::AppHandle,owner_id:String,conversation_id:String,client_id:String,kind:String,mime:String,duration_ms:Option<u64>,size_bytes:usize,sha256:String)->Result<MediaUploadGrant,String>{
+    let conversation=uuid(&conversation_id)?;let client=uuid(&client_id)?;
+    if mime.len()>80||!valid_upload_digest(&sha256){return Err(invalid());}
+    let header=MediaHeader{kind:upload_kind(&kind)?,mime,duration_ms};
+    if !media_metadata_valid(&header,size_bytes){return Err(invalid());}
+    let scope=super::require_cache_account(&app,Some(&owner_id)).await?;super::verify_protected_scope(&scope)?;
+    let id=Uuid::new_v4();let now=std::time::Instant::now();
+    {
+        let mut slot=media_upload_slot().lock().map_err(|_|storage_error())?;purge_expired_upload(&mut slot,now);
+        // A stale account/origin may never leave its bytes visible to a new one.
+        if slot.as_ref().is_some_and(|upload|upload.scope!=scope){*slot=None;}
+        if slot.is_some(){return Err("A protected media upload is already in progress.".into());}
+        let mut bytes=Zeroizing::new(Vec::new());bytes.try_reserve_exact(size_bytes).map_err(|_|"Protected media memory unavailable.")?;
+        *slot=Some(MediaUpload{id,scope:scope.clone(),conversation,client,header,size:size_bytes,sha256,bytes,started:now,touched:now});
+    }
+    if let Err(error)=super::verify_protected_scope(&scope){abort_all_media_uploads();return Err(error);}
+    tauri::async_runtime::spawn(async move{
+        loop{
+            tokio::time::sleep(PROTECTED_UPLOAD_IDLE).await;
+            let Ok(mut slot)=media_upload_slot().lock()else{return;};
+            if !slot.as_ref().is_some_and(|upload|upload.id==id){return;}
+            purge_expired_upload(&mut slot,std::time::Instant::now());if slot.is_none(){return;}
+        }
+    });
+    Ok(MediaUploadGrant{upload_id:id.to_string(),chunk_bytes:PROTECTED_UPLOAD_CHUNK})
+}
+#[tauri::command]
+pub(crate) async fn protected_media_upload_append(app:tauri::AppHandle,owner_id:String,upload_id:String,offset:usize,chunk:String)->Result<usize,String>{
+    let chunk=Zeroizing::new(chunk);let id=uuid(&upload_id)?;
+    if chunk.len()>PROTECTED_UPLOAD_CHUNK.div_ceil(3)*4{return Err(invalid());}
+    let scope=super::require_cache_account(&app,Some(&owner_id)).await?;super::verify_protected_scope(&scope)?;
+    let mut slot=media_upload_slot().lock().map_err(|_|storage_error())?;let now=std::time::Instant::now();purge_expired_upload(&mut slot,now);
+    let upload=slot.as_mut().filter(|upload|matching_upload(upload,id,&scope)).ok_or_else(invalid)?;
+    if let Err(error)=upload.append(offset,&chunk,now){*slot=None;return Err(error);}
+    Ok(upload.bytes.len())
+}
+#[tauri::command]
+pub(crate) async fn protected_media_upload_abort(app:tauri::AppHandle,owner_id:String,upload_id:String)->Result<(),String>{
+    let id=uuid(&upload_id)?;let scope=super::require_cache_account(&app,Some(&owner_id)).await?;super::verify_protected_scope(&scope)?;
+    let mut slot=media_upload_slot().lock().map_err(|_|storage_error())?;purge_expired_upload(&mut slot,std::time::Instant::now());
+    if slot.as_ref().is_some_and(|upload|matching_upload(upload,id,&scope)){*slot=None;}Ok(())
+}
+#[tauri::command]
+pub(crate) async fn protected_media_upload_finish(app:tauri::AppHandle,owner_id:String,upload_id:String)->Result<MessageDto,String>{
+    let id=uuid(&upload_id)?;let scope=super::require_cache_account(&app,Some(&owner_id)).await?;super::verify_protected_scope(&scope)?;
+    let upload={let mut slot=media_upload_slot().lock().map_err(|_|storage_error())?;purge_expired_upload(&mut slot,std::time::Instant::now());
+        if !slot.as_ref().is_some_and(|upload|matching_upload(upload,id,&scope)){return Err(invalid());}slot.take().ok_or_else(invalid)?};
+    let plaintext=upload.complete(std::time::Instant::now())?;let(client,conversation,kind)=(upload.client,upload.conversation,upload.header.kind);drop(upload);
+    super::verify_protected_scope(&scope)?;let _guard=serial().lock().await;
+    let ctx=DeviceCtx::get(&app,&owner_id).await?;if ctx.scope!=scope{return Err("Current account changed.".into());}
+    send_protected(&app,&ctx,conversation,client,Kind::ViewOnce{media_kind:kind},2_592_000,&plaintext).await
+}
+
+#[cfg(test)]
+mod media_upload_bridge_tests{
+    use super::*;
+    fn fake_scope(user:&str)->ScopedCacheAccount{ScopedCacheAccount{origin:"https://fixture.invalid".into(),user_id:user.into(),token_sha256:"synthetic".into()}}
+    fn fixture()->Vec<u8>{STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=").unwrap()}
+    fn upload(data:&[u8])->MediaUpload{let now=std::time::Instant::now();MediaUpload{id:Uuid::new_v4(),scope:fake_scope("a"),conversation:Uuid::new_v4(),client:Uuid::new_v4(),header:MediaHeader{kind:MediaKind::Photo,mime:"image/png".into(),duration_ms:Some(0)},size:data.len(),sha256:super::super::transfer_sha256_hex(data),bytes:Zeroizing::new(Vec::new()),started:now,touched:now}}
+    #[test]fn exact_bounded_media_chunk_and_context(){let data=fixture();let mut item=upload(&data);let now=item.started;assert!(matching_upload(&item,item.id,&fake_scope("a")));assert!(!matching_upload(&item,item.id,&fake_scope("b")));assert!(item.complete(now).is_err());assert!(item.append(1,&STANDARD.encode(&data),now).is_err());assert!(item.append(0,&STANDARD.encode(&data[..data.len()-1]),now).is_err());item.append(0,&STANDARD.encode(&data),now).unwrap();assert!(item.append(0,&STANDARD.encode(&data),now).is_err());let frame=item.complete(now).unwrap();assert!(validate_media_frame(&frame,MediaKind::Photo).is_ok());item.sha256="0".repeat(64);assert!(item.complete(now).is_err());}
+    #[test]fn cleanup_expired_and_limits(){let data=fixture();let item=upload(&data);let now=item.started;assert!(!item.expired(now));let mut slot=Some(item);purge_expired_upload(&mut slot,now+PROTECTED_UPLOAD_IDLE);assert!(slot.is_none());assert!(!media_metadata_valid(&MediaHeader{kind:MediaKind::Voice,mime:"audio/webm".into(),duration_ms:Some(1000)},8*1024*1024+1));assert!(!valid_upload_digest(&"G".repeat(64)));}
+    #[test]fn large_sequential_chunk_bound(){let mut data=vec![7u8;PROTECTED_UPLOAD_CHUNK+3];data[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");let mut item=upload(&data);let now=item.started;item.append(0,&STANDARD.encode(&data[..PROTECTED_UPLOAD_CHUNK]),now).unwrap();assert!(item.complete(now).is_err());item.append(PROTECTED_UPLOAD_CHUNK,&STANDARD.encode(&data[PROTECTED_UPLOAD_CHUNK..]),now).unwrap();assert!(item.complete(now).is_ok());}
+}
 async fn capture_verified(window:&tauri::WebviewWindow)->Result<(),String>{
     if window.label()!="main"{return Err(unavailable());}
     #[cfg(windows)]

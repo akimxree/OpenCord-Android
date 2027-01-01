@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { playSurfaceEntrance } from '../../lib/surfaceEntrance';
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
 
@@ -68,6 +69,7 @@ export function Modal({
   const dialogRef = useRef<HTMLElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  useLayoutEffect(() => playSurfaceEntrance(dialogRef.current, 'dialog'), []);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;

@@ -166,6 +166,17 @@ html[data-oc-platform="android"] :is(.oc-dialog,.p2p-panel) {transform-origin:ce
 
 .p2p-chat-notice>svg {flex:none;color:var(--color-primary);margin-top:1px;}
 
+/* The header identity itself is the one accessible peer-profile trigger.
+   The separate call and conversation-details controls remain independent. */
+.oc-workspace .stage-profile-trigger {
+  display:flex; align-items:center; min-width:0; min-height:44px; padding:0; margin:0;
+  border:0; border-radius:10px; background:transparent !important; color:inherit;
+  text-align:start; transform:none !important; box-shadow:none;
+}
+.oc-workspace .stage-profile-trigger:focus-visible { outline:2px solid var(--color-primary-hover); outline-offset:2px; }
+.oc-workspace .stage-profile-trigger .stage-id-text { grid-template-columns:minmax(0,1fr); }
+.oc-workspace .stage-profile-trigger .stage-name { min-width:0; overflow:hidden; }
+
 /* Motion is event-scoped, not a mount animation for every historical row.
    Individual translate does not overwrite the swipe-reply transform. */
 .oc-workspace .stream-message { animation: none !important; }
@@ -177,21 +188,40 @@ html[data-oc-platform="android"] :is(.oc-dialog,.p2p-panel) {transform-origin:ce
   from { opacity: .76; }
   to { opacity: 1; }
 }
+@keyframes oc-midnight-surface-fade {
+  from { opacity: .35; }
+  to { opacity: 1; }
+}
+@keyframes oc-midnight-surface-in {
+  from { opacity: .24; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes oc-midnight-dialog-in {
+  from { opacity: .24; transform: translateY(9px); }
+  to { opacity: 1; transform: none; }
+}
 @keyframes oc-midnight-overlay-in {
   from { opacity: .65; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .oc-workspace .stream-message-body--arrival { animation: oc-midnight-arrival 160ms ease-out; }
-  /* Navigation and call opening fade without moving the header, timeline,
-     keyboard anchors or decoded WebRTC media. Existing drag settles remain. */
+  /* The active visible target is staged for one paint before its entrance.
+     Hidden/mounted content and arbitrary re-renders never start motion. */
   html[data-oc-platform="android"] .oc-workspace[data-android-screen="list"] > .inbox-panel,
   html[data-oc-platform="android"] .oc-workspace[data-android-screen="chat"] > .conversation-stage,
-  html[data-oc-platform="android"] :is(.feature-view,.p2p-panel,.call-panel,.voice-call-panel,.call-chat-panel) {
-    animation: oc-midnight-fade 160ms ease-out both;
+  html[data-oc-platform="android"] :is(.feature-view,.p2p-panel,.oc-dialog) { animation: none !important; }
+  html[data-oc-platform="android"] .oc-workspace[data-android-screen] [data-oc-entrance="fade-pending"] { opacity: .35; }
+  html[data-oc-platform="android"] [data-oc-entrance="surface-pending"] { opacity: .24; transform: translateY(8px); }
+  html[data-oc-platform="android"] [data-oc-entrance="dialog-pending"] { opacity: .24; transform: translateY(9px); }
+  html[data-oc-platform="android"] .oc-workspace[data-android-screen] [data-oc-entrance="fade"] { animation: oc-midnight-surface-fade 220ms ease-out !important; }
+  html[data-oc-platform="android"] [data-oc-entrance="surface"] { animation: oc-midnight-surface-in 220ms cubic-bezier(.25,.55,.3,1) !important; }
+  html[data-oc-platform="android"] [data-oc-entrance="dialog"] { animation: oc-midnight-dialog-in 220ms cubic-bezier(.25,.55,.3,1) !important; }
+  html[data-oc-platform="android"] :is(.call-panel,.voice-call-panel,.call-chat-panel) {
+    animation: oc-midnight-fade 160ms ease-out;
   }
-  html[data-oc-platform="android"] :is(.oc-dialog,.composer-media-picker,.composer-emoji-picker,.composer-reply-banner,.composer-clipboard-preview) {
-    animation: oc-midnight-overlay-in 150ms ease-out both;
+  html[data-oc-platform="android"] :is(.composer-media-picker,.composer-emoji-picker,.composer-reply-banner,.composer-clipboard-preview) {
+    animation: oc-midnight-overlay-in 150ms ease-out;
   }
   html[data-oc-platform="android"] :is(.waiting-call-banner,.pinned-message-strip,.call-options-popover,.call-device-settings) {
     animation: oc-midnight-fade 140ms ease-out both;

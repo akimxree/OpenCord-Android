@@ -114,7 +114,7 @@ try {
   check(chat.controls.every(c=>c.h>=40),key+' chat control touch targets');
   await page.locator('.stage-actions button').last().tap();await page.locator('.context-panel').waitFor();const details=await inspect(page,key+'-details','.context-panel','.context-header button,.conversation-pref-actions button');check(details.controls.every(c=>c.h>=44),key+' details targets 44px');const buttonStyles=await page.locator('.conversation-pref-actions button').evaluateAll(elements=>elements.map(e=>{const s=getComputedStyle(e);return {background:s.backgroundColor,radius:parseFloat(s.borderRadius),appearance:s.appearance};}));check(buttonStyles.every(s=>s.radius>=7&&s.appearance==='none'&&s.background!=='rgb(118, 118, 118)'),key+' details use styled OpenCord buttons (not UA gray)');
   await page.locator('.context-header button').tap();
-  await page.locator('.stage-id-text .plain-icon').tap();await page.locator('.oc-dialog--peer').waitFor();const peer=await inspect(page,key+'-peer','.oc-dialog--peer','.oc-dialog__close');check(peer.controls.every(c=>c.h>=44),key+' peer dialog close target');
+  await page.locator('.stage-profile-trigger').tap();await page.locator('.oc-dialog--peer').waitFor();const peer=await inspect(page,key+'-peer','.oc-dialog--peer','.oc-dialog__close');check(peer.controls.every(c=>c.h>=44),key+' peer dialog close target');
   await closeDialog(page);
   await page.emulateMedia({reducedMotion:'reduce'});await page.locator('.android-back').tap();
   check(await page.locator('.inbox-panel').evaluate(e=>getComputedStyle(e).animationName==='none'),key+' reduced motion on list');

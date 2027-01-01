@@ -54,7 +54,7 @@ const presenceGeometry=page=>page.locator('.stage-presence').evaluate(el=>{
  const icon=el.querySelector('.oc-status'),glyph=icon.firstElementChild,label=el.querySelector('.stage-presence-label');
  const rect=e=>e.getBoundingClientRect().toJSON();const range=document.createRange();range.selectNodeContents(label);
  const letter=[...range.getClientRects()].find(r=>r.width>0);const name=el.closest('.stage-id-text').querySelector('.stage-peer-name');
- const info=el.closest('.stage-id-text').querySelector('.plain-icon');const avatar=el.closest('.stage-identity').querySelector('.stage-avatar');
+ const info=el.closest('.stage-header').querySelector('.stage-actions');const avatar=el.closest('.stage-identity').querySelector('.stage-avatar');
  const i=rect(icon),g=rect(glyph),n=rect(name),l=rect(label),p=rect(el),a=rect(avatar),b=rect(info);
  const shape=getComputedStyle(glyph);const circle=glyph.querySelector('circle');const inner=glyph.querySelector('circle+circle');const path=glyph.querySelector('path');
  return {i,g,n,l,p,a,b,first:letter?.toJSON(),status:icon.dataset.status,aria:icon.getAttribute('aria-label'),color:shape.color,svg:glyph.tagName==='svg',stroke:glyph.getAttribute('stroke-width'),strokeCap:glyph.getAttribute('stroke-linecap'),viewBox:glyph.getAttribute('viewBox'),ring:circle?.getAttribute('r'),dot:inner?.getAttribute('r'),path:path?.getAttribute('d'),shadow:shape.boxShadow,filter:shape.filter,icons:el.closest('.stage-identity').querySelectorAll('.oc-status').length};
@@ -91,7 +91,7 @@ try{
    const m=await measurePresence(page);check(tag+' all visible status text bounded '+name,noOverflow(m),m);
    checkPresence(tag+' '+name,await presenceGeometry(page),name==='Anna'?'offline':'online');
    const primary=await page.locator('.stage-presence-label').innerText();check(tag+' correct visible online/last-seen wording '+name,name==='Anna'?/last seen|был\(а\)/i.test(primary):/online|в сети/i.test(primary),primary);
-   await page.locator('.verified-mark').waitFor();const checkMark=await page.locator('.verified-mark').evaluate(e=>{const r=e.getBoundingClientRect(),info=e.closest('.stage-id-text').querySelector('.plain-icon').getBoundingClientRect();return {plain:getComputedStyle(e).boxShadow==='none'&&getComputedStyle(e).filter==='none',gap:info.left-r.right};});check(tag+' official role check unlit and separated from info '+name,checkMark.plain&&checkMark.gap>=2,checkMark);
+   await page.locator('.verified-mark').waitFor();const checkMark=await page.locator('.verified-mark').evaluate(e=>{const r=e.getBoundingClientRect(),info=e.closest('.stage-header').querySelector('.stage-actions').getBoundingClientRect();return {plain:getComputedStyle(e).boxShadow==='none'&&getComputedStyle(e).filter==='none',gap:info.left-r.right};});check(tag+' official role check unlit and separated from info '+name,checkMark.plain&&checkMark.gap>=2,checkMark);
    if(output)await page.screenshot({path:output+'/'+tag+'-'+name+'-header.png'});
    await page.locator('.android-back').tap();await page.locator('.conversation-card').first().waitFor();
   }

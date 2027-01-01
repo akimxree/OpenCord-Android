@@ -47,7 +47,7 @@ try{
  const openChat=async name=>{if(await page.locator('.android-back').isVisible())await page.locator('.android-back').tap();await page.locator('.conversation-card').filter({hasText:name}).tap();await page.locator('.stage-peer-name').filter({hasText:name}).waitFor();};
  const status=()=>page.locator('.stage-presence-label').innerText();
  const modal=page.locator('.oc-dialog--peer');const seen=modal.locator('.peer-facts dt').filter({hasText:/last active/i});
- const showProfile=async()=>{await page.locator('.stage-id-text .plain-icon').tap();await modal.waitFor();};
+ const showProfile=async()=>{await page.locator('.stage-profile-trigger').tap();await modal.waitFor();};
  const closeProfile=async()=>{await modal.locator('.oc-dialog__close').tap();await modal.waitFor({state:'hidden'});};
  const waitHeader=async regex=>page.waitForFunction(pattern=>new RegExp(pattern,'i').test(document.querySelector('.stage-presence-label')?.textContent||''),regex);
  await openChat('Alice');await waitHeader('last seen');check(/last seen/i.test(await status()),'ordinary offline peer exposes allowed timestamp');

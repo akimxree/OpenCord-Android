@@ -17,7 +17,7 @@ html[data-oc-platform="android"] .oc-runtime--android .stage-id-text {
   width:0;
   min-width:0;
   max-width:100%;
-  grid-template-columns:minmax(0,1fr) 44px;
+  grid-template-columns:minmax(0,1fr);
   column-gap:3px;
   row-gap:2px;
 }
@@ -36,12 +36,6 @@ html[data-oc-platform="android"] .oc-runtime--android .stage-name .stage-peer-na
 html[data-oc-platform="android"] .oc-runtime--android .stage-name .oc-dev-badge {
   flex:0 0 auto;
   margin:0;
-}
-/* The info target spans both rows rather than pushing the status down to the
-   bottom of the header. Keep the glyph attached to the first line of status. */
-html[data-oc-platform="android"] .oc-runtime--android .stage-id-text .plain-icon {
-  grid-row:1 / 3;
-  align-self:center;
 }
 html[data-oc-platform="android"] .oc-runtime--android .stage-id-text .stage-presence {
   grid-column:1;

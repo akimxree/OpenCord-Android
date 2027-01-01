@@ -232,23 +232,11 @@
 .stage-id-text {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, auto) auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   column-gap: 4px;
 }
 .stage-id-text .stage-name { grid-column: 1; grid-row: 1; min-width: 0; }
-.stage-id-text .plain-icon {
-  grid-column: 2;
-  grid-row: 1;
-  width: 24px;
-  height: 24px;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-}
 .stage-id-text .stage-presence { grid-column: 1 / -1; grid-row: 2; margin-top: 2px; }
 .oc-runtime--desktop .stage-header > .stage-identity { flex: 1 1 auto; min-width: 0; }
 .oc-runtime--desktop .stage-header .stage-action {
@@ -571,7 +559,7 @@
   border-radius: 0 !important;
   background: #0B0C10 !important;
   box-shadow: none !important;
-  opacity: 1 !important;
+  opacity: 1;
   visibility: visible !important;
   transform: none !important;
   pointer-events: auto !important;
@@ -654,7 +642,6 @@
 .oc-runtime--android .android-back:active { background: rgba(255, 255, 255, .08); }
 .oc-workspace.oc-runtime--android .stage-header .stage-avatar { display: block !important; }
 .oc-workspace.oc-runtime--android .stage-header .stage-identity { flex: 1 1 auto; gap: 8px; }
-.oc-runtime--android .stage-id-text .plain-icon { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
 .oc-runtime--android .stage-name { font-size: 15px; font-weight: 650; }
 .oc-runtime--android .stage-presence { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-runtime--android .stage-header .stage-actions { gap: 0; }
@@ -1175,12 +1162,6 @@ html[data-oc-platform="android"] .oc-workspace.oc-runtime--android .composer-she
 .oc-runtime--android .stage-name .verified-mark,
 .oc-runtime--android .stage-name .oc-dev-badge { flex: 0 0 auto; }
 .oc-runtime--android .stage-header .stage-actions { flex: 0 0 auto; }
-.oc-runtime--android .stage-id-text .plain-icon {
-  width: 44px;
-  height: 44px;
-  min-width: 44px;
-  min-height: 44px;
-}
 .oc-runtime--android .stage-presence {
   min-width: 0;
   max-width: 100%;

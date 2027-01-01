@@ -984,7 +984,7 @@
   background: #17191F;
   box-shadow: 0 12px 32px rgba(0,0,0,.48);
 }
-.oc-workspace.oc-runtime--android .composer-media-choice {
+.oc-workspace.oc-runtime--android :is(.composer-media-choice,.composer-delivery-choice) {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1000,15 +1000,31 @@
   text-align: start;
   cursor: pointer;
 }
-.oc-workspace.oc-runtime--android .composer-media-choice svg {
+.oc-workspace.oc-runtime--android :is(.composer-media-choice,.composer-delivery-choice) svg {
   flex: none;
   color: var(--color-primary);
 }
-.oc-workspace.oc-runtime--android .composer-media-choice:active,
-.oc-workspace.oc-runtime--android .composer-media-choice:focus-visible {
+.oc-workspace.oc-runtime--android :is(.composer-media-choice,.composer-delivery-choice):active,
+.oc-workspace.oc-runtime--android :is(.composer-media-choice,.composer-delivery-choice):focus-visible {
   outline: none;
   background: rgba(130, 167, 255,.13);
   color: var(--color-primary-hover);
+}
+.oc-workspace.oc-runtime--android .composer-delivery-choice {
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 9px 9px;
+}
+.oc-workspace.oc-runtime--android .composer-delivery-choice:disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+/* At the smallest 320dp width preserve the full 44px targets, trimming only
+   noninteractive outer padding; real safe-area insets still take priority. */
+@media (max-width: 330px) {
+  .oc-workspace.oc-runtime--android .conversation-stage > .composer-zone,
+  .oc-workspace.oc-runtime--android .call-chat-panel > .composer-zone {
+    padding-inline: max(6px, var(--oc-safe-area-left, env(safe-area-inset-left, 0px))) max(6px, var(--oc-safe-area-right, env(safe-area-inset-right, 0px))) !important;
+  }
 }
 .oc-workspace.oc-runtime--android .conversation-context-actions .oc-btn {
   min-height: 44px;

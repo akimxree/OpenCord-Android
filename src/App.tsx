@@ -406,6 +406,7 @@ export default function App() {
   const detailsModal = useMediaQuery('(max-width: 1279px)');
   const detailsBottom = useMediaQuery('(max-width: 620px)');
   const compactComposer = useMediaQuery('(max-width: 620px)');
+  const compactDeliveryTools = useMediaQuery('(max-width: 404px)');
   // Android's Telegram-style chat list replaces the narrow overlay Inbox sheet.
   const inboxSheetModal = inboxModal && !isAndroidRuntime;
   const inboxTriggerRef = useRef<HTMLButtonElement>(null);
@@ -2763,6 +2764,17 @@ export default function App() {
     else{await scheduled.create(value);if(!sessionIsCurrent(epoch,owner))throw Error('Account changed');if(value.target.kind==='direct'&&conversationIdRef.current===value.target.conversationId)setDraft(current=>current===editor.initialText?'':current);editor.onSaved?.();}
     if(sessionIsCurrent(epoch,owner))announce(locale==='ru'?'Расписание сохранено':'Schedule saved');
   };
+  const recorderToolsVisible = Boolean(conversationId && ttlSeconds===null && !draft.trim() && !clipboardImage && !activeCall);
+  const deliveryInMediaPicker = isAndroidRuntime && compactDeliveryTools && recorderToolsVisible;
+  const deliveryActionLabel = locale==='ru'?'Запланировать сообщение':'Schedule a message';
+  const deliveryMenuLabel = protectedCapability ? (locale==='ru'?'Параметры доставки':'Delivery options') : deliveryActionLabel;
+  const deliveryActionDisabled = !conversationId||Boolean(replyTarget)||Boolean(clipboardImage)||uploading||sending||sendingClipboardImage||Boolean(editingMessageId);
+  const openDeliveryAction = () => {
+    if (deliveryActionDisabled) return;
+    setMediaPickerOpen(false); setEmojiPickerOpen(false);
+    if(protectedCapability){dismissFocusedAndroidComposer(inputRef.current);setDeliveryOptions(true);}else openScheduleEditor();
+  };
+  const recorderPickerLabel = t('chat.voiceMessage')+' / '+t('chat.videoMessage')+(deliveryInMediaPicker?' / '+deliveryMenuLabel:'');
   const renderChatComposer = () => selectedIds!==null?<>{pendingForwardBanner()}{selectionBar()}</>:<div className="composer-zone" {...keepComposerFocus}>{pendingForwardBanner()}
     <ComposerReplyTransition target={replyTarget&&!replyTargetHidden?{id:replyTarget.id,text:messagePreview(replyTarget)}:null} scope={JSON.stringify([authUser?.id,conversationId,callChatVisible,replyTargetHidden?"redacted":"live"])} title={t('composer.replyTitle')} cancelLabel={t('composer.cancelReply')} onCancel={()=>setReplyTarget(null)}/>
     {ttlSeconds!==null&&<TtlComposerChip seconds={ttlSeconds} onRemove={()=>{setTtlSeconds(null);protectedAttempt.current=null;}} onEdit={()=>setTtlDialog(true)}/>}{clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
@@ -2775,9 +2787,9 @@ export default function App() {
     </div>}
     <div className="composer-shell">
       <div className="composer-tools">
-        {conversationId && ttlSeconds===null && !draft.trim() && !clipboardImage && !activeCall && (isAndroidRuntime ? <span className="composer-media-wrap"><button type="button" className="composer-tool composer-media-toggle" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')} aria-expanded={mediaPickerOpen} disabled={uploading} onClick={() => {setEmojiPickerOpen(false);setMediaPickerOpen(open=>!open);}}><Mic size={19}/></button>{mediaPickerOpen && <div className="composer-media-picker" role="dialog" aria-label={t('chat.voiceMessage')+' / '+t('chat.videoMessage')}><button type="button" className="composer-media-choice" onClick={() => startRecording('voice')}><Mic size={18}/>{t('chat.voiceMessage')}</button><button type="button" className="composer-media-choice" onClick={() => startRecording('video')}><Video size={18}/>{t('chat.videoMessage')}</button></div>}</span> : <><button type="button" className="composer-tool" aria-label={t('chat.voiceMessage')} title={t('chat.voiceMessage')} disabled={uploading} onClick={() => startRecording('voice')}><Mic size={17}/></button><button type="button" className="composer-tool" aria-label={t('chat.videoMessage')} title={t('chat.videoMessage')} disabled={uploading} onClick={() => startRecording('video')}><Video size={17}/></button></>)}
+        {recorderToolsVisible && (isAndroidRuntime ? <span className="composer-media-wrap"><button type="button" className="composer-tool composer-media-toggle" aria-label={recorderPickerLabel} aria-expanded={mediaPickerOpen} disabled={uploading} onClick={() => {setEmojiPickerOpen(false);setMediaPickerOpen(open=>!open);}}><Mic size={19}/></button>{mediaPickerOpen && <div className="composer-media-picker" role="dialog" aria-label={recorderPickerLabel}><button type="button" className="composer-media-choice" onClick={() => startRecording('voice')}><Mic size={18}/>{t('chat.voiceMessage')}</button><button type="button" className="composer-media-choice" onClick={() => startRecording('video')}><Video size={18}/>{t('chat.videoMessage')}</button>{deliveryInMediaPicker && <button type="button" className="composer-delivery-choice composer-tool--schedule" aria-label={deliveryMenuLabel} disabled={deliveryActionDisabled} onClick={openDeliveryAction}><CalendarClock size={18}/>{deliveryMenuLabel}</button>}</div>}</span> : <><button type="button" className="composer-tool" aria-label={t('chat.voiceMessage')} title={t('chat.voiceMessage')} disabled={uploading} onClick={() => startRecording('voice')}><Mic size={17}/></button><button type="button" className="composer-tool" aria-label={t('chat.videoMessage')} title={t('chat.videoMessage')} disabled={uploading} onClick={() => startRecording('video')}><Video size={17}/></button></>)}
         <button type="button" className="composer-tool" aria-label={t('composer.attach')} title={t('composer.attach')} onClick={() => void uploadAttachment()} disabled={ttlSeconds!==null||!conversationId || uploading || sendingClipboardImage}>{uploading ? <LoaderCircle size={17} className="attachment-spinner" /> : <Paperclip size={17} />}</button>
-        <button type="button" className="composer-tool composer-tool--schedule" aria-label={locale==='ru'?'Запланировать сообщение':'Schedule a message'} title={locale==='ru'?'Запланировать сообщение':'Schedule a message'} disabled={!conversationId||Boolean(replyTarget)||Boolean(clipboardImage)||uploading||sending||sendingClipboardImage||Boolean(editingMessageId)} onClick={()=>{if(protectedCapability){dismissFocusedAndroidComposer(inputRef.current);setDeliveryOptions(true);}else openScheduleEditor();}}><CalendarClock size={17}/></button>
+        {!deliveryInMediaPicker && <button type="button" className="composer-tool composer-tool--schedule" aria-label={deliveryActionLabel} title={deliveryActionLabel} disabled={deliveryActionDisabled} onClick={openDeliveryAction}><CalendarClock size={17}/></button>}
         <span className="composer-emoji-wrap">
           <button type="button" className="composer-tool" aria-label={t('composer.chooseEmoji')} title={t('composer.emojiTitle')} aria-expanded={emojiPickerOpen} onClick={() => {setMediaPickerOpen(false);setEmojiPickerOpen((open) => !open);}}><Smile size={17} /></button>
           {emojiPickerOpen && <div className="composer-emoji-picker" role="dialog" aria-label={t('composer.emojiPicker')}>{EMOJI_CHOICES.map((emoji) => <button type="button" key={emoji} aria-label={t('composer.emojiLabel', { emoji })} onClick={() => insertEmoji(emoji)}>{emoji}</button>)}</div>}

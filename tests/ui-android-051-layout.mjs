@@ -8,8 +8,8 @@ const browser = await chromium.launch({executablePath:process.env.CHROME_PATH||'
 const userAgent='Mozilla/5.0 (Linux; Android 15; CPH2645) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/145.0.0.0 Mobile Safari/537.36';
 const output=process.env.OPENCORD_LAYOUT_SCREENSHOTS;
 if(output)await mkdir(output,{recursive:true});
-function mockTauri() {
-  localStorage.setItem('opencord.locale','ru'); window.OpenCordPush={getToken:()=> 'layout-fixture-token',requestNotificationPermission:()=>{}};
+function mockTauri(locale='ru') {
+  localStorage.setItem('opencord.locale',locale); window.OpenCordPush={getToken:()=> 'layout-fixture-token',requestNotificationPermission:()=>{}};
   const self = {id:'self', username:'alex', displayName:'Alex', status:'online'};
   const sam = {id:'sam', username:'sam', displayName:'Sam', status:'online'};
   const bob = {id:'bob',username:'bob',displayName:'Bob',status:'online'};
@@ -131,6 +131,51 @@ try {
     assert.ok(resized.composer.bottom<=Math.round(height*.57)+1,'composer above keyboard-resized viewport');
     console.log('PASS mobile layout, touch scroll, picker, viewport resize, reduced motion',width); await page.close();
   }
+  // Delivery/scheduling added a fourth left-hand tool in 0.6.1. At compact
+  // widths retain 44px targets, expose delivery through the existing recorder
+  // picker while empty, and keep a direct action once the recorder hides.
+  for(const width of [320,360,363,380,390,403,404,405,408,412])for(const locale of ['ru','en']){
+    const page=await browser.newPage({viewport:{width,height:792},deviceScaleFactor:3.5,userAgent,isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+    await page.addInitScript(mockTauri,locale);
+    await page.goto(url);
+    await page.locator('.conversation-card').filter({hasText:'Sam'}).tap();
+    const composer=page.locator('.conversation-stage > .composer-zone textarea');
+    await composer.waitFor();
+    const geometry=()=>composer.evaluate(el=>({input:el.getBoundingClientRect().width,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,buttons:[...el.closest('.composer-shell').querySelectorAll('.composer-tool,.composer-send')].map(button=>{const r=button.getBoundingClientRect();return {w:r.width,h:r.height,cy:r.y+r.height/2}})}));
+    const empty=await geometry();
+    // The legacy 38% floor is required at every common and boundary width,
+    // without shrinking any touch target.
+    assert.ok(empty.input >= width*.38,JSON.stringify({width,locale,empty}));
+    assert.ok(empty.documentWidth<=width && empty.buttons.every(b=>b.w===44&&b.h===44&&Math.abs(b.cy-empty.buttons[0].cy)<.5));
+    const direct=page.locator('.composer-tool.composer-tool--schedule');
+    const picker=page.locator('.composer-media-picker');
+    const toggle=page.locator('.composer-media-toggle');
+    const scheduleLabel=locale==='ru'?'Запланировать сообщение':'Schedule a message';
+    if(width<=404){
+      assert.equal(await direct.count(),0);
+      assert.ok((await toggle.getAttribute('aria-label')).includes(scheduleLabel));
+      await toggle.tap();await picker.waitFor();
+      assert.equal(await picker.locator('.composer-media-choice').count(),2);
+      const action=picker.getByRole('button',{name:scheduleLabel,exact:true});
+      const rect=await action.boundingBox();assert.ok(rect.height>=44&&rect.x>=0&&rect.x+rect.width<=width);
+      await action.tap();await picker.waitFor({state:'hidden'});
+    }else{
+      await direct.tap();
+    }
+    const modal=page.locator('.oc-dialog--schedule');await modal.waitFor();
+    assert.equal(await modal.locator('textarea').inputValue(),'');
+    await modal.locator('.oc-dialog__close').tap();await modal.waitFor({state:'hidden'});
+    await composer.fill('QA draft');
+    await direct.waitFor();
+    const typed=await geometry();
+    assert.ok(typed.input>=width*.38&&typed.buttons.every(b=>b.w===44&&b.h===44));
+    await direct.tap();await modal.waitFor();
+    assert.equal(await modal.locator('textarea').inputValue(),'QA draft');
+    await modal.locator('.oc-dialog__close').tap();await modal.waitFor({state:'hidden'});
+    assert.equal(await composer.inputValue(),'QA draft');
+    console.log('PASS compact delivery, direct draft schedule, 44px row and geometry',width,locale,Math.round(empty.input),Math.round(typed.input));
+    await page.close();
+  }
   const desktop=await browser.newPage({viewport:{width:1280,height:800},reducedMotion:'no-preference'});
   await desktop.addInitScript(mockTauri);
   await desktop.goto(url+'?platform=desktop');
@@ -138,7 +183,8 @@ try {
   await desktop.locator('.conversation-card').filter({hasText:'Sam'}).click();
   await desktop.locator('.stream-message').first().waitFor();
   assert.equal(await desktop.locator('.composer-media-wrap').count(),0,'mobile popover does not alter desktop tools');
-  assert.equal(await desktop.locator('.composer-tools .composer-tool').count(),4,'desktop voice/video controls remain separate');
+  assert.equal(await desktop.locator('.composer-tools .composer-tool').count(),5,'desktop still has separate voice/video, attach, schedule and emoji controls');
+  assert.ok(await desktop.locator('.composer-tools .composer-tool--schedule').isVisible(),'new schedule action stays visible on desktop');
   console.log('PASS desktop composer remains unchanged');
   await desktop.close();
 }finally{await browser.close();}

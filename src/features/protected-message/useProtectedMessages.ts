@@ -81,7 +81,7 @@ export function useProtectedMessages(ctx:Context){
    try{
      const result=await protectedMediaClaim(operationContext(id),kind);
      if(!same(scope,gen)||!active.current.visible||!currentRef(id))throw Error('Protected context changed');
-     change(scope,value=>({...value,viewer:{id,media:result},busy:null}));
+     change(scope,value=>({...value,metadata:{...value.metadata,[id]:{...value.metadata[id],readyToOpen:false,availableOnDevice:false,messageLifecycle:{...value.metadata[id].messageLifecycle,consumedAt:new Date().toISOString()}}},viewer:{id,media:result},busy:null}));
    }catch(error){release();if(claimLease.current?.release===release)claimLease.current=null;if(same(scope,gen)){change(scope,value=>({...value,busy:null,claimError:true}));void refresh(id);}throw error;}
  };
  useEffect(()=>{const lease=claimLease.current;if(lease&&state.scope===lease.scope&&!state.busy&&!state.viewer){claimLease.current=null;lease.release();}},[state.scope,state.busy,state.viewer]);

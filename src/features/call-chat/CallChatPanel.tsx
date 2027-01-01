@@ -86,7 +86,7 @@ export function CallChatPanel({
           {messagesError && <div className="message-state message-state--error">{messagesError}</div>}
           {!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.empty')}</div>}
           {messages.map((message, index) => {
-            const attachments = attachmentsByMessage[message.id] ?? [];
+            const attachments = message.messageLifecycle?[]:attachmentsByMessage[message.id] ?? [];
             const reactionSummary = Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => {
               const item = acc[reaction.emoji] || { count: 0, mine: false };
               item.count += 1;
@@ -96,11 +96,11 @@ export function CallChatPanel({
             }, {}));
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
-            const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
-            return <article key={message.id} id={`message-${message.id}`} tabIndex={message.deletedAt?undefined:0} onKeyDown={event=>onMessageKeyDown?.(event,message)} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
+            const replyText = original?.messageLifecycle?"[Protected message]":e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
+            return <article key={message.id} id={`message-${message.id}`} tabIndex={message.deletedAt||message.messageLifecycle?undefined:0} onKeyDown={event=>onMessageKeyDown?.(event,message)} onContextMenu={event=>onMessageContextMenu?.(event,message)} onPointerDown={event=>onMessagePointerDown?.(event,message)} onPointerMove={onMessagePointerMove} onPointerUp={onMessagePointerUp} onPointerCancel={onMessagePointerCancel} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               <span className="reply-swipe-indicator" aria-hidden="true"><Reply size={18}/></span>{!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className={`stream-message-body${hasMessageArrivalMotion(message) ? ' stream-message-body--arrival' : ''}`}>
-                {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
+                {!message.messageLifecycle&&message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
                 {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {
                   const isImage = attachment.mimeType.startsWith('image/');
@@ -120,7 +120,7 @@ export function CallChatPanel({
                 })}</div>}
                 {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{renderMessageContent?.(message)??e2eeDisplayText(message.text)}</div>}
                 {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
-                <div className="message-hover-actions">
+                <div hidden={Boolean(message.messageLifecycle)} className="message-hover-actions">
                   <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>
                   {QUICK_REACTIONS.map((emoji) => <button type="button" key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={() => onReaction(message, emoji)}>{emoji}</button>)}
                 </div>

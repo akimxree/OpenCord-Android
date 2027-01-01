@@ -4,6 +4,8 @@ import { Modal } from '../ui';
 import { t, useLocale } from '../../localization';
 import { MediaPlayer } from '../ui/MediaPlayer';
 import { RECORDING_LIMITS } from '../../features/chat/recordingLimits';
+import { OneViewToggle } from '../../features/protected-message/OneViewMedia';
+import { useAndroidProtectedWindow } from '../../features/protected-message/androidProtectedWindow';
 import './MediaMessageRecorder.css';
 
 export type RecordingKind = 'voice' | 'video';
@@ -38,8 +40,9 @@ function recordingMime(kind: RecordingKind, value: string): { type: string; exte
   return null;
 }
 
-export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: RecordingKind; onSend: (file: File) => Promise<void>; onClose: () => void }) {
+export function MediaMessageRecorder({ kind, onSend, onClose, oneViewAvailable=false }: { kind: RecordingKind; onSend: (file: File, options?:{viewOnce:boolean;durationMs:number;clientId:string}) => Promise<void>; onClose: () => void; oneViewAvailable?:boolean }) {
   const locale=useLocale();
+  const [viewOnce,setViewOnce]=useState(false);const protectedReady=useAndroidProtectedWindow(viewOnce);const protectedClientId=useRef<string|null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const preview = useRef<HTMLVideoElement>(null);
@@ -265,16 +268,16 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
     } finally { if (generation.current === session) starting.current = false; }
   };
   const send = async () => {
-    if (!file || state !== 'preview') return;
+    if (!file || state !== 'preview' || viewOnce&&!protectedReady) return;
     setState('sending');
-    try { await onSend(file); if (active.current) onClose(); }
+    try { if(!protectedClientId.current)protectedClientId.current=crypto.randomUUID();await onSend(file,{viewOnce,durationMs:Math.round(recordedDuration*1000),clientId:protectedClientId.current}); if (active.current) onClose(); }
     catch (problem) { if (active.current) { setError(String(problem)); setState('preview'); } }
   };
   return <Modal title={t(kind === 'voice' ? 'chat.voiceMessage' : 'chat.videoMessage')} onClose={onClose} closeLabel={t('common.close')}
     size="md" className="media-message-modal" footer={<div className="media-recorder-actions">
       {state === 'ready' && <button className="oc-btn oc-btn--primary" onClick={()=>void start()}>{kind==='voice'?<Mic size={18}/>:<Video size={18}/>} {t('chat.recordStart')}</button>}
       {state === 'recording' && <button className="oc-btn oc-btn--danger" onClick={stop}><Square size={18}/> {t('chat.recordStop')}</button>}
-      {state === 'preview' && <button className="oc-btn oc-btn--primary" onClick={()=>void send()}><Send size={18}/> {t('common.send')}</button>}
+      {state === 'preview' && <button className="oc-btn oc-btn--primary" disabled={viewOnce&&!protectedReady} onClick={()=>void send()}><Send size={18}/> {t('common.send')}</button>}
       {(state==='switching'||state==='starting'||state==='stopping'||state==='sending')&&<p role="status">{t('common.loading')}</p>}
     </div>}>
     <section className="media-message-recorder" data-kind={kind} data-state={state}>
@@ -286,7 +289,7 @@ export function MediaMessageRecorder({ kind, onSend, onClose }: { kind: Recordin
         </div>
       </>}
 
-      {(state==='preview'||state==='sending')&&<MediaPlayer src={url} kind={kind==='video'?'video':'audio'} durationHint={recordedDuration}/>}
+      {oneViewAvailable&&state==='preview'&&<OneViewToggle kind={kind} value={viewOnce} onChange={setViewOnce}/>}{(state==='preview'||state==='sending')&&(!viewOnce||protectedReady)&&<MediaPlayer src={url} kind={kind==='video'?'video':'audio'} durationHint={recordedDuration}/>}
       <p className="media-recorder-duration">{t('chat.recordingDuration',{seconds:elapsed,limit})}</p>
       <p className="media-recorder-limit">{t('chat.recordingLimitHint',{seconds:limit,mib:maxBytes/(1024*1024)})}</p>
       {kind==='video'&&<p className="media-recorder-quality">{captureInfo ? (locale==='ru'?'Камера: ':'Camera: ')+captureInfo : (locale==='ru'?'1080p · до 30 кадров/с при поддержке камеры':'1080p · up to 30 FPS when supported by the camera')}</p>}
